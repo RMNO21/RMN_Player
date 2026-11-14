@@ -317,6 +317,65 @@ end
 local recent_files_path = get_rmn_config_dir() .. '/recent-files.json'
 local recent_files = {}
 
+local uosc_has_bit, uosc_bit = pcall(require, "bit")
+local function get_uosc_file_fingerprint(path)
+	if not path or path == "" then return nil end
+	if path:match('^%a[%a%d_]+://') then
+		local base = path:match('^(https?://[^?#]+)') or path
+		return 'url:' .. base:lower()
+	end
+	local fi = utils.file_info(path)
+	if not fi or not fi.is_file or (fi.size or 0) <= 0 then return nil end
+	local f = io.open(path, 'rb')
+	if not f then return tostring(fi.size) end
+	local chunk = f:read(4096)
+	f:close()
+	if not chunk or #chunk == 0 then return tostring(fi.size) end
+	local h = 2166136261
+	if uosc_has_bit and uosc_bit then
+		for i = 1, #chunk do
+			h = uosc_bit.bxor(h, chunk:byte(i))
+			h = (h * 16777619) % 4294967296
+		end
+	else
+		for i = 1, #chunk do
+			h = (h * 31 + chunk:byte(i)) % 4294967296
+		end
+	end
+	return string.format("%d_%08x", fi.size, h)
+end
+
+local function resolve_relocated_file_path(old_path, fp)
+	if not old_path then return nil end
+	-- 1. Check media-registry.json
+	local reg_path = get_rmn_config_dir() .. '/media-registry.json'
+	local rf = io.open(reg_path, 'r')
+	if rf then
+		local raw = rf:read('*a')
+		rf:close()
+		local ok, rdata = pcall(utils.parse_json, raw)
+		if ok and type(rdata) == 'table' and rdata.fingerprints then
+			if fp and rdata.fingerprints[fp] and rdata.fingerprints[fp].path then
+				local p = rdata.fingerprints[fp].path
+				if utils.file_info(p) then return p end
+			end
+		end
+	end
+	-- 2. Check if file with same filename exists on other drives
+	local fname = old_path:match('([^/\\]+)$')
+	if fname and fname ~= '' then
+		local drives = {'C:', 'D:', 'E:', 'F:', 'G:'}
+		local rel_dir = old_path:match('^[A-Za-z]:[/\\](.-)[/\\][^/\\]+$')
+		for _, d in ipairs(drives) do
+			if rel_dir then
+				local candidate1 = d .. '/' .. rel_dir:gsub('\\', '/') .. '/' .. fname
+				if utils.file_info(candidate1) then return candidate1 end
+			end
+		end
+	end
+	return nil
+end
+
 local function load_recent_files()
 	local f = io.open(recent_files_path, 'r')
 	if f then
@@ -446,14 +505,31 @@ local function record_recent_file()
 		is_completed = true
 	end
 
+	local fp = get_uosc_file_fingerprint(path)
+	local norm_path = path:gsub("\\", "/"):lower()
+	local filename = path:match('([^/\\]+)$') or path
+
 	for i = #recent_files, 1, -1 do
-		if recent_files[i].path == path then
+		local r = recent_files[i]
+		local r_norm = (r.path or ''):gsub("\\", "/"):lower()
+		local r_fname = (r.path or ''):match('([^/\\]+)$') or ''
+		local is_match = (r_norm == norm_path) or (fp and r.fingerprint and r.fingerprint == fp)
+		if not is_match and r_fname ~= '' and r_fname:lower() == filename:lower() then
+			if not utils.file_info(r.path or '') then
+				is_match = true
+			end
+		end
+		if is_match then
+			if (save_pos <= 5) and (r.position or 0) > 5 and not is_completed then
+				save_pos = r.position
+			end
 			table.remove(recent_files, i)
 		end
 	end
 
 	table.insert(recent_files, 1, {
 		path = path,
+		fingerprint = fp,
 		title = title,
 		position = save_pos,
 		duration = dur,
@@ -1766,6 +1842,23 @@ mp.register_script_message('play-recent-file', function(index_str)
 	local idx = tonumber(index_str)
 	local item = recent_files[idx]
 	if item and item.path then
+		local play_path = item.path
+		local is_relocated = false
+		if not utils.file_info(play_path) then
+			local resolved = resolve_relocated_file_path(play_path, item.fingerprint)
+			if resolved and utils.file_info(resolved) then
+				item.path = resolved
+				play_path = resolved
+				is_relocated = true
+				save_recent_files()
+			end
+		end
+
+		if not utils.file_info(play_path) then
+			mp.osd_message(t('File was moved or deleted'), 3)
+			return
+		end
+
 		local cur_path = mp.get_property('path')
 		if cur_path and cur_path ~= '' then
 			record_recent_file()
@@ -1776,12 +1869,31 @@ mp.register_script_message('play-recent-file', function(index_str)
 		else
 			mp.set_property('start', 'none')
 		end
-		mp.commandv('loadfile', item.path, 'replace')
-		local display_title = item.title or item.path:match('([^/\\]+)$') or item.path
-		mp.osd_message('Playing: ' .. display_title, 3)
+		mp.commandv('loadfile', play_path, 'replace')
+		local display_title = item.title or play_path:match('([^/\\]+)$') or play_path
+		if is_relocated then
+			mp.osd_message('Playing (Relocated): ' .. display_title, 3)
+		else
+			mp.osd_message('Playing: ' .. display_title, 3)
+		end
 	else
 		mp.osd_message('File not found in history', 2)
 	end
+end)
+
+mp.register_script_message('media-relocated', function(old_path, new_path, fp)
+	load_recent_files()
+	local updated = false
+	local old_norm = (old_path or ''):gsub("\\", "/"):lower()
+	for _, item in ipairs(recent_files) do
+		local item_norm = (item.path or ''):gsub("\\", "/"):lower()
+		if item_norm == old_norm or (fp and item.fingerprint and item.fingerprint == fp) then
+			item.path = new_path
+			item.fingerprint = fp
+			updated = true
+		end
+	end
+	if updated then save_recent_files() end
 end)
 
 mp.register_script_message('clear-recent-files', function()

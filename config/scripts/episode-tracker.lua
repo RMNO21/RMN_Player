@@ -193,6 +193,40 @@ local function save_db()
     if f then f:write(json_encode(db)); f:close() end
 end
 
+-- ── Fingerprint & Relocation Utilities ────────────────────────────────────
+
+local has_bit, bit = pcall(require, "bit")
+
+local function get_file_fingerprint(path)
+    if not path or path == "" then return nil end
+    if path:match("^https?://") or path:match("^ytdl://") then
+        local base = path:match("^(https?://[^?#]+)") or path
+        return "url:" .. base:lower()
+    end
+
+    local fi = utils.file_info(path)
+    if not fi or not fi.is_file or (fi.size or 0) <= 0 then return nil end
+
+    local f = io.open(path, "rb")
+    if not f then return tostring(fi.size) end
+    local chunk = f:read(4096)
+    f:close()
+    if not chunk or #chunk == 0 then return tostring(fi.size) end
+
+    local h = 2166136261
+    if has_bit and bit then
+        for i = 1, #chunk do
+            h = bit.bxor(h, chunk:byte(i))
+            h = (h * 16777619) % 4294967296
+        end
+    else
+        for i = 1, #chunk do
+            h = (h * 31 + chunk:byte(i)) % 4294967296
+        end
+    end
+    return string.format("%d_%08x", fi.size, h)
+end
+
 -- ── Utilities ──────────────────────────────────────────────────────────────
 
 local function format_time(sec)
@@ -621,6 +655,9 @@ local function track_playback()
     entry.filepath = path
     entry.dirpath = parent
     if dur > 0 then entry.duration = dur end
+    if not entry.fingerprint then
+        entry.fingerprint = get_file_fingerprint(path)
+    end
 
     if pct >= WATCHED_THRESHOLD and not entry.watched then
         entry.watched = true
@@ -641,6 +678,7 @@ local function track_playback()
         show = show_name,
         watched = entry.watched,
         timestamp = os.time(),
+        fingerprint = entry.fingerprint,
     }
 
     save_db()
@@ -685,22 +723,58 @@ local function on_file_loaded()
     local key = new_path:lower()
     rewatch_active = false
 
+    local fp = get_file_fingerprint(new_path)
+
+    -- Relocation detection & watch state migration
+    if not db.episodes[key] or (not db.episodes[key].watched and (db.episodes[key].position or 0) <= 0) then
+        for old_k, old_e in pairs(db.episodes) do
+            if old_k ~= key then
+                local match = false
+                if fp and old_e.fingerprint and old_e.fingerprint == fp then
+                    match = true
+                elseif old_e.filename and filename and old_e.filename:lower() == filename:lower() then
+                    if not utils.file_info(old_e.filepath or old_k) then
+                        match = true
+                    end
+                end
+                if match then
+                    msg.info("episode-tracker: migrated watch state for relocated episode: " .. (filename or "?"))
+                    local target = get_db_entry(key)
+                    target.watched = old_e.watched or false
+                    target.position = old_e.position or 0
+                    target.duration = old_e.duration or 0
+                    target.season = old_e.season or 0
+                    target.episode = old_e.episode or 0
+                    target.show = old_e.show or folder or "Unknown Show"
+                    target.fingerprint = fp
+                    target.last_watch = old_e.last_watch or os.time()
+                    db.episodes[old_k] = nil
+                    save_db()
+                    break
+                end
+            end
+        end
+    end
+
     local entry = get_db_entry(key)
     local media = parse_media(filename)
-    local show_name = (media and #media.clean_title > 0 and media.display_title) or folder or "Unknown Show"
+    local show_name = (media and #media.clean_title > 0 and media.display_title) or entry.show or folder or "Unknown Show"
 
     entry.show = show_name
-    entry.season = media and media.season or 0
-    entry.episode = media and media.episode or 0
+    if not entry.season or entry.season == 0 then entry.season = media and media.season or 0 end
+    if not entry.episode or entry.episode == 0 then entry.episode = media and media.episode or 0 end
     entry.filename = filename
     entry.filepath = new_path
     entry.dirpath = parent
+    entry.fingerprint = fp
     save_db()
 
     if entry.watched then
         local ep_str = ""
-        if media and media.season > 0 then ep_str = string.format(" S%02dE%02d", media.season, media.episode)
-        elseif media and media.episode > 0 then ep_str = string.format(" EP%02d", media.episode) end
+        local s = entry.season or (media and media.season or 0)
+        local e = entry.episode or (media and media.episode or 0)
+        if s > 0 and e > 0 then ep_str = string.format(" S%02dE%02d", s, e)
+        elseif e > 0 then ep_str = string.format(" EP%02d", e) end
         mp.osd_message(show_name .. ep_str .. "  Status: Watched", 3)
     end
 
@@ -849,6 +923,25 @@ local function cmd_open_last()
         if stat then
             target = db.last_played.path
             pos = db.last_played.position or 0
+        else
+            -- Check if last played file was relocated
+            local lp_fp = db.last_played.fingerprint
+            local lp_name = db.last_played.filename
+            if db.episodes then
+                for ep_k, ep_e in pairs(db.episodes) do
+                    if (lp_fp and ep_e.fingerprint and ep_e.fingerprint == lp_fp) or
+                       (lp_name and ep_e.filename and ep_e.filename:lower() == lp_name:lower()) then
+                        local candidate = ep_e.filepath or ep_k
+                        if utils.file_info(candidate) then
+                            target = candidate
+                            pos = ep_e.position or 0
+                            db.last_played.path = target
+                            save_db()
+                            break
+                        end
+                    end
+                end
+            end
         end
     end
 
@@ -998,6 +1091,28 @@ mp.register_script_message("mark-watched", cmd_mark_watched)
 mp.register_script_message("mark-unwatched", cmd_mark_unwatched)
 
 -- ── Init ───────────────────────────────────────────────────────────────────
+
+mp.register_script_message("media-relocated", function(old_path, new_path, fp)
+    if not old_path or not new_path then return end
+    local old_key = old_path:gsub("\\", "/"):lower()
+    local new_key = new_path:gsub("\\", "/"):lower()
+    if db.episodes and db.episodes[old_key] then
+        local entry = db.episodes[old_key]
+        entry.filepath = new_path:gsub("\\", "/")
+        entry.dirpath = new_path:match("^(.-)[/\\][^/\\]+$")
+        entry.filename = new_path:match("([^/\\]+)$") or entry.filename
+        entry.fingerprint = fp
+        db.episodes[new_key] = entry
+        if old_key ~= new_key then
+            db.episodes[old_key] = nil
+        end
+        if db.last_played and db.last_played.path and db.last_played.path:gsub("\\", "/"):lower() == old_key then
+            db.last_played.path = new_path
+        end
+        save_db()
+        msg.info("episode-tracker: synced relocated episode " .. old_key .. " -> " .. new_key)
+    end
+end)
 
 init_db()
 msg.info("Episode Tracker v5 loaded")

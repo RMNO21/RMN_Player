@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.5.5",
-  "version_code": 155,
-  "release_date": "2026-11-04",
+  "version": "1.5.6",
+  "version_code": 156,
+  "release_date": "2026-11-14",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: High-DPI Typography & Font Clarity on Linux — bundled official Vazirmatn font family (Regular, Medium, SemiBold, Bold) directly in player fonts, configured crisp sub-hinting, native display subtitle rendering (blend-subtitles=no), optimized border and shadow contrast, and set Vazirmatn as the default UI & subtitle font across Linux and Windows.",
+  "changelog": "Feature: Indestructible smart playback resumption and watch history preservation across file moves, folder migrations, drive relocations, and renames.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
