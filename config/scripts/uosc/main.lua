@@ -361,9 +361,10 @@ local function resolve_relocated_file_path(old_path, fp)
 			end
 		end
 	end
-	-- 2. Check if file with same filename exists on other drives
+	-- 2. Check if file with same filename exists on other drives or standard media directories
 	local fname = old_path:match('([^/\\]+)$')
 	if fname and fname ~= '' then
+		-- Windows drives
 		local drives = {'C:', 'D:', 'E:', 'F:', 'G:'}
 		local rel_dir = old_path:match('^[A-Za-z]:[/\\](.-)[/\\][^/\\]+$')
 		for _, d in ipairs(drives) do
@@ -371,6 +372,26 @@ local function resolve_relocated_file_path(old_path, fp)
 				local candidate1 = d .. '/' .. rel_dir:gsub('\\', '/') .. '/' .. fname
 				if utils.file_info(candidate1) then return candidate1 end
 			end
+		end
+
+		-- Linux common directories & mount points
+		local home = os.getenv('HOME')
+		local user = os.getenv('USER')
+		local linux_dirs = {}
+		if home then
+			table.insert(linux_dirs, home .. '/Videos')
+			table.insert(linux_dirs, home .. '/Downloads')
+			table.insert(linux_dirs, home .. '/Movies')
+		end
+		if user then
+			table.insert(linux_dirs, '/media/' .. user)
+			table.insert(linux_dirs, '/run/media/' .. user)
+		end
+		table.insert(linux_dirs, '/media')
+		table.insert(linux_dirs, '/mnt')
+		for _, ldir in ipairs(linux_dirs) do
+			local cand = ldir .. '/' .. fname
+			if utils.file_info(cand) then return cand end
 		end
 	end
 	return nil
