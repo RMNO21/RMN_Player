@@ -28,10 +28,6 @@ A high-performance custom media player for Windows with OLED-tuned rendering, in
 
 ---
 
-<p align="center">
-  <img src="assets/player_preview.png" alt="RMN-Player OLED Ambilight UI Preview" width="90%" />
-</p>
-
 ## Key Features
 
 | Feature | Description |
