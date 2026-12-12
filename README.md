@@ -55,6 +55,8 @@ A high-performance custom media player for Windows with OLED-tuned rendering, in
 
 Running the installer again updates the existing installation in place; uninstalling the previous version is not required. Your configuration in `%APPDATA%\RMN-Player` is preserved.
 
+The current launcher runs the bundled PowerShell script directly and does not create `%TEMP%\rmn_run.ps1`. If an older download reports a parser error in that temporary file, replace the entire extracted package with the latest version and run its `Install-RMN.bat`. Removing the old temporary file is optional; the current launcher does not use it. Run as your normal user unless your environment specifically requires elevation.
+
 #### Linux
 Run directly via terminal:
 ```bash

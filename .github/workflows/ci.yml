@@ -2,7 +2,6 @@ name: CI Validation
 
 on:
   push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
 
@@ -16,3 +15,6 @@ jobs:
       - name: Verify repository structure
         run: |
           Get-ChildItem -Recurse | Select-Object -First 30 Name, Length
+      - name: Test Windows installer paths and exit codes
+        shell: powershell
+        run: .\tests\windows-installer.ps1

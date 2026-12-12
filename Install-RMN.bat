@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 title RMN-Player Offline Installer
 echo.
 echo ========================================
@@ -32,3 +32,4 @@ if %PS_ERROR% neq 0 (
 echo.
 echo Press any key to exit.
 pause >nul
+exit /b %PS_ERROR%

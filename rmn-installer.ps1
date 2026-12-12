@@ -62,14 +62,14 @@ function Copy-PlayerFiles {
     Write-Status "Copying bundled player files..." "Info"
     
     # Verify bundled player exists
-    if (!(Test-Path $BundledPlayerDir)) {
+    if (!(Test-Path -LiteralPath $BundledPlayerDir)) {
         Write-Status "Bundled player folder not found at: $BundledPlayerDir" "Error"
         return $false
     }
     
     # Check for mpv.exe in bundled folder
     $bundledMpv = Join-Path $BundledPlayerDir "mpv.exe"
-    if (!(Test-Path $bundledMpv)) {
+    if (!(Test-Path -LiteralPath $bundledMpv)) {
         Write-Status "mpv.exe not found in bundled player folder" "Error"
         return $false
     }
@@ -80,7 +80,7 @@ function Copy-PlayerFiles {
     }
     
     # Copy all files from bundled player folder
-    Copy-Item -Path "$BundledPlayerDir\*" -Destination $InstallDir -Recurse -Force
+    Copy-Item -Path "$([WildcardPattern]::Escape($BundledPlayerDir))\*" -Destination $InstallDir -Recurse -Force
     
     # Verify mpv.exe was copied
     if (Test-Path "$InstallDir\mpv.exe") {
@@ -108,14 +108,14 @@ function Install-ConfigFiles {
     New-Item -ItemType Directory -Path "$ConfigDir\temp_stream_cache" -Force | Out-Null
 
     # Copy config files from package
-    if (Test-Path $PackageConfigDir) {
+    if (Test-Path -LiteralPath $PackageConfigDir) {
         # Main config files
         $configFiles = @("mpv.conf", "input.conf", "episode-tracker.json", "version.json")
         foreach ($file in $configFiles) {
             $src = Join-Path $PackageConfigDir $file
-            if (Test-Path $src) {
+            if (Test-Path -LiteralPath $src) {
                 try {
-                    Copy-Item -Path $src -Destination $ConfigDir -Force
+                    Copy-Item -LiteralPath $src -Destination $ConfigDir -Force
                     Write-Status "Copied $file" "Info"
                 } catch {
                     Write-Status "Failed to copy $file : $($_.Exception.Message)" "Warning"
@@ -124,30 +124,30 @@ function Install-ConfigFiles {
         }
         
         # Script options
-        if (Test-Path "$PackageConfigDir\script-opts") {
-            Copy-Item -Path "$PackageConfigDir\script-opts\*" -Destination "$ConfigDir\script-opts" -Force -Recurse
+        if (Test-Path -LiteralPath "$PackageConfigDir\script-opts") {
+            Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\script-opts\*" -Destination "$ConfigDir\script-opts" -Force -Recurse
             Write-Status "Copied script-opts" "Info"
         }
         
         # Fonts
-        if (Test-Path "$PackageConfigDir\fonts") {
-            Copy-Item -Path "$PackageConfigDir\fonts\*" -Destination "$ConfigDir\fonts" -Force -Recurse
+        if (Test-Path -LiteralPath "$PackageConfigDir\fonts") {
+            Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\fonts\*" -Destination "$ConfigDir\fonts" -Force -Recurse
             Write-Status "Copied fonts" "Info"
         }
         
         # Scripts
-        if (Test-Path "$PackageConfigDir\scripts") {
-            Copy-Item -Path "$PackageConfigDir\scripts\*.lua" -Destination "$ConfigDir\scripts" -Force -ErrorAction SilentlyContinue
-            if (Test-Path "$PackageConfigDir\scripts\uosc") {
-                Copy-Item -Path "$PackageConfigDir\scripts\uosc\*" -Destination "$ConfigDir\scripts\uosc" -Force -Recurse
+        if (Test-Path -LiteralPath "$PackageConfigDir\scripts") {
+            Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\scripts\*.lua" -Destination "$ConfigDir\scripts" -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath "$PackageConfigDir\scripts\uosc") {
+                Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\scripts\uosc\*" -Destination "$ConfigDir\scripts\uosc" -Force -Recurse
             }
             Write-Status "Copied scripts" "Info"
         }
 
         # Updater utility script
         $updaterScript = Join-Path $ScriptDir "update-rmn.ps1"
-        if (Test-Path $updaterScript) {
-            Copy-Item -Path $updaterScript -Destination (Join-Path $ConfigDir "update-rmn.ps1") -Force
+        if (Test-Path -LiteralPath $updaterScript) {
+            Copy-Item -LiteralPath $updaterScript -Destination (Join-Path $ConfigDir "update-rmn.ps1") -Force
             Write-Status "Copied update-rmn.ps1" "Info"
         }
         
@@ -278,7 +278,7 @@ function Create-Shortcuts {
 
     # Uninstall shortcut
     $uninstallScriptPath = Join-Path $ScriptDir "uninstall.ps1"
-    if (Test-Path $uninstallScriptPath) {
+    if (Test-Path -LiteralPath $uninstallScriptPath) {
         $shortcut = $shell.CreateShortcut("$startMenuPath\Uninstall RMN-Player.lnk")
         $shortcut.TargetPath = "powershell.exe"
         $shortcut.Arguments = "-ExecutionPolicy Bypass -File `"$uninstallScriptPath`""
@@ -353,7 +353,7 @@ function Register-Uninstall {
     $iconPath = "$InstallDir\rmn-icon.ico"
     
     $uninstallScriptPath = Join-Path $ScriptDir "uninstall.ps1"
-    if (Test-Path $uninstallScriptPath) {
+    if (Test-Path -LiteralPath $uninstallScriptPath) {
         $uninstallCmd = "powershell.exe -ExecutionPolicy Bypass -File `"$uninstallScriptPath`""
     } else {
         $uninstallCmd = "powershell.exe -ExecutionPolicy Bypass -Command `"Remove-Item -Path '$InstallDir' -Recurse -Force; Remove-Item -Path '$ConfigDir' -Recurse -Force`""
@@ -400,7 +400,7 @@ if ($isAdmin) {
 }
 
 # Check if bundled player exists
-if (!(Test-Path $BundledPlayerDir)) {
+if (!(Test-Path -LiteralPath $BundledPlayerDir)) {
     Write-Host ""
     Write-Host "ERROR: Bundled player folder not found!" -ForegroundColor Red
     Write-Host "Make sure the 'player' folder exists in the same directory as this script." -ForegroundColor Yellow
@@ -410,7 +410,7 @@ if (!(Test-Path $BundledPlayerDir)) {
 
 # Check if mpv.exe exists in bundled folder
 $bundledMpv = Join-Path $BundledPlayerDir "mpv.exe"
-if (!(Test-Path $bundledMpv)) {
+if (!(Test-Path -LiteralPath $bundledMpv)) {
     Write-Host ""
     Write-Host "ERROR: mpv.exe not found in player folder!" -ForegroundColor Red
     Write-Host "The 'player' folder must contain mpv.exe" -ForegroundColor Yellow
