@@ -14,7 +14,7 @@ param(
     [switch]$ConfigOnly
 )
 
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 # === CONFIGURATION ===
