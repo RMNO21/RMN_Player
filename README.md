@@ -51,7 +51,9 @@ A high-performance custom media player for Windows with OLED-tuned rendering, in
 
 #### Windows
 1. Download or clone this repository
-2. Run `Install-RMN.bat` or `.\rmn-installer.ps1`
+2. Run `Install-RMN.bat` (recommended) or `.\rmn-installer.ps1 -Update`
+
+Running the installer again updates the existing installation in place; uninstalling the previous version is not required. Your configuration in `%APPDATA%\RMN-Player` is preserved.
 
 #### Linux
 Run directly via terminal:
