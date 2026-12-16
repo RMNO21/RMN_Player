@@ -1,0 +1,1158 @@
+-- online-archive.lua — RMN-Player Online Archive Search & Direct Streaming
+-- Indexes the DonyayeSerial full catalog (10_thous.js) locally with typo-tolerant
+-- fuzzy matching, year/type disambiguation, and direct uosc streaming integration.
+
+local mp = require("mp")
+local msg = require("mp.msg")
+local utils = require("mp.utils")
+
+-- ============================================================================
+-- Configuration & Paths
+-- ============================================================================
+local ARCHIVE_URL = "https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js"
+local ARCHIVE_TTL_SEC = 86400 -- 24 hours
+local MAX_RESULTS = 40
+local USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+local function get_config_dir()
+	local ok, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
+	if ok and dir and dir ~= "" then return (dir:gsub("[/\\]+$", "")) end
+	local ok2, dir2 = pcall(function() return mp.command_native({"expand-path", "~~/"}) end)
+	if ok2 and dir2 and dir2 ~= "" then return (dir2:gsub("[/\\]+$", "")) end
+	local appdata = os.getenv("APPDATA")
+	if appdata then return appdata .. "/RMN-Player" end
+	local xdg = os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") and (os.getenv("HOME") .. "/.config"))
+	if xdg then return xdg .. "/RMN-Player" end
+	return "."
+end
+
+local config_dir = get_config_dir()
+local archive_dir = config_dir .. "/archive_cache"
+local archive_file = archive_dir .. "/10_thous.js"
+local archive_tmp = archive_dir .. "/10_thous.js.tmp"
+
+local function is_windows()
+	return mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\"
+end
+
+local function ensure_archive_dir()
+	local info = utils.file_info(archive_dir)
+	if not info or not info.is_dir then
+		pcall(function()
+			if is_windows() then
+				os.execute('mkdir "' .. archive_dir:gsub("/", "\\") .. '" 2>nul')
+			else
+				os.execute('mkdir -p "' .. archive_dir .. '" 2>/dev/null')
+			end
+		end)
+	end
+end
+
+-- ============================================================================
+-- State
+-- ============================================================================
+local catalog = {}          -- Array of indexed entries
+local catalog_mtime = 0
+local movie_count = 0
+local series_count = 0
+local is_downloading = false
+local is_indexing = false
+local last_query = ""
+local current_entry_idx = nil
+local current_season_data = nil
+
+-- ============================================================================
+-- Text Normalization & Fuzzy Matching Engine
+-- ============================================================================
+local function utf8_from_codepoint(cp)
+	if cp <= 0x7F then
+		return string.char(cp)
+	elseif cp <= 0x7FF then
+		return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+	elseif cp <= 0xFFFF then
+		return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
+	end
+	return ""
+end
+
+local function normalize_fa(s)
+	if not s or s == "" then return "" end
+	-- Normalize Arabic Yeh (ي) -> Persian Yeh (ی), Arabic Kaf (ك) -> Persian Kaf (ک)
+	-- Remove ZWNJ (\226\128\140) -> space, strip directional marks (\226\128\170-\174, \226\128\142-\143)
+	local r = s:gsub("\217\138", "\219\140")
+	           :gsub("\217\131", "\218\169")
+	           :gsub("\226\128\140", " ")
+	           :gsub("\226\128[\142\143\170-\174]", "")
+	           :gsub("[%s%p]+", " ")
+	           :match("^%s*(.-)%s*$")
+	return r or ""
+end
+
+local function normalize_text(s)
+	if not s or s == "" then return "" end
+	local r = s:lower()
+	-- Normalize UTF-8 quotes/dashes and ampersands before stripping punctuation
+	r = r:gsub("\226\128\153", "") -- ’
+	     :gsub("\226\128\152", "") -- ‘
+	     :gsub("\226\128\148", " ") -- —
+	     :gsub("\226\128\147", " ") -- –
+	     :gsub("'", "")
+	     :gsub("&", " and ")
+	     :gsub("[^%w]+", " ")
+	     :match("^%s*(.-)%s*$")
+	return r or ""
+end
+
+local function normalize_compact(norm_s)
+	if not norm_s or norm_s == "" then return "" end
+	return norm_s:gsub("%s+", "")
+end
+
+local function strip_leading_the(norm_s)
+	return (norm_s:gsub("^the%s+", ""))
+end
+
+-- Optimal String Alignment (restricted Damerau-Levenshtein) with early band cutoff
+local function damerau_levenshtein(a, b, max_dist)
+	local la, lb = #a, #b
+	if math.abs(la - lb) > max_dist then return max_dist + 1 end
+	if la == 0 then return lb end
+	if lb == 0 then return la end
+
+	local prev2 = {}
+	local prev = {}
+	local curr = {}
+
+	for j = 0, lb do
+		prev[j] = j
+	end
+
+	for i = 1, la do
+		curr[0] = i
+		local ca = a:byte(i)
+		local row_min = i
+
+		for j = 1, lb do
+			local cb = b:byte(j)
+			local cost = (ca == cb) and 0 or 1
+			local val = prev[j] + 1
+			local ins = curr[j - 1] + 1
+			local sub = prev[j - 1] + cost
+			if ins < val then val = ins end
+			if sub < val then val = sub end
+
+			if i > 1 and j > 1 and ca == b:byte(j - 1) and a:byte(i - 1) == cb then
+				local trans = prev2[j - 2] + 1
+				if trans < val then val = trans end
+			end
+
+			curr[j] = val
+			if val < row_min then row_min = val end
+		end
+
+		if row_min > max_dist then
+			return max_dist + 1
+		end
+
+		for j = 0, lb do
+			prev2[j] = prev[j]
+			prev[j] = curr[j]
+		end
+	end
+
+	return prev[lb]
+end
+
+local function split_words(norm_s)
+	local words = {}
+	for w in norm_s:gmatch("%S+") do
+		words[#words + 1] = w
+	end
+	return words
+end
+
+local function all_tokens_match(q_tokens, title_words, nt)
+	if #q_tokens == 0 then return false end
+	for _, qt in ipairs(q_tokens) do
+		local found = false
+		for _, tw in ipairs(title_words) do
+			if tw == qt or tw:sub(1, #qt) == qt then
+				found = true
+				break
+			end
+		end
+		if not found and not nt:find(qt, 1, true) then
+			return false
+		end
+	end
+	return true
+end
+
+local function fuzzy_tokens_match(q_tokens, title_words)
+	if #q_tokens == 0 or #title_words == 0 then return nil end
+	local total_dist = 0
+	for _, qt in ipairs(q_tokens) do
+		local qlen = #qt
+		local max_d = (qlen <= 2) and 0 or ((qlen <= 6) and 1 or 2)
+		local best_d = max_d + 1
+		for _, tw in ipairs(title_words) do
+			if tw == qt or tw:sub(1, qlen) == qt then
+				best_d = 0
+				break
+			end
+			if max_d > 0 and math.abs(#tw - qlen) <= max_d then
+				local d = damerau_levenshtein(qt, tw, max_d)
+				if d < best_d then
+					best_d = d
+					if d == 0 then break end
+				end
+			end
+		end
+		if best_d > max_d then return nil end
+		total_dist = total_dist + best_d
+	end
+	return total_dist
+end
+
+local function search_catalog(raw_query, max_results)
+	max_results = max_results or MAX_RESULTS
+	if not raw_query then return {} end
+	local trimmed = raw_query:match("^%s*(.-)%s*$")
+	if trimmed == "" then return {} end
+
+	-- Detect optional year filter when combined with title text (e.g., "dune 2021")
+	local target_year = nil
+	local query_for_text = trimmed
+	local y_str = trimmed:match("%s+(19%d%d)$") or trimmed:match("%s+(20%d%d)$")
+	           or trimmed:match("^(19%d%d)%s+") or trimmed:match("^(20%d%d)%s+")
+	if y_str then
+		local without_y = trimmed:gsub(y_str, "", 1):match("^%s*(.-)%s*$")
+		if without_y ~= "" then
+			target_year = tonumber(y_str)
+			query_for_text = without_y
+		end
+	end
+
+	local q_norm = normalize_text(query_for_text)
+	local q_compact = normalize_compact(q_norm)
+	local q_nothe = strip_leading_the(q_norm)
+	local q_fa = normalize_fa(query_for_text)
+	local q_tokens = split_words(q_norm)
+
+	local is_pure_ascii = (q_compact ~= "" and #q_compact >= 2)
+	local has_fa = (q_fa ~= "" and q_fa:match("[\216-\219]") ~= nil)
+	local allow_fuzzy = (#q_compact >= 3 and not has_fa)
+	local max_full_dist = (#q_compact <= 5) and 1 or ((#q_compact <= 10) and 2 or 3)
+
+	local scored = {}
+
+	for idx, entry in ipairs(catalog) do
+		local nt = entry.norm_title
+		local nc = entry.norm_compact
+		local nf = entry.norm_fa
+		local tier_score = 0
+
+		-- Tier 1: Exact match
+		if (q_norm ~= "" and (nt == q_norm or strip_leading_the(nt) == q_nothe))
+			or (q_compact ~= "" and nc == q_compact)
+			or (has_fa and nf ~= "" and nf == q_fa)
+		then
+			tier_score = 10000
+		-- Tier 2: Prefix match
+		elseif (q_norm ~= "" and (nt:sub(1, #q_norm) == q_norm or strip_leading_the(nt):sub(1, #q_nothe) == q_nothe))
+			or (is_pure_ascii and nc:sub(1, #q_compact) == q_compact)
+			or (has_fa and nf ~= "" and nf:sub(1, #q_fa) == q_fa)
+		then
+			tier_score = 8000
+		-- Tier 3: Substring match
+		elseif (q_norm ~= "" and nt:find(q_norm, 1, true))
+			or (is_pure_ascii and nc:find(q_compact, 1, true))
+			or (has_fa and nf ~= "" and nf:find(q_fa, 1, true))
+		then
+			tier_score = 6000
+			if q_norm ~= "" and (" " .. nt):find(" " .. q_norm, 1, true) then
+				tier_score = 6400
+			end
+		-- Tier 4: All query tokens match (word / prefix / substring)
+		elseif #q_tokens >= 2 then
+			local tw = split_words(nt)
+			if all_tokens_match(q_tokens, tw, nt) then
+				tier_score = 4500
+			elseif allow_fuzzy then
+				local td = fuzzy_tokens_match(q_tokens, tw)
+				if td then
+					tier_score = 2600 - (td * 450)
+				end
+			end
+		end
+
+		-- Tier 5: Full-string & prefix Damerau-Levenshtein fuzzy fallback for typos
+		if tier_score == 0 and allow_fuzzy then
+			local best_d = max_full_dist + 1
+			if math.abs(#nc - #q_compact) <= max_full_dist then
+				best_d = damerau_levenshtein(q_compact, nc, max_full_dist)
+			end
+			if best_d > max_full_dist and #nc > #q_compact then
+				local sub_len = math.min(#nc, #q_compact + 1)
+				local pd = damerau_levenshtein(q_compact, nc:sub(1, sub_len), max_full_dist)
+				if pd < best_d then best_d = pd end
+			end
+			if best_d <= max_full_dist then
+				tier_score = 2400 - (best_d * 500)
+			end
+		end
+
+		if tier_score > 0 then
+			if target_year then
+				if entry.year == target_year then
+					tier_score = tier_score + 2500
+				elseif entry.year > 0 then
+					tier_score = tier_score - 500
+				end
+			end
+
+			local pop = math.log((entry.votes or 0) + 1) * 18 + (entry.rating or 0) * 5
+			scored[#scored + 1] = {
+				idx = idx,
+				score = tier_score + pop,
+				votes = entry.votes or 0,
+				year = entry.year or 0,
+			}
+		end
+	end
+
+	table.sort(scored, function(a, b)
+		if math.abs(a.score - b.score) > 0.001 then
+			return a.score > b.score
+		end
+		if a.votes ~= b.votes then
+			return a.votes > b.votes
+		end
+		return a.year > b.year
+	end)
+
+	local results = {}
+	local limit = math.min(max_results, #scored)
+	for i = 1, limit do
+		results[i] = scored[i].idx
+	end
+	return results
+end
+
+-- ============================================================================
+-- JS Archive Lexer & Index Builder (10_thous.js)
+-- ============================================================================
+local function skip_ws_and_comma(str, pos)
+	while pos <= #str do
+		local b = str:byte(pos)
+		if b == 32 or b == 9 or b == 10 or b == 13 or b == 44 then -- space, tab, lf, cr, ','
+			pos = pos + 1
+		else
+			break
+		end
+	end
+	return pos
+end
+
+local function read_js_string(str, pos)
+	pos = skip_ws_and_comma(str, pos)
+	local quote = str:byte(pos)
+	if quote ~= 39 and quote ~= 34 then -- ' or "
+		return nil, pos
+	end
+	pos = pos + 1
+	local start = pos
+	local has_escape = false
+	while pos <= #str do
+		local b = str:byte(pos)
+		if b == 92 then -- '\'
+			has_escape = true
+			pos = pos + 2
+		elseif b == quote then
+			local raw = str:sub(start, pos - 1)
+			if has_escape then
+				raw = raw:gsub("\\u(%x%x%x%x)", function(hex)
+					return utf8_from_codepoint(tonumber(hex, 16))
+				end)
+				         :gsub("\\'", "'")
+				         :gsub('\\"', '"')
+				         :gsub("\\\\", "\\")
+				         :gsub("\\n", " ")
+				         :gsub("\\r", "")
+				         :gsub("\\t", " ")
+			end
+			return raw, pos + 1
+		else
+			pos = pos + 1
+		end
+	end
+	return nil, pos
+end
+
+local function read_js_number(str, pos)
+	pos = skip_ws_and_comma(str, pos)
+	local s, e, num_str = str:find("^([%d%.]+)", pos)
+	if s then
+		return tonumber(num_str) or 0, e + 1
+	end
+	local s2, e2 = str:find("^[%a_]+", pos)
+	if s2 then
+		return 0, e2 + 1
+	end
+	return 0, pos
+end
+
+local function build_index()
+	if is_indexing then return false end
+	is_indexing = true
+
+	local f = io.open(archive_file, "rb")
+	if not f then
+		is_indexing = false
+		return false
+	end
+	local raw = f:read("*a")
+	f:close()
+
+	if not raw or #raw < 100 then
+		is_indexing = false
+		return false
+	end
+
+	local t0 = mp.get_time()
+	local new_catalog = {}
+	local m_cnt, s_cnt = 0, 0
+	local pos = 1
+
+	while true do
+		local s_idx = raw:find("%['tt%d+',", pos)
+		if not s_idx then break end
+
+		local p = s_idx + 1 -- after '['
+		local imdb, p1 = read_js_string(raw, p)
+		local mtype, p2 = read_js_string(raw, p1)
+		local title, p3 = read_js_string(raw, p2)
+		local fa_title, p4 = read_js_string(raw, p3)
+		local year, p5 = read_js_number(raw, p4)
+		local rating, p6 = read_js_number(raw, p5)
+		local votes, p7 = read_js_number(raw, p6)
+
+		p7 = skip_ws_and_comma(raw, p7)
+		if imdb and mtype and title and raw:byte(p7) == 123 then -- '{'
+			local nt = normalize_text(title)
+			local nc = normalize_compact(nt)
+			local nf = normalize_fa(fa_title or "")
+			new_catalog[#new_catalog + 1] = {
+				imdb = imdb,
+				type = mtype,
+				title = title,
+				fa_title = fa_title or "",
+				year = math.floor(year or 0),
+				rating = rating or 0,
+				votes = math.floor(votes or 0),
+				detail_pos = p7 - 1, -- 0-based byte offset for file:seek("set", ...)
+				norm_title = nt,
+				norm_compact = nc,
+				norm_fa = nf,
+			}
+			if mtype == "series" then
+				s_cnt = s_cnt + 1
+			else
+				m_cnt = m_cnt + 1
+			end
+		end
+
+		pos = p7 + 1
+	end
+
+	catalog = new_catalog
+	movie_count = m_cnt
+	series_count = s_cnt
+	local info = utils.file_info(archive_file)
+	catalog_mtime = info and info.mtime or os.time()
+	is_indexing = false
+
+	msg.info(string.format("Online archive indexed %d titles (%d movies, %d series) in %.2fs",
+		#catalog, movie_count, series_count, mp.get_time() - t0))
+	return #catalog > 0
+end
+
+-- ============================================================================
+-- Lazy Detail Dict Extractor & Parser
+-- ============================================================================
+local function read_detail_slice(detail_pos)
+	local f = io.open(archive_file, "rb")
+	if not f then return nil end
+	f:seek("set", detail_pos)
+
+	local chunks = {}
+	local depth = 0
+	local in_str = nil
+	local escaped = false
+	local started = false
+	local total_read = 0
+	local MAX_SLICE = 512 * 1024
+
+	while total_read < MAX_SLICE do
+		local buf = f:read(8192)
+		if not buf or #buf == 0 then break end
+		total_read = total_read + #buf
+
+		local cut_at = nil
+		for i = 1, #buf do
+			local b = buf:byte(i)
+			if escaped then
+				escaped = false
+			elseif in_str then
+				if b == 92 then
+					escaped = true
+				elseif b == in_str then
+					in_str = nil
+				end
+			else
+				if b == 39 or b == 34 then
+					in_str = b
+				elseif b == 123 then -- '{'
+					depth = depth + 1
+					started = true
+				elseif b == 125 then -- '}'
+					depth = depth - 1
+					if started and depth == 0 then
+						cut_at = i
+						break
+					end
+				end
+			end
+		end
+
+		if cut_at then
+			chunks[#chunks + 1] = buf:sub(1, cut_at)
+			break
+		else
+			chunks[#chunks + 1] = buf
+		end
+	end
+
+	f:close()
+	return table.concat(chunks)
+end
+
+-- Parses a flat JS object {...} into a Lua table of string/number fields
+local function parse_js_flat_object(str, pos)
+	if str:byte(pos) ~= 123 then return nil, pos end
+	pos = pos + 1
+	local obj = {}
+	while pos <= #str do
+		pos = skip_ws_and_comma(str, pos)
+		if str:byte(pos) == 125 then -- '}'
+			return obj, pos + 1
+		end
+		local key, p1 = read_js_string(str, pos)
+		if not key then break end
+		p1 = skip_ws_and_comma(str, p1)
+		if str:byte(p1) == 58 then p1 = p1 + 1 end -- ':'
+		p1 = skip_ws_and_comma(str, p1)
+		local b = str:byte(p1)
+		local val
+		if b == 39 or b == 34 then
+			val, pos = read_js_string(str, p1)
+		else
+			val, pos = read_js_number(str, p1)
+		end
+		obj[key] = val
+	end
+	return obj, pos
+end
+
+local function parse_movie_links(detail_str)
+	local items = {}
+	local pos = 1
+	while pos <= #detail_str do
+		local s_idx = detail_str:find("{'version':", pos, true)
+		if not s_idx then break end
+		local obj, next_p = parse_js_flat_object(detail_str, s_idx)
+		if obj and obj.file then
+			items[#items + 1] = obj
+		end
+		pos = next_p
+	end
+	table.sort(items, function(a, b)
+		local va, vb = tonumber(a.v_order) or 99, tonumber(b.v_order) or 99
+		if va ~= vb then return va < vb end
+		return (tostring(a.q_order or "99999")) < (tostring(b.q_order or "99999"))
+	end)
+	return items
+end
+
+local function parse_series_links(detail_str)
+	local seasons = {} -- season_num -> list of quality objects
+	local pos = 1
+	while pos <= #detail_str do
+		local s_idx = detail_str:find("{'number_of_episodes':", pos, true)
+		if not s_idx then break end
+		local obj, next_p = parse_js_flat_object(detail_str, s_idx)
+		if obj and obj.folder then
+			local s_num = tonumber(obj.season) or 1
+			if not seasons[s_num] then seasons[s_num] = {} end
+			seasons[s_num][#seasons[s_num] + 1] = obj
+		end
+		pos = next_p
+	end
+
+	for _, list in pairs(seasons) do
+		table.sort(list, function(a, b)
+			local va, vb = tonumber(a.v_order) or 99, tonumber(b.v_order) or 99
+			if va ~= vb then return va < vb end
+			return (tostring(a.q_order or "99999")) < (tostring(b.q_order or "99999"))
+		end)
+	end
+
+	return seasons
+end
+
+local function format_bytes(bytes)
+	bytes = tonumber(bytes) or 0
+	if bytes <= 0 then return "" end
+	if bytes >= 1024 * 1024 * 1024 then
+		return string.format("%.2f GB", bytes / (1024 * 1024 * 1024))
+	end
+	return string.format("%.0f MB", bytes / (1024 * 1024))
+end
+
+local function url_decode(str)
+	if not str then return "" end
+	return (str:gsub("%%(%x%x)", function(h)
+		return string.char(tonumber(h, 16))
+	end))
+end
+
+-- ============================================================================
+-- Archive Downloader
+-- ============================================================================
+local function download_archive(on_done, force)
+	if is_downloading then
+		mp.osd_message("Archive index download already in progress...", 2)
+		return
+	end
+
+	ensure_archive_dir()
+	local info = utils.file_info(archive_file)
+	if not force and info and info.is_file and info.size and info.size > 1000000 then
+		local age = os.time() - (info.mtime or 0)
+		if #catalog == 0 then
+			build_index()
+		end
+		if age < ARCHIVE_TTL_SEC and #catalog > 0 then
+			if on_done then on_done(true) end
+			return
+		end
+		-- Stale cache (>24h): return immediately with cached index & refresh silently in background
+		if #catalog > 0 and on_done then
+			on_done(true)
+			on_done = nil
+		end
+	end
+
+	is_downloading = true
+	if #catalog == 0 then
+		mp.osd_message("Downloading online movie & series archive (~3.7 MB)...", 10)
+	end
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local args = {
+		curl_bin,
+		"-s", "-L", "-k", "--compressed",
+		"--connect-timeout", "10",
+		"--max-time", "60",
+		"-A", USER_AGENT,
+		"-o", archive_tmp,
+		ARCHIVE_URL,
+	}
+
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = args,
+	}, function(success, res, err)
+		is_downloading = false
+		local tmp_info = utils.file_info(archive_tmp)
+		if success and res and res.status == 0 and tmp_info and tmp_info.size and tmp_info.size > 1000000 then
+			os.remove(archive_file)
+			local ok_rename = os.rename(archive_tmp, archive_file)
+			if ok_rename then
+				local ok_idx = build_index()
+				if ok_idx then
+					mp.osd_message(string.format("Archive ready: %d titles", #catalog), 2.5)
+					if on_done then on_done(true) end
+					return
+				end
+			end
+		end
+
+		os.remove(archive_tmp)
+		if #catalog > 0 then
+			if on_done then on_done(true) end
+		else
+			mp.osd_message("Failed to download online archive. Check your connection.", 3.5)
+			if on_done then on_done(false) end
+		end
+	end)
+end
+
+-- ============================================================================
+-- uosc Menu UI Flow
+-- ============================================================================
+local open_search_menu
+
+local function format_age_hint()
+	if catalog_mtime <= 0 then return "" end
+	local age = math.max(0, os.time() - catalog_mtime)
+	if age < 3600 then
+		return string.format("%dm ago", math.floor(age / 60))
+	elseif age < 86400 then
+		return string.format("%dh ago", math.floor(age / 3600))
+	end
+	return string.format("%dd ago", math.floor(age / 86400))
+end
+
+local function build_search_items(query)
+	local items = {}
+	local trimmed = query and query:match("^%s*(.-)%s*$") or ""
+
+	if trimmed == "" then
+		items[#items + 1] = {
+			title = "Type a movie or series title above...",
+			hint = string.format("%d titles", #catalog),
+			align = "center",
+			muted = true,
+			italic = true,
+			selectable = false,
+		}
+		items[#items + 1] = {
+			title = "Refresh Archive Index",
+			hint = string.format("%d Movies • %d Series (%s)", movie_count, series_count, format_age_hint()),
+			icon = "refresh",
+			value = "script-message archive-refresh",
+		}
+		return items
+	end
+
+	local matches = search_catalog(trimmed, MAX_RESULTS)
+	if #matches == 0 then
+		items[#items + 1] = {
+			title = "No matching movie or series found",
+			hint = "Try fewer words or check spelling",
+			align = "center",
+			muted = true,
+			italic = true,
+			selectable = false,
+		}
+		return items
+	end
+
+	for _, idx in ipairs(matches) do
+		local entry = catalog[idx]
+		local type_label = (entry.type == "series") and "Series" or "Movie"
+		local title_str = (entry.year and entry.year > 0)
+			and string.format("%s (%d)", entry.title, entry.year)
+			or entry.title
+
+		local hint_parts = {type_label}
+		if entry.rating and entry.rating > 0 then
+			hint_parts[#hint_parts + 1] = string.format("★ %.1f", entry.rating)
+		end
+		if entry.fa_title and entry.fa_title ~= "" and entry.fa_title ~= entry.title then
+			hint_parts[#hint_parts + 1] = entry.fa_title
+		end
+
+		items[#items + 1] = {
+			title = title_str,
+			hint = table.concat(hint_parts, " • "),
+			icon = (entry.type == "series") and "tv" or "movie",
+			value = string.format("script-message archive-select-item %d", idx),
+		}
+	end
+
+	return items
+end
+
+open_search_menu = function(initial_query)
+	if #catalog == 0 then
+		download_archive(function(ok)
+			if ok then open_search_menu(initial_query) end
+		end, false)
+		return
+	end
+
+	local q = initial_query or last_query or ""
+	local items = build_search_items(q)
+
+	local menu_data = {
+		type = "online-archive-search",
+		title = "Online Archive Search",
+		footnote = "Movies & Series • Year & type shown • Typo-tolerant search",
+		search_style = "palette",
+		search_debounce = 200,
+		search_suggestion = q ~= "" and q or nil,
+		on_search = {"script-message", "archive-search-query"},
+		items = items,
+		keep_open = false,
+	}
+
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "open-menu", json)
+	end
+end
+
+local function update_search_menu(query)
+	last_query = query or ""
+	local items = build_search_items(last_query)
+
+	local menu_data = {
+		type = "online-archive-search",
+		title = "Online Archive Search",
+		footnote = "Movies & Series • Year & type shown • Typo-tolerant search",
+		search_style = "palette",
+		search_debounce = 200,
+		on_search = {"script-message", "archive-search-query"},
+		items = items,
+		keep_open = false,
+	}
+
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "update-menu", json)
+	end
+end
+
+local function open_movie_versions(entry_idx)
+	local entry = catalog[entry_idx]
+	if not entry then return end
+
+	local slice = read_detail_slice(entry.detail_pos)
+	local links = slice and parse_movie_links(slice) or {}
+
+	local items = {
+		{
+			title = "← Back to Search",
+			icon = "arrow_back",
+			value = "script-message archive-search",
+			separator = true,
+		}
+	}
+
+	if #links == 0 then
+		items[#items + 1] = {
+			title = "No playable links found for this movie",
+			muted = true,
+			selectable = false,
+		}
+	else
+		for _, l in ipairs(links) do
+			local ver = l.version or "Stream"
+			local qual = (l.quality or ""):gsub("%.", " ")
+			local hint_parts = {}
+			if l.size and l.size ~= "" then hint_parts[#hint_parts + 1] = l.size end
+			if l.release and l.release ~= "" then hint_parts[#hint_parts + 1] = l.release end
+
+			items[#items + 1] = {
+				title = string.format("[%s] %s", ver, qual),
+				hint = table.concat(hint_parts, " • "),
+				icon = (ver == "Dubbed") and "record_voice_over" or "subtitles",
+				value = "script-message archive-play-url " .. l.file,
+			}
+		end
+	end
+
+	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
+	local menu_data = {
+		type = "online-archive-movie",
+		title = title_str .. " — Movie",
+		footnote = "Select quality to stream directly",
+		items = items,
+		keep_open = false,
+	}
+
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "open-menu", json)
+	end
+end
+
+local function open_series_seasons(entry_idx)
+	local entry = catalog[entry_idx]
+	if not entry then return end
+
+	local slice = read_detail_slice(entry.detail_pos)
+	local seasons = slice and parse_series_links(slice) or {}
+	current_entry_idx = entry_idx
+	current_season_data = seasons
+
+	local season_nums = {}
+	for s_num in pairs(seasons) do
+		season_nums[#season_nums + 1] = s_num
+	end
+	table.sort(season_nums)
+
+	local items = {
+		{
+			title = "← Back to Search",
+			icon = "arrow_back",
+			value = "script-message archive-search",
+			separator = true,
+		}
+	}
+
+	if #season_nums == 0 then
+		items[#items + 1] = {
+			title = "No seasons found for this series",
+			muted = true,
+			selectable = false,
+		}
+	else
+		for _, s_num in ipairs(season_nums) do
+			local list = seasons[s_num]
+			local max_eps = 0
+			for _, q in ipairs(list) do
+				local n = tonumber(q.number_of_episodes) or 0
+				if n > max_eps then max_eps = n end
+			end
+			items[#items + 1] = {
+				title = string.format("Season %d", s_num),
+				hint = string.format("%d episodes • %d qualities", max_eps, #list),
+				icon = "folder",
+				value = string.format("script-message archive-select-season %d %d", entry_idx, s_num),
+			}
+		end
+	end
+
+	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
+	local menu_data = {
+		type = "online-archive-seasons",
+		title = title_str .. " — Series",
+		footnote = "Select a season",
+		items = items,
+		keep_open = false,
+	}
+
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "open-menu", json)
+	end
+end
+
+local function open_series_qualities(entry_idx, season_num)
+	local entry = catalog[entry_idx]
+	if not entry then return end
+
+	if current_entry_idx ~= entry_idx or not current_season_data then
+		local slice = read_detail_slice(entry.detail_pos)
+		current_season_data = slice and parse_series_links(slice) or {}
+		current_entry_idx = entry_idx
+	end
+
+	local list = current_season_data[season_num] or {}
+	local items = {
+		{
+			title = "← Back to Seasons",
+			icon = "arrow_back",
+			value = string.format("script-message archive-select-item %d", entry_idx),
+			separator = true,
+		}
+	}
+
+	for idx, q in ipairs(list) do
+		local ver = q.version or "Stream"
+		local qual = (q.quality or ""):gsub("%.", " ")
+		local eps = tonumber(q.number_of_episodes) or 0
+		local avg = format_bytes(q.avg_episode_size)
+		local hint = string.format("%d eps", eps)
+		if avg ~= "" then hint = hint .. " • ~" .. avg .. "/ep" end
+
+		items[#items + 1] = {
+			title = string.format("[%s] %s", ver, qual),
+			hint = hint,
+			icon = (ver == "Dubbed") and "record_voice_over" or "subtitles",
+			value = string.format("script-message archive-fetch-episodes %d %d %s", entry_idx, season_num, q.folder),
+		}
+	end
+
+	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
+	local menu_data = {
+		type = "online-archive-qualities",
+		title = string.format("%s — Season %d", title_str, season_num),
+		footnote = "Select version & quality to list episodes",
+		items = items,
+		keep_open = false,
+	}
+
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "open-menu", json)
+	end
+end
+
+local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
+	local entry = catalog[entry_idx]
+	if not entry or not folder_url then return end
+
+	local base_url = folder_url:gsub("/+$", "") .. "/"
+	mp.osd_message(string.format("Loading episodes for %s S%02d...", entry.title, season_num), 4)
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local args = {
+		curl_bin,
+		"-s", "-L", "-k",
+		"--connect-timeout", "8",
+		"--max-time", "15",
+		"-A", USER_AGENT,
+		base_url,
+	}
+
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = args,
+	}, function(success, res, err)
+		if not success or not res or res.status ~= 0 or not res.stdout then
+			mp.osd_message("Failed to load episode list from server", 3)
+			return
+		end
+
+		local eps = {}
+		local seen = {}
+		for href in res.stdout:gmatch('href="([^"]+)"') do
+			local lower = href:lower()
+			if lower:match("%.mkv$") or lower:match("%.mp4$") or lower:match("%.avi$")
+				or lower:match("%.webm$") or lower:match("%.mov$") or lower:match("%.m4v$")
+			then
+				local full_url = href:match("^https?://") and href or (base_url .. href:gsub("^/+", ""))
+				if not seen[full_url] then
+					seen[full_url] = true
+					local fname = url_decode(href:match("([^/]+)$") or href)
+					local ep_label = fname:match("([sS]%d+[%._%-]?[eE]%d+)") or fname:gsub("%.%w+$", "")
+					eps[#eps + 1] = {
+						label = ep_label:upper(),
+						filename = fname,
+						url = full_url,
+					}
+				end
+			end
+		end
+
+		table.sort(eps, function(a, b) return a.filename < b.filename end)
+
+		local items = {
+			{
+				title = string.format("← Back to Season %d Qualities", season_num),
+				icon = "arrow_back",
+				value = string.format("script-message archive-select-season %d %d", entry_idx, season_num),
+				separator = true,
+			}
+		}
+
+		if #eps == 0 then
+			items[#items + 1] = {
+				title = "No video files found in this folder",
+				muted = true,
+				selectable = false,
+			}
+		else
+			for _, ep in ipairs(eps) do
+				items[#items + 1] = {
+					title = ep.label,
+					hint = ep.filename,
+					icon = "play_arrow",
+					value = "script-message archive-play-url " .. ep.url,
+				}
+			end
+		end
+
+		local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
+		local menu_data = {
+			type = "online-archive-episodes",
+			title = string.format("%s — Season %d (%d episodes)", title_str, season_num, #eps),
+			footnote = "Click an episode to stream & add to watch history",
+			items = items,
+			keep_open = false,
+		}
+
+		local ok, json = pcall(utils.format_json, menu_data)
+		if ok and json then
+			mp.commandv("script-message-to", "uosc", "open-menu", json)
+		end
+	end)
+end
+
+-- ============================================================================
+-- Script Message Registrations
+-- ============================================================================
+mp.register_script_message("archive-search", function()
+	open_search_menu(last_query)
+end)
+
+mp.register_script_message("archive-search-query", function(...)
+	local args = {...}
+	local query = args[1] or ""
+	-- Handle potential trailing menu.id if dispatched via string command
+	if #args > 1 and (args[#args] == "{root}" or args[#args] == "online-archive-search") then
+		table.remove(args, #args)
+		query = table.concat(args, " ")
+	end
+	update_search_menu(query)
+end)
+
+mp.register_script_message("archive-select-item", function(idx_str)
+	local idx = tonumber(idx_str)
+	if not idx or not catalog[idx] then return end
+	if catalog[idx].type == "series" then
+		open_series_seasons(idx)
+	else
+		open_movie_versions(idx)
+	end
+end)
+
+mp.register_script_message("archive-select-season", function(idx_str, season_str)
+	local idx = tonumber(idx_str)
+	local s_num = tonumber(season_str)
+	if not idx or not s_num then return end
+	open_series_qualities(idx, s_num)
+end)
+
+mp.register_script_message("archive-fetch-episodes", function(idx_str, season_str, ...)
+	local idx = tonumber(idx_str)
+	local s_num = tonumber(season_str)
+	local folder = table.concat({...}, " ")
+	if not idx or not s_num or folder == "" then return end
+	fetch_and_open_episodes(idx, s_num, folder)
+end)
+
+mp.register_script_message("archive-play-url", function(...)
+	local url = table.concat({...}, " ")
+	if url == "" then return end
+	mp.commandv("script-message-to", "uosc", "close-menu")
+	-- Forward to open-url.lua so history, resume, reconnect, and next-episode autoload apply automatically
+	mp.commandv("script-message", "open-url-load", url)
+end)
+
+mp.register_script_message("archive-refresh", function()
+	mp.osd_message("Refreshing online archive index...", 4)
+	download_archive(function(ok)
+		if ok then open_search_menu(last_query) end
+	end, true)
+end)
+
+-- Pre-load cached index silently on startup if present
+mp.add_timeout(0.8, function()
+	local info = utils.file_info(archive_file)
+	if info and info.is_file and info.size and info.size > 1000000 then
+		build_index()
+	end
+end)
+
+msg.info("online-archive.lua loaded successfully")

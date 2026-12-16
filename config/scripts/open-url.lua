@@ -1384,6 +1384,14 @@ local function open_url_menu()
 	end
 
 	table.insert(menu_items, {
+		title = "🔍 Search Online Archive...",
+		value = "script-message archive-search",
+		hint = "Movies & Series (Ctrl+F)",
+		icon = "search",
+		bold = true,
+	})
+
+	table.insert(menu_items, {
 		title = "Enter Stream URL...",
 		value = "script-message open-url-prompt",
 		hint = "Paste or type web link",

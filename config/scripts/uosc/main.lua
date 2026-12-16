@@ -912,6 +912,7 @@ function create_default_menu_items()
 		-- 1. File & Streaming
 		{title = t('Open file'), value = 'script-binding uosc/open-file', icon = 'folder_open'},
 		{title = t('Open URL / Stream Online'), value = 'script-message open-url-menu', icon = 'link'},
+		{title = t('Search Online Archive'), value = 'script-message archive-search', icon = 'search'},
 		{title = t('Recently Played'), items = get_recent_files_items(), icon = 'history', separator = true},
 
 		-- 2. Playlist & Navigation
