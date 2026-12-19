@@ -9,6 +9,8 @@ local utils = require 'mp.utils'
 local is_applying = false
 local settings = {}
 local save_timer = nil
+local refreshed_path = nil
+local is_bouncing_sub = false
 
 -- List of subtitle properties to persist
 local TRACKED_PROPS = {
@@ -112,27 +114,36 @@ local function schedule_save()
     end
 end
 
--- Apply in-memory settings to MPV
+-- Apply in-memory settings to MPV (skip unchanged values to avoid resetting libass)
 local function apply_settings()
     if not settings or next(settings) == nil then return end
     is_applying = true
+    local changed = false
 
     for prop, val in pairs(settings) do
         if val ~= nil then
-            if type(val) == 'boolean' then
-                mp.set_property_bool(prop, val)
-            elseif type(val) == 'number' then
-                mp.set_property_number(prop, val)
-            else
-                mp.set_property(prop, tostring(val))
+            local cur = mp.get_property_native(prop)
+            if cur ~= val then
+                changed = true
+                if type(val) == 'boolean' then
+                    mp.set_property_bool(prop, val)
+                elseif type(val) == 'number' then
+                    mp.set_property_number(prop, val)
+                else
+                    mp.set_property(prop, tostring(val))
+                end
             end
         end
     end
 
-    -- Delay resetting flag slightly so immediate observer triggers don't save back
-    mp.add_timeout(0.1, function()
+    if changed then
+        -- Delay resetting flag slightly so immediate observer triggers don't save back
+        mp.add_timeout(0.1, function()
+            is_applying = false
+        end)
+    else
         is_applying = false
-    end)
+    end
 end
 
 -- Load from disk
@@ -171,9 +182,94 @@ if settings['sub-font'] == 'sans-serif' or not settings['sub-font'] or settings[
     schedule_save()
 end
 
+-- Race-safe subtitle decoder sync (fixes stalled embedded/external subs on HTTP MKV streams)
+local function refresh_active_subtitle(force)
+    local path = mp.get_property('path') or ''
+    if path == '' then return end
+    if not force and refreshed_path == path then return end
+    if is_bouncing_sub then return end
+
+    -- Respect user explicitly hiding subtitles
+    if mp.get_property_bool('sub-visibility', true) == false then
+        return
+    end
+
+    local tracks = mp.get_property_native('track-list') or {}
+    local sub_tracks = {}
+    local active_sub = nil
+    for _, t in ipairs(tracks) do
+        if t.type == 'sub' then
+            sub_tracks[#sub_tracks + 1] = t
+            if t.selected then
+                active_sub = t
+            end
+        end
+    end
+
+    if #sub_tracks == 0 then return end
+
+    if active_sub then
+        refreshed_path = path
+        if active_sub.external then
+            msg.debug('Reloading external subtitle track #' .. tostring(active_sub.id))
+            mp.commandv('sub-reload', active_sub.id)
+        else
+            local target_id = active_sub.id
+            is_bouncing_sub = true
+            msg.debug('Refreshing embedded subtitle decoder for track #' .. tostring(target_id))
+            mp.set_property('sid', 'no')
+            mp.add_timeout(0.06, function()
+                is_bouncing_sub = false
+                if mp.get_property('path') == path then
+                    local cur_sid = mp.get_property('sid')
+                    if cur_sid == 'no' or cur_sid == 'false' or cur_sid == nil then
+                        mp.set_property_number('sid', target_id)
+                    end
+                end
+            end)
+        end
+    else
+        -- Auto-select best subtitle track on online SoftSub streams when none was picked
+        local lower_path = path:lower()
+        local is_web = (lower_path:match('^https?://') ~= nil)
+        if is_web and lower_path:find('softsub', 1, true) then
+            local chosen = nil
+            for _, t in ipairs(sub_tracks) do
+                local lang = (t.lang or ''):lower()
+                if lang == 'per' or lang == 'fas' or lang == 'fa' or lang == 'persian' then
+                    chosen = t
+                    break
+                end
+            end
+            if not chosen then chosen = sub_tracks[1] end
+            if chosen and chosen.id then
+                refreshed_path = path
+                msg.debug('Auto-selecting subtitle track #' .. tostring(chosen.id) .. ' on SoftSub stream')
+                mp.set_property_number('sid', chosen.id)
+            end
+        end
+    end
+end
+
+mp.register_event('start-file', function()
+    refreshed_path = nil
+    is_bouncing_sub = false
+end)
+
 -- Ensure saved subtitle settings are strictly re-applied when any file is loaded
 mp.register_event('file-loaded', function()
     apply_settings()
+end)
+
+-- Automatically sync subtitle decoder once per file shortly after playback starts
+mp.register_event('playback-restart', function()
+    local path = mp.get_property('path') or ''
+    if path == '' or refreshed_path == path then return end
+    mp.add_timeout(0.6, function()
+        if mp.get_property('path') == path then
+            refresh_active_subtitle(false)
+        end
+    end)
 end)
 
 -- Observe properties and record user modifications
@@ -205,4 +301,8 @@ end)
 
 mp.register_script_message('save-sub-settings', function()
     save_to_disk()
+end)
+
+mp.register_script_message('refresh-active-subtitle', function()
+    refresh_active_subtitle(true)
 end)

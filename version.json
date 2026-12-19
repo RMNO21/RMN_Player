@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.0",
-  "version_code": 160,
-  "release_date": "2026-12-16",
+  "version": "1.6.1",
+  "version_code": 161,
+  "release_date": "2026-12-19",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feature: Integrated Online Archive Search & Direct Streaming (Ctrl+F) with typo-tolerant fuzzy search, Movie/Series & release year disambiguation, quality/season/episode picker, and full watch history integration.",
+  "changelog": "Fix: Instant full-season playlist loading for online series (archive & history/direct links) with natural episode ordering, plus reliable embedded/external subtitle loading with MKV preroll and automatic decoder sync.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

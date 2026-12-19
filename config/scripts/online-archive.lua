@@ -60,6 +60,7 @@ local is_indexing = false
 local last_query = ""
 local current_entry_idx = nil
 local current_season_data = nil
+local current_episodes = {}
 
 -- ============================================================================
 -- Text Normalization & Fuzzy Matching Engine
@@ -995,6 +996,94 @@ local function open_series_qualities(entry_idx, season_num)
 	end
 end
 
+local function natural_sort_key(str)
+	if not str then return "" end
+	return (str:lower():gsub("%d+", function(d)
+		if #d < 10 then
+			return string.rep("0", 10 - #d) .. d
+		end
+		return d
+	end))
+end
+
+local function extract_ep_sort_nums(filename)
+	local norm = (filename or ""):gsub("[%._]+", " ")
+	local s, e = norm:match("[sS](%d+)[%s%-]*[eE][pP]?(%d+)")
+	if s and e then return tonumber(s), tonumber(e) end
+	local s2, e2 = norm:match("[sS]eason[%s%-]*(%d+)[%s%-]+[eE]p?i?s?o?d?e?[%s%-]*(%d+)")
+	if s2 and e2 then return tonumber(s2), tonumber(e2) end
+	local s3, e3 = norm:match("(%d+)[xX](%d+)")
+	if s3 and e3 then return tonumber(s3), tonumber(e3) end
+	local e4 = norm:match("[%s%-%[%(]+[eE][pP]?i?s?o?d?e?[%s%-]*(%d+)")
+	if e4 then return 1, tonumber(e4) end
+	return nil, nil
+end
+
+local function sort_episodes_naturally(eps)
+	table.sort(eps, function(a, b)
+		local sa, ea = extract_ep_sort_nums(a.filename)
+		local sb, eb = extract_ep_sort_nums(b.filename)
+		if sa and ea and sb and eb then
+			if sa ~= sb then return sa < sb end
+			if ea ~= eb then return ea < eb end
+		end
+		return natural_sort_key(a.filename) < natural_sort_key(b.filename)
+	end)
+end
+
+local function parse_episode_list_from_html(html, base_url)
+	local origin = base_url:match("^(https?://[^/]+)") or ""
+	local eps = {}
+	local seen = {}
+
+	local function handle_href(href)
+		if not href or href == "" or href == "../" or href:sub(1, 1) == "?" then return end
+		local clean_href = href:gsub("[?#].*$", "")
+		local lower = clean_href:lower()
+		if not (lower:match("%.mkv$") or lower:match("%.mp4$") or lower:match("%.avi$")
+			or lower:match("%.webm$") or lower:match("%.mov$") or lower:match("%.m4v$"))
+		then
+			return
+		end
+
+		local full_url
+		if href:match("^https?://") then
+			full_url = href
+		elseif href:sub(1, 1) == "/" then
+			full_url = origin .. href
+		else
+			full_url = base_url .. href:gsub("^%./", "")
+		end
+
+		if not seen[full_url] then
+			seen[full_url] = true
+			local fname = url_decode(clean_href:match("([^/]+)$") or clean_href)
+			local s_num, e_num = extract_ep_sort_nums(fname)
+			local ep_label
+			if s_num and e_num then
+				ep_label = string.format("S%02dE%02d", s_num, e_num)
+			else
+				ep_label = fname:match("([sS]%d+[%._%-]?[eE][pP]?%d+)") or fname:gsub("%.%w+$", "")
+			end
+			eps[#eps + 1] = {
+				label = ep_label:upper(),
+				filename = fname,
+				url = full_url,
+			}
+		end
+	end
+
+	for href in html:gmatch('href="([^"]+)"') do
+		handle_href(href)
+	end
+	for href in html:gmatch("href='([^']+)'") do
+		handle_href(href)
+	end
+
+	sort_episodes_naturally(eps)
+	return eps
+end
+
 local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 	local entry = catalog[entry_idx]
 	if not entry or not folder_url then return end
@@ -1024,28 +1113,8 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 			return
 		end
 
-		local eps = {}
-		local seen = {}
-		for href in res.stdout:gmatch('href="([^"]+)"') do
-			local lower = href:lower()
-			if lower:match("%.mkv$") or lower:match("%.mp4$") or lower:match("%.avi$")
-				or lower:match("%.webm$") or lower:match("%.mov$") or lower:match("%.m4v$")
-			then
-				local full_url = href:match("^https?://") and href or (base_url .. href:gsub("^/+", ""))
-				if not seen[full_url] then
-					seen[full_url] = true
-					local fname = url_decode(href:match("([^/]+)$") or href)
-					local ep_label = fname:match("([sS]%d+[%._%-]?[eE]%d+)") or fname:gsub("%.%w+$", "")
-					eps[#eps + 1] = {
-						label = ep_label:upper(),
-						filename = fname,
-						url = full_url,
-					}
-				end
-			end
-		end
-
-		table.sort(eps, function(a, b) return a.filename < b.filename end)
+		local eps = parse_episode_list_from_html(res.stdout, base_url)
+		current_episodes = eps
 
 		local items = {
 			{
@@ -1063,12 +1132,12 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 				selectable = false,
 			}
 		else
-			for _, ep in ipairs(eps) do
+			for ep_idx, ep in ipairs(eps) do
 				items[#items + 1] = {
 					title = ep.label,
 					hint = ep.filename,
 					icon = "play_arrow",
-					value = "script-message archive-play-url " .. ep.url,
+					value = string.format("script-message archive-play-episode %d", ep_idx),
 				}
 			end
 		end
@@ -1077,7 +1146,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		local menu_data = {
 			type = "online-archive-episodes",
 			title = string.format("%s — Season %d (%d episodes)", title_str, season_num, #eps),
-			footnote = "Click an episode to stream & add to watch history",
+			footnote = "Click an episode to stream with full season playlist",
 			items = items,
 			keep_open = false,
 		}
@@ -1130,6 +1199,32 @@ mp.register_script_message("archive-fetch-episodes", function(idx_str, season_st
 	local folder = table.concat({...}, " ")
 	if not idx or not s_num or folder == "" then return end
 	fetch_and_open_episodes(idx, s_num, folder)
+end)
+
+mp.register_script_message("archive-play-episode", function(idx_str)
+	local idx = tonumber(idx_str)
+	if not idx or not current_episodes or not current_episodes[idx] then return end
+	mp.commandv("script-message-to", "uosc", "close-menu")
+
+	local urls = {}
+	for i, ep in ipairs(current_episodes) do
+		if ep and ep.url and ep.url ~= "" then
+			urls[#urls + 1] = ep.url
+		end
+	end
+
+	if #urls > 1 then
+		local ok, json = pcall(utils.format_json, {
+			urls = urls,
+			index = idx,
+		})
+		if ok and json then
+			mp.commandv("script-message", "open-url-load-playlist", json)
+			return
+		end
+	end
+
+	mp.commandv("script-message", "open-url-load", current_episodes[idx].url)
 end)
 
 mp.register_script_message("archive-play-url", function(...)

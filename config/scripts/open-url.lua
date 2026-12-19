@@ -37,6 +37,7 @@ local current_stream_key = nil
 local pending_resume_pos = nil
 local autoload_episodes = true
 local last_saved_pos = 0
+local skip_auto_probe_url = nil
 
 -- Live stream connection & buffering state
 local is_loading_stream = false
@@ -543,6 +544,217 @@ local function get_next_episode_url(url, step)
 		end
 	end
 	return nil, nil
+end
+
+-- ============================================================================
+-- Natural Episode Sorting & Full-Season Directory Playlist Loader
+-- ============================================================================
+local function url_decode_str(str)
+	if not str then return "" end
+	return (str:gsub("%%(%x%x)", function(h)
+		return string.char(tonumber(h, 16))
+	end))
+end
+
+local function natural_sort_key(str)
+	if not str then return "" end
+	return (str:lower():gsub("%d+", function(d)
+		if #d < 10 then
+			return string.rep("0", 10 - #d) .. d
+		end
+		return d
+	end))
+end
+
+local function extract_ep_sort_nums(filename)
+	local norm = (filename or ""):gsub("[%._]+", " ")
+	local s, e = norm:match("[sS](%d+)[%s%-]*[eE][pP]?(%d+)")
+	if s and e then return tonumber(s), tonumber(e) end
+	local s2, e2 = norm:match("[sS]eason[%s%-]*(%d+)[%s%-]+[eE]p?i?s?o?d?e?[%s%-]*(%d+)")
+	if s2 and e2 then return tonumber(s2), tonumber(e2) end
+	local s3, e3 = norm:match("(%d+)[xX](%d+)")
+	if s3 and e3 then return tonumber(s3), tonumber(e3) end
+	local e4 = norm:match("[%s%-%[%(]+[eE][pP]?i?s?o?d?e?[%s%-]*(%d+)")
+	if e4 then return 1, tonumber(e4) end
+	return nil, nil
+end
+
+local function parse_directory_video_urls(html, base_url)
+	local origin = base_url:match("^(https?://[^/]+)") or ""
+	local items = {}
+	local seen = {}
+
+	local function handle_href(href)
+		if not href or href == "" or href == "../" or href:sub(1, 1) == "?" then return end
+		local clean_href = href:gsub("[?#].*$", "")
+		local lower = clean_href:lower()
+		if not (lower:match("%.mkv$") or lower:match("%.mp4$") or lower:match("%.avi$")
+			or lower:match("%.webm$") or lower:match("%.mov$") or lower:match("%.m4v$"))
+		then
+			return
+		end
+
+		local full_url
+		if href:match("^https?://") then
+			full_url = href
+		elseif href:sub(1, 1) == "/" then
+			full_url = origin .. href
+		else
+			full_url = base_url .. href:gsub("^%./", "")
+		end
+
+		if not seen[full_url] then
+			seen[full_url] = true
+			local fname = url_decode_str(clean_href:match("([^/]+)$") or clean_href)
+			items[#items + 1] = {
+				url = full_url,
+				filename = fname,
+			}
+		end
+	end
+
+	for href in html:gmatch('href="([^"]+)"') do
+		handle_href(href)
+	end
+	for href in html:gmatch("href='([^']+)'") do
+		handle_href(href)
+	end
+
+	table.sort(items, function(a, b)
+		local sa, ea = extract_ep_sort_nums(a.filename)
+		local sb, eb = extract_ep_sort_nums(b.filename)
+		if sa and ea and sb and eb then
+			if sa ~= sb then return sa < sb end
+			if ea ~= eb then return ea < eb end
+		end
+		return natural_sort_key(a.filename) < natural_sort_key(b.filename)
+	end)
+
+	local urls = {}
+	for i, it in ipairs(items) do
+		urls[i] = it.url
+	end
+	return urls
+end
+
+local function populate_playlist_around_current(urls, current_idx)
+	if not urls or #urls == 0 or not current_idx then return 0 end
+	if current_idx < 1 or current_idx > #urls then return 0 end
+
+	-- Build set of URLs already in playlist to prevent duplicates
+	local existing = {}
+	local count = mp.get_property_number("playlist-count", 0)
+	for i = 0, count - 1 do
+		local pl_path = mp.get_property("playlist/" .. i .. "/filename")
+		if pl_path then
+			existing[pl_path] = true
+			local ck = get_canonical_key(pl_path)
+			if ck ~= "" then existing[ck] = true end
+		end
+	end
+
+	local added = 0
+
+	-- 1. Append episodes after current_idx
+	for i = current_idx + 1, #urls do
+		local u = urls[i]
+		local ck = get_canonical_key(u)
+		if u and u ~= "" and not existing[u] and not existing[ck] then
+			mp.commandv("loadfile", u, "append")
+			existing[u] = true
+			if ck ~= "" then existing[ck] = true end
+			added = added + 1
+		end
+	end
+
+	-- 2. Insert episodes before current_idx in exact chronological order before current playlist-pos
+	local insert_pos = mp.get_property_number("playlist-pos", 0)
+	if insert_pos < 0 then insert_pos = 0 end
+
+	for i = 1, current_idx - 1 do
+		local u = urls[i]
+		local ck = get_canonical_key(u)
+		if u and u ~= "" and not existing[u] and not existing[ck] then
+			local end_idx = mp.get_property_number("playlist-count", 0)
+			mp.commandv("loadfile", u, "append")
+			mp.commandv("playlist-move", end_idx, insert_pos)
+			insert_pos = insert_pos + 1
+			existing[u] = true
+			if ck ~= "" then existing[ck] = true end
+			added = added + 1
+		end
+	end
+
+	return added
+end
+
+local function probe_directory_and_queue(path, origin)
+	if not autoload_episodes or not path or not is_web_url(path) then return end
+	local parent_dir = path:match("^(https?://.+/)[^/]+$")
+	if not parent_dir then
+		probe_and_queue_prev(path, origin)
+		probe_and_queue_next(path, origin, 1, 3)
+		return
+	end
+
+	local user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
+	local curl_bin = is_win and "curl.exe" or "curl"
+	local args = {
+		curl_bin,
+		"-s", "-L", "-k",
+		"--connect-timeout", "5",
+		"--max-time", "8",
+		"-A", user_agent,
+		parent_dir,
+	}
+
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = args,
+	}, function(success, res, err)
+		if not autoload_episodes then return end
+		-- Abort if user already navigated away from this episode
+		local active_path = mp.get_property("path") or ""
+		if active_path ~= path then return end
+
+		if success and res and res.status == 0 and res.stdout and res.stdout ~= "" then
+			local urls = parse_directory_video_urls(res.stdout, parent_dir)
+			if #urls > 1 then
+				local target_fname = url_decode_str((path:gsub("[?#].*$", "")):match("([^/]+)$") or ""):lower()
+				local target_ck = get_canonical_key(path)
+				local cur_idx = nil
+
+				for i, u in ipairs(urls) do
+					if u == path or get_canonical_key(u) == target_ck then
+						cur_idx = i
+						break
+					end
+					local uf = url_decode_str((u:gsub("[?#].*$", "")):match("([^/]+)$") or ""):lower()
+					if target_fname ~= "" and uf == target_fname then
+						cur_idx = i
+						break
+					end
+				end
+
+				if cur_idx then
+					local added = populate_playlist_around_current(urls, cur_idx)
+					if added > 0 then
+						msg.info(string.format("Loaded full season playlist from directory (%d episodes total, %d added)", #urls, added))
+						mp.osd_message(string.format("Loaded season playlist (%d episodes)", #urls), 2.5)
+					end
+					return
+				end
+			end
+		end
+
+		-- Fallback: sequential HEAD probing if directory listing is unavailable
+		probe_and_queue_prev(path, origin)
+		probe_and_queue_next(path, origin, 1, 3)
+	end)
 end
 
 -- Asynchronous probing of previous episode (if available, inserts before current episode in playlist)
@@ -1056,14 +1268,34 @@ mp.register_event("file-loaded", function()
 			local mins = math.floor(resume_pos / 60)
 			local secs = math.floor(resume_pos % 60)
 			mp.osd_message(string.format("▶ Resumed at %02d:%02d (Saved Position)", mins, secs), 3.5)
+			-- Re-sync subtitle decoder after initial resume seek on HTTP MKV streams
+			mp.add_timeout(0.6, function()
+				if mp.get_property("path") == path then
+					mp.commandv("script-message", "refresh-active-subtitle")
+				end
+			end)
 		end
 	end
 
-	-- Trigger background probing for previous & next episodes ONLY AFTER current stream is successfully loaded!
-	mp.add_timeout(2.0, function()
-		probe_and_queue_prev(path, origin)
-		probe_and_queue_next(path, origin, 1, 3)
-	end)
+	-- Trigger instant directory playlist loading (or fallback probing) after stream loads
+	if path == skip_auto_probe_url then
+		skip_auto_probe_url = nil
+	elseif autoload_episodes then
+		mp.add_timeout(0.5, function()
+			if not autoload_episodes or (mp.get_property("path") or "") ~= path then return end
+			if mp.get_property_number("playlist-count", 1) > 1 then return end
+			local lower_path = path:lower()
+			local looks_like_series = (parse_series_info(path) ~= nil)
+				or (lower_path:find("/series", 1, true) ~= nil)
+				or (path:match("/[sS]%d+/") ~= nil)
+			if looks_like_series then
+				probe_directory_and_queue(path, origin)
+			else
+				probe_and_queue_prev(path, origin)
+				probe_and_queue_next(path, origin, 1, 3)
+			end
+		end)
+	end
 end)
 
 mp.register_event("end-file", function(event)
@@ -1491,6 +1723,34 @@ mp.register_script_message("open-url-play-clip", function()
 		play_stream_url(clip)
 	else
 		mp.osd_message("Clipboard does not contain a valid web URL", 2.5)
+	end
+end)
+
+local function play_stream_playlist(urls, start_idx)
+	if type(urls) ~= "table" or #urls == 0 then return end
+	start_idx = tonumber(start_idx) or 1
+	if start_idx < 1 or start_idx > #urls then start_idx = 1 end
+
+	local target_url = urls[start_idx]
+	if not target_url or not is_web_url(target_url) then return end
+
+	skip_auto_probe_url = target_url
+	play_stream_url(target_url)
+	local added = populate_playlist_around_current(urls, start_idx)
+	if added > 0 then
+		msg.info(string.format("Pre-populated season playlist: %d episodes (starting at #%d)", #urls, start_idx))
+	end
+end
+
+mp.register_script_message("open-url-load-playlist", function(...)
+	mp.commandv("script-message-to", "uosc", "close-menu")
+	local payload_str = table.concat({...}, " ")
+	if payload_str == "" then return end
+	local ok, data = pcall(utils.parse_json, payload_str)
+	if ok and type(data) == "table" and type(data.urls) == "table" and #data.urls > 0 then
+		play_stream_playlist(data.urls, data.index)
+	else
+		msg.warn("open-url-load-playlist: invalid JSON payload")
 	end
 end)
 
