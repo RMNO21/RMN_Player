@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.3",
-  "version_code": 163,
+  "version": "1.6.4",
+  "version_code": 164,
   "release_date": "2026-12-19",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Cached series episodes now properly restore the full season playlist, next/previous episodes, and active stream metadata across player restarts.",
+  "changelog": "Fix: Clean minimal Playlist titles for online streams and cached episodes (replaces raw URLs and hash filenames with show name, season/episode, quality, and offline/cached badge).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

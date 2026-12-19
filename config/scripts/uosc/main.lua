@@ -1584,6 +1584,67 @@ bind_command('audio', create_select_tracklist_type_menu_opener({
 bind_command('video', create_select_tracklist_type_menu_opener({
 	title = t('Video'), type = 'video', prop = 'vid', load_command = 'script-binding uosc/load-video',
 }))
+local cached_playlist_meta = {} -- cache_key -> {url, filename, complete}
+
+local function format_playlist_entry(raw_filename, index)
+	local raw = raw_filename or ''
+	local norm = raw:gsub('\\', '/')
+	local is_cached = false
+	local is_complete = false
+	local effective = raw
+
+	local cache_key = norm:match('/temp_stream_cache/([%x]+)%.[^/]+$')
+	if cache_key then
+		is_cached = true
+		local cached = cached_playlist_meta[cache_key]
+		if not cached or not cached.complete then
+			local cfg_dir = mp.command_native({'expand-path', '~~home/'}) or ''
+			cfg_dir = cfg_dir:gsub('[/\\]+$', '')
+			local meta_path = cfg_dir .. '/temp_stream_cache/' .. cache_key .. '.meta.json'
+			local f = io.open(meta_path, 'r')
+			if f then
+				local content = f:read('*a')
+				f:close()
+				local ok, data = pcall(utils.parse_json, content)
+				if ok and type(data) == 'table' then
+					cached = {
+						url = data.url or '',
+						filename = data.filename or '',
+						complete = (data.complete == true),
+					}
+					cached_playlist_meta[cache_key] = cached
+				end
+			end
+		end
+		if cached then
+			is_complete = cached.complete
+			if cached.filename and cached.filename ~= '' then
+				effective = cached.filename
+			elseif cached.url and cached.url ~= '' then
+				effective = cached.url
+			end
+		end
+	end
+
+	local decoded = effective:gsub('%%(%x%x)', function(h)
+		return string.char(tonumber(h, 16))
+	end)
+	local clean = format_clean_title(decoded)
+	if not clean or clean == '' then
+		clean = is_protocol(decoded) and (decoded:match('([^/]+)$') or decoded) or serialize_path(decoded).basename
+	end
+
+	local hint_parts = {}
+	if is_cached then
+		hint_parts[#hint_parts + 1] = is_complete and 'Offline' or 'Cached'
+	end
+	local qual = decoded:match('(%d%d%d%d?[pP])') or (decoded:lower():match('4k') and '4K')
+	if qual then hint_parts[#hint_parts + 1] = qual:lower() end
+	hint_parts[#hint_parts + 1] = '#' .. tostring(index)
+
+	return clean, table.concat(hint_parts, ' • ')
+end
+
 bind_command('playlist', create_self_updating_menu_opener({
 	title = t('Playlist'),
 	type = 'playlist',
@@ -1593,11 +1654,14 @@ bind_command('playlist', create_self_updating_menu_opener({
 		local items = {}
 		local force_filename = mp.get_property_native('osd-playlist-entry') == 'filename'
 		for index, item in ipairs(playlist) do
-			local title = type(item.title) == 'string' and #item.title > 0 and item.title or false
+			local raw_title = type(item.title) == 'string' and #item.title > 0 and item.title or false
+			local display_title, display_hint = format_playlist_entry(item.filename, index)
+			if not force_filename and raw_title and not is_protocol(raw_title) then
+				display_title = raw_title
+			end
 			items[index] = {
-				title = (not force_filename and title) and title
-					or (is_protocol(item.filename) and item.filename or serialize_path(item.filename).basename),
-				hint = tostring(index),
+				title = display_title,
+				hint = display_hint,
 				active = item.current,
 				value = index,
 			}
