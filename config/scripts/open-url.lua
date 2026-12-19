@@ -480,10 +480,29 @@ local function load_stream_settings()
 end
 
 -- Resolves active playback path to its real HTTP URL (supports local progressive cache files)
+-- Also recovers the URL from the sidecar .meta.json after a fresh restart!
 local function resolve_effective_url(path)
 	if not path or path == "" then return "" end
 	if is_web_url(path) then return path end
-	return local_path_to_url[path] or path
+	if local_path_to_url[path] then return local_path_to_url[path] end
+	local norm = path:gsub("\\", "/")
+	local key = norm:match("/temp_stream_cache/([%x]+)%.[^/]+$")
+	if key then
+		local meta_path = cache_dir .. "/" .. key .. ".meta.json"
+		local f = io.open(meta_path, "r")
+		if f then
+			local content = f:read("*a")
+			f:close()
+			if content and content ~= "" then
+				local ok, data = pcall(utils.parse_json, content)
+				if ok and type(data) == "table" and data.url and is_web_url(data.url) then
+					local_path_to_url[path] = data.url
+					return data.url
+				end
+			end
+		end
+	end
+	return path
 end
 
 -- Deterministic pure-Lua cache key hash (collision-resistant 16-hex-char string)
@@ -919,10 +938,12 @@ local function populate_playlist_around_current(urls, current_idx)
 	local existing = {}
 	local count = mp.get_property_number("playlist-count", 0)
 	for i = 0, count - 1 do
-		local pl_path = mp.get_property("playlist/" .. i .. "/filename")
-		if pl_path then
-			existing[pl_path] = true
-			local ck = get_canonical_key(pl_path)
+		local raw_pl_path = mp.get_property("playlist/" .. i .. "/filename")
+		if raw_pl_path then
+			local eff_pl_path = resolve_effective_url(raw_pl_path)
+			existing[raw_pl_path] = true
+			existing[eff_pl_path] = true
+			local ck = get_canonical_key(eff_pl_path)
 			if ck ~= "" then existing[ck] = true end
 		end
 	end
@@ -991,8 +1012,8 @@ local function probe_directory_and_queue(path, origin)
 		args = args,
 	}, function(success, res, err)
 		if not autoload_episodes then return end
-		-- Abort if user already navigated away from this episode
-		local active_path = mp.get_property("path") or ""
+		-- Abort if user already navigated away from this episode (compare resolved effective URLs!)
+		local active_path = resolve_effective_url(mp.get_property("path") or "")
 		if active_path ~= path then return end
 
 		if success and res and res.status == 0 and res.stdout and res.stdout ~= "" then
@@ -1620,7 +1641,7 @@ mp.register_event("file-loaded", function()
 			mp.osd_message(string.format("▶ Resumed at %02d:%02d (Saved Position)", mins, secs), 3.5)
 			-- Re-sync subtitle decoder after initial resume seek on HTTP MKV streams
 			mp.add_timeout(0.6, function()
-				if mp.get_property("path") == path then
+				if resolve_effective_url(mp.get_property("path") or "") == path then
 					mp.commandv("script-message", "refresh-active-subtitle")
 				end
 			end)
@@ -1716,8 +1737,9 @@ mp.observe_property("duration", "number", function(_, dur)
 	end
 end)
 
-mp.observe_property("path", "string", function(_, path)
-	if path and is_web_url(path) then
+mp.observe_property("path", "string", function(_, raw_path)
+	local path = resolve_effective_url(raw_path or "")
+	if path ~= "" and is_web_url(path) then
 		current_stream.url = path
 		current_stream.last_active = mp.get_time()
 		local ckey, fn = get_canonical_key(path)

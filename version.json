@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.2",
-  "version_code": 162,
+  "version": "1.6.3",
+  "version_code": 163,
   "release_date": "2026-12-19",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feature: Smart Progressive Stream Cache with Network Saving (default) & Space Saving modes in Settings, plus automatic cleanup of watched and previous series episodes.",
+  "changelog": "Fix: Cached series episodes now properly restore the full season playlist, next/previous episodes, and active stream metadata across player restarts.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
