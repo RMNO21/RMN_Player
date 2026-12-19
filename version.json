@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.4",
-  "version_code": 164,
-  "release_date": "2026-12-19",
+  "version": "1.6.5",
+  "version_code": 165,
+  "release_date": "2026-12-20",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Clean minimal Playlist titles for online streams and cached episodes (replaces raw URLs and hash filenames with show name, season/episode, quality, and offline/cached badge).",
+  "changelog": "Fix: Replace hashed cache filenames (e.g. 4c0ff3ed2dd2a1ce.mkv) and raw stream URLs in the TopBar and window title with clean show/movie titles.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

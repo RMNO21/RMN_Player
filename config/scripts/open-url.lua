@@ -1606,6 +1606,7 @@ mp.register_event("file-loaded", function()
 	local raw_path = mp.get_property("path") or ""
 	local path = resolve_effective_url(raw_path)
 	if not is_web_url(path) then
+		mp.set_property("force-media-title", "")
 		pending_resume_pos = nil
 		stop_loading_monitor()
 		cancel_auto_reconnect(true)
@@ -1615,6 +1616,14 @@ mp.register_event("file-loaded", function()
 	cancel_auto_reconnect(true)
 	current_stream.url = path
 	current_stream.last_active = mp.get_time()
+
+	-- Replace raw URL or hashed cache filename (e.g. 4c0ff3ed2dd2a1ce.mkv) with clean title in TopBar & window title
+	local _, eff_fn = get_canonical_key(path)
+	local clean_title = format_clean_title(url_decode_str(eff_fn ~= "" and eff_fn or path))
+	if clean_title and clean_title ~= "" then
+		current_stream.title = clean_title
+		mp.set_property("force-media-title", clean_title)
+	end
 
 	local origin = get_origin(path)
 	local canonical_key = get_canonical_key(path)
