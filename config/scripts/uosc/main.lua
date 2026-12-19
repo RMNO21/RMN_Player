@@ -1018,6 +1018,14 @@ function create_default_menu_items()
 			title = t('Tools & Settings'),
 			separator = true,
 			items = {
+				{
+					title = t('Stream Cache Mode'),
+					icon = 'cached',
+					items = {
+						{title = t('Network Saving (Default)'), hint = t('Keep current episode, auto-clean watched'), value = 'script-message stream-set-cache-mode network_saving'},
+						{title = t('Space Saving'), hint = t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving'},
+					},
+				},
 				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
 				{title = t('Key bindings'), value = 'script-binding uosc/keybinds'},
 				{title = t('Editions'), value = 'script-binding uosc/editions', separator = true},

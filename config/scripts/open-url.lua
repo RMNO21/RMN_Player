@@ -24,12 +24,20 @@ end
 
 local config_dir = get_config_dir()
 local history_file = config_dir .. "/stream-watch-history.json"
+local settings_file = config_dir .. "/stream-settings.json"
 local cache_dir = config_dir .. "/temp_stream_cache"
 
 -- Auto-cleanup limits
 local MAX_CACHE_MB = 2500     -- 2.5 GB max cache size
-local TARGET_CACHE_MB = 1000  -- Prune down to 1.0 GB
+local TARGET_CACHE_MB = 1500  -- Prune down to 1.5 GB
 local MAX_CACHE_AGE_SEC = 172800 -- 48 hours
+local PROGRESSIVE_START_BYTES = 2 * 1024 * 1024 -- 2 MB preroll before starting local progressive play
+local PROGRESSIVE_WAIT_MAX_SEC = 8.0
+
+-- Stream settings (persisted)
+local stream_settings = {
+	cache_mode = "network_saving", -- "network_saving" (default) | "space_saving"
+}
 
 -- State
 local stream_history = {}
@@ -38,6 +46,16 @@ local pending_resume_pos = nil
 local autoload_episodes = true
 local last_saved_pos = 0
 local skip_auto_probe_url = nil
+
+-- Active progressive disk cache state
+local active_cache_job = {
+	handle = nil,
+	key = nil,
+	url = nil,
+	path = nil,
+	wait_timer = nil,
+}
+local local_path_to_url = {} -- maps local cache path -> original HTTP URL
 
 -- Live stream connection & buffering state
 local is_loading_stream = false
@@ -432,37 +450,212 @@ local function load_history()
 end
 
 -- ============================================================================
--- Smart Cache Pruning Engine (LRU + TTL)
+-- Stream Settings Persistence (Network Saving vs Space Saving)
 -- ============================================================================
-local function prune_cache()
+local function save_stream_settings()
+	local ok, json_str = pcall(utils.format_json, stream_settings)
+	if ok and json_str then
+		local f = io.open(settings_file, "w")
+		if f then
+			f:write(json_str)
+			f:close()
+		end
+	end
+end
+
+local function load_stream_settings()
+	local f = io.open(settings_file, "r")
+	if f then
+		local content = f:read("*a")
+		f:close()
+		if content and content ~= "" then
+			local ok, data = pcall(utils.parse_json, content)
+			if ok and type(data) == "table" then
+				if data.cache_mode == "space_saving" or data.cache_mode == "network_saving" then
+					stream_settings.cache_mode = data.cache_mode
+				end
+			end
+		end
+	end
+end
+
+-- Resolves active playback path to its real HTTP URL (supports local progressive cache files)
+local function resolve_effective_url(path)
+	if not path or path == "" then return "" end
+	if is_web_url(path) then return path end
+	return local_path_to_url[path] or path
+end
+
+-- Deterministic pure-Lua cache key hash (collision-resistant 16-hex-char string)
+local function hash_url_key(url)
+	local ck = get_canonical_key(url)
+	local h1 = 5381
+	local h2 = 2166136261
+	for i = 1, #ck do
+		local b = ck:byte(i)
+		h1 = (h1 * 33 + b) % 4294967296
+		h2 = (h2 * 16777619 + b) % 4294967296
+	end
+	return string.format("%08x%08x", h1, h2)
+end
+
+local function get_cache_paths(url)
+	local key = hash_url_key(url)
+	local _, fn = get_canonical_key(url)
+	local ext = (fn and fn:match("%.([a-z0-9]+)$")) or "mkv"
+	if #ext > 5 then ext = "mkv" end
+	return key, cache_dir .. "/" .. key .. "." .. ext, cache_dir .. "/" .. key .. ".meta.json"
+end
+
+local function read_cache_meta(meta_path)
+	local f = io.open(meta_path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	if not content or content == "" then return nil end
+	local ok, data = pcall(utils.parse_json, content)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+local function write_cache_meta(meta_path, meta)
+	if not meta then return end
+	local ok, json_str = pcall(utils.format_json, meta)
+	if ok and json_str then
+		local f = io.open(meta_path, "w")
+		if f then
+			f:write(json_str)
+			f:close()
+		end
+	end
+end
+
+local function stop_active_cache_download()
+	if active_cache_job.wait_timer then
+		active_cache_job.wait_timer:kill()
+		active_cache_job.wait_timer = nil
+	end
+	if active_cache_job.handle and mp.abort_async_command then
+		pcall(mp.abort_async_command, active_cache_job.handle)
+	end
+	active_cache_job.handle = nil
+	active_cache_job.key = nil
+	active_cache_job.url = nil
+	active_cache_job.path = nil
+end
+
+-- ============================================================================
+-- Smart Cache Pruning Engine (Series-Aware + Watched-First + Weighted LRU)
+-- ============================================================================
+local function remove_cache_pair(meta_path, data_path)
+	if data_path then os.remove(data_path) end
+	if meta_path then os.remove(meta_path) end
+end
+
+local function prune_obsolete_series_cache(current_skey, current_season, current_ep, protected_key)
 	local files = utils.readdir(cache_dir, "files")
 	if not files or #files == 0 then return 0 end
 
-	local file_list = {}
-	local total_bytes = 0
-	local now = os.time()
+	local cur_num = (current_season and current_ep) and (current_season * 10000 + current_ep) or nil
+	local removed = 0
 
 	for _, fn in ipairs(files) do
-		local fp = cache_dir .. "/" .. fn
-		local info = utils.file_info(fp)
-		if info and info.is_file then
-			total_bytes = total_bytes + info.size
-			table.insert(file_list, {
-				path = fp,
-				size = info.size,
-				mtime = info.mtime or 0,
-			})
+		if fn:match("%.meta%.json$") then
+			local meta_path = cache_dir .. "/" .. fn
+			local meta = read_cache_meta(meta_path)
+			if meta and meta.key and meta.key ~= protected_key and meta.key ~= active_cache_job.key then
+				local should_delete = false
+				-- 1. Already watched (>=90%) -> no longer needs disk cache
+				if meta.watched_complete == true then
+					should_delete = true
+				-- 2. Previous episode of the same TV series -> auto-remove immediately
+				elseif current_skey and cur_num and meta.entity_type == "series" and meta.series_key == current_skey then
+					local m_num = (tonumber(meta.season) or 1) * 10000 + (tonumber(meta.episode) or 1)
+					if m_num < cur_num then
+						should_delete = true
+					end
+				end
+
+				if should_delete then
+					remove_cache_pair(meta_path, meta.data_path)
+					removed = removed + 1
+				end
+			end
 		end
 	end
 
-	local total_mb = math.floor(total_bytes / (1024 * 1024))
+	if removed > 0 then
+		msg.info(string.format("Series/watched cache cleanup removed %d obsolete cached episode(s)", removed))
+	end
+	return removed
+end
+
+local function prune_cache(force_clear_all)
+	local files = utils.readdir(cache_dir, "files")
+	if not files or #files == 0 then return 0 end
+
+	local active_key = current_stream.url and hash_url_key(current_stream.url) or nil
+	local dl_key = active_cache_job.key
+	local now = os.time()
+
+	if force_clear_all then
+		local total_remaining = 0
+		for _, fn in ipairs(files) do
+			local key = fn:match("^([%x]+)%.")
+			local protected = (key and (key == active_key or key == dl_key))
+			local fp = cache_dir .. "/" .. fn
+			if not protected then
+				os.remove(fp)
+			else
+				local info = utils.file_info(fp)
+				if info and info.size then total_remaining = total_remaining + info.size end
+			end
+		end
+		return math.max(0, math.floor(total_remaining / (1024 * 1024)))
+	end
+
+	local entries = {}
+	local total_bytes = 0
+
+	for _, fn in ipairs(files) do
+		if not fn:match("%.meta%.json$") then
+			local fp = cache_dir .. "/" .. fn
+			local info = utils.file_info(fp)
+			if info and info.is_file then
+				local key = fn:match("^([%x]+)%.")
+				local meta_path = key and (cache_dir .. "/" .. key .. ".meta.json") or nil
+				local meta = meta_path and read_cache_meta(meta_path) or nil
+				local last_access = (meta and tonumber(meta.last_access)) or info.mtime or 0
+				local watched_done = (meta and meta.watched_complete == true) or false
+				local protected = (key and (key == active_key or key == dl_key)) or false
+
+				total_bytes = total_bytes + info.size
+				table.insert(entries, {
+					key = key,
+					path = fp,
+					meta_path = meta_path,
+					size = info.size,
+					last_access = last_access,
+					watched_complete = watched_done,
+					protected = protected,
+				})
+			end
+		end
+	end
+
 	local deleted_count = 0
 
-	-- 1. TTL Check: Remove files older than 48 hours
+	-- 1. Priority: Evict watched episodes first & stale entries (>48h)
 	local remaining = {}
-	for _, item in ipairs(file_list) do
-		if item.mtime > 0 and (now - item.mtime) > MAX_CACHE_AGE_SEC then
-			os.remove(item.path)
+	for _, item in ipairs(entries) do
+		if item.protected then
+			table.insert(remaining, item)
+		elseif item.watched_complete then
+			remove_cache_pair(item.meta_path, item.path)
+			deleted_count = deleted_count + 1
+			total_bytes = total_bytes - item.size
+		elseif item.last_access > 0 and (now - item.last_access) > MAX_CACHE_AGE_SEC then
+			remove_cache_pair(item.meta_path, item.path)
 			deleted_count = deleted_count + 1
 			total_bytes = total_bytes - item.size
 		else
@@ -470,13 +663,14 @@ local function prune_cache()
 		end
 	end
 
-	-- 2. LRU Check: If still exceeding MAX_CACHE_MB, sort oldest first and delete
+	-- 2. Weighted LRU if still above MAX_CACHE_MB
 	if total_bytes > (MAX_CACHE_MB * 1024 * 1024) then
-		table.sort(remaining, function(a, b) return a.mtime < b.mtime end)
+		table.sort(remaining, function(a, b) return a.last_access < b.last_access end)
 		local target_bytes = TARGET_CACHE_MB * 1024 * 1024
 		for _, item in ipairs(remaining) do
 			if total_bytes <= target_bytes then break end
-			if os.remove(item.path) then
+			if not item.protected then
+				remove_cache_pair(item.meta_path, item.path)
 				deleted_count = deleted_count + 1
 				total_bytes = total_bytes - item.size
 			end
@@ -488,6 +682,86 @@ local function prune_cache()
 		msg.info(string.format("Stream cache pruned: removed %d files, current size: %d MB", deleted_count, final_mb))
 	end
 	return final_mb
+end
+
+local function start_background_cache_download(url, key, data_path, meta_path)
+	if stream_settings.cache_mode ~= "network_saving" then return nil end
+	if active_cache_job.key == key and active_cache_job.handle then
+		return active_cache_job.handle
+	end
+
+	stop_active_cache_download()
+	ensure_cache_dir()
+
+	local _, fn = get_canonical_key(url)
+	local skey, season, ep = parse_series_info(fn ~= "" and fn or url)
+	local existing_meta = read_cache_meta(meta_path) or {}
+	local meta = {
+		key = key,
+		url = url,
+		canonical_key = get_canonical_key(url),
+		filename = fn,
+		data_path = data_path,
+		total_size = tonumber(existing_meta.total_size) or 0,
+		complete = (existing_meta.complete == true),
+		watched_complete = false,
+		last_access = os.time(),
+		entity_type = skey and "series" or "movie",
+		series_key = skey,
+		season = season or 1,
+		episode = ep or 1,
+	}
+	write_cache_meta(meta_path, meta)
+
+	-- Auto-delete watched or earlier episodes of the same series immediately
+	prune_obsolete_series_cache(skey, season, ep, key)
+
+	local user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
+	local curl_bin = is_win and "curl.exe" or "curl"
+	local args = {
+		curl_bin,
+		"-s", "-L", "-k",
+		"-C", "-",
+		"--retry", "3",
+		"--retry-delay", "2",
+		"--connect-timeout", "8",
+		"-A", user_agent,
+		"-o", data_path,
+		url,
+	}
+
+	active_cache_job.key = key
+	active_cache_job.url = url
+	active_cache_job.path = data_path
+
+	local handle = mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = false,
+		capture_stderr = false,
+		args = args,
+	}, function(success, res)
+		if active_cache_job.key == key then
+			active_cache_job.handle = nil
+			active_cache_job.key = nil
+			active_cache_job.url = nil
+			active_cache_job.path = nil
+		end
+		local info = utils.file_info(data_path)
+		if success and res and res.status == 0 and info and info.size and info.size > 0 then
+			local m = read_cache_meta(meta_path) or meta
+			m.complete = true
+			m.total_size = info.size
+			m.last_access = os.time()
+			write_cache_meta(meta_path, m)
+			msg.info(string.format("Cached stream complete: %s (%d MB)", fn or key, math.floor(info.size / (1024 * 1024))))
+			prune_cache(false)
+		end
+	end)
+
+	active_cache_job.handle = handle
+	return handle
 end
 
 local function get_cache_size_mb()
@@ -893,7 +1167,7 @@ end
 -- Stream Position Tracker & Watch-Later Persistence
 -- ============================================================================
 local function record_current_position()
-	local path = mp.get_property("path") or ""
+	local path = resolve_effective_url(mp.get_property("path") or "")
 	-- If path is empty (e.g. during end-file), fall back to current_stream.url
 	if not is_web_url(path) then
 		if current_stream.url and is_web_url(current_stream.url) then
@@ -939,6 +1213,17 @@ local function record_current_position()
 	}
 	prune_history_duplicates()
 	save_history()
+
+	-- Mark cache metadata watched_complete so watched episodes get auto-cleaned
+	if is_completed then
+		local _, _, meta_path = get_cache_paths(path)
+		local meta = read_cache_meta(meta_path)
+		if meta and not meta.watched_complete then
+			meta.watched_complete = true
+			meta.last_access = os.time()
+			write_cache_meta(meta_path, meta)
+		end
+	end
 end
 
 local save_timer = mp.add_periodic_timer(5, record_current_position)
@@ -1215,7 +1500,70 @@ play_stream_url = function(url, target_pos)
 	-- Start live connection and buffering monitor
 	start_loading_monitor(display_title, url)
 
-	-- Load new stream cleanly and atomically into player (replaces current file without stop race)
+	-- Smart Progressive Range-Cache (Network Saving default)
+	if stream_settings.cache_mode == "network_saving" then
+		local cache_key, data_path, meta_path = get_cache_paths(url)
+		local info = utils.file_info(data_path)
+		local meta = read_cache_meta(meta_path)
+
+		-- Case A: Already 100% cached on disk -> 0 bytes network!
+		if info and info.is_file and info.size > 0 and meta and meta.complete == true then
+			meta.last_access = os.time()
+			write_cache_meta(meta_path, meta)
+			local _, fn = get_canonical_key(url)
+			local skey, season, ep = parse_series_info(fn ~= "" and fn or url)
+			prune_obsolete_series_cache(skey, season, ep, cache_key)
+			local_path_to_url[data_path] = url
+			mp.osd_message("▶ Playing from local cache (0 MB used)\n" .. display_title, 2.5)
+			mp.commandv("loadfile", data_path, "replace")
+			return
+		end
+
+		local resume_far_ahead = (resume_pos and resume_pos > 30)
+		local has_prefix = (info and info.is_file and info.size and info.size >= PROGRESSIVE_START_BYTES)
+
+		-- Case B: Partial cache prefix already exists and we're starting near the beginning -> resume download + play local
+		if has_prefix and not resume_far_ahead then
+			if meta then
+				meta.last_access = os.time()
+				write_cache_meta(meta_path, meta)
+			end
+			local_path_to_url[data_path] = url
+			start_background_cache_download(url, cache_key, data_path, meta_path)
+			mp.commandv("loadfile", data_path, "replace")
+			return
+		end
+
+		-- Case D: First-time play from start -> download initial preroll with curl -C -, then play local growing file (zero double-download)
+		if not resume_far_ahead then
+			start_background_cache_download(url, cache_key, data_path, meta_path)
+			local wait_start = mp.get_time()
+			local function poll_initial_buffer()
+				if current_stream.url ~= url or is_shutting_down then return end
+				local cur_info = utils.file_info(data_path)
+				local cur_size = (cur_info and cur_info.size) or 0
+				if cur_size >= PROGRESSIVE_START_BYTES or (cur_size > 0 and active_cache_job.key ~= cache_key) then
+					local_path_to_url[data_path] = url
+					mp.commandv("loadfile", data_path, "replace")
+					return
+				end
+				if (mp.get_time() - wait_start) >= PROGRESSIVE_WAIT_MAX_SEC then
+					-- Fallback to direct HTTP if download hasn't delivered preroll quickly
+					stop_active_cache_download()
+					mp.commandv("loadfile", url, "replace")
+					return
+				end
+				active_cache_job.wait_timer = mp.add_timeout(0.25, poll_initial_buffer)
+			end
+			active_cache_job.wait_timer = mp.add_timeout(0.25, poll_initial_buffer)
+			return
+		end
+
+		-- Case C: Resuming far ahead without prefix -> stream immediately from HTTP without stalling
+		stop_active_cache_download()
+	end
+
+	-- Direct HTTP stream loading (Space Saving or remote-seek Case C)
 	mp.commandv("loadfile", url, "replace")
 end
 
@@ -1223,7 +1571,8 @@ end
 -- Watch-Later Resumption, Progress Monitor & Events
 -- ============================================================================
 mp.register_event("playback-restart", function()
-	local path = mp.get_property("path") or ""
+	local raw_path = mp.get_property("path") or ""
+	local path = resolve_effective_url(raw_path)
 	if is_loading_stream or is_web_url(path) then
 		cancel_auto_reconnect(true)
 		local title = loading_display_title or mp.get_property("media-title") or mp.get_property("filename") or current_stream.title or "Online Stream"
@@ -1233,7 +1582,8 @@ mp.register_event("playback-restart", function()
 end)
 
 mp.register_event("file-loaded", function()
-	local path = mp.get_property("path") or ""
+	local raw_path = mp.get_property("path") or ""
+	local path = resolve_effective_url(raw_path)
 	if not is_web_url(path) then
 		pending_resume_pos = nil
 		stop_loading_monitor()
@@ -1282,7 +1632,7 @@ mp.register_event("file-loaded", function()
 		skip_auto_probe_url = nil
 	elseif autoload_episodes then
 		mp.add_timeout(0.5, function()
-			if not autoload_episodes or (mp.get_property("path") or "") ~= path then return end
+			if not autoload_episodes or resolve_effective_url(mp.get_property("path") or "") ~= path then return end
 			if mp.get_property_number("playlist-count", 1) > 1 then return end
 			local lower_path = path:lower()
 			local looks_like_series = (parse_series_info(path) ~= nil)
@@ -1346,9 +1696,10 @@ end)
 mp.register_event("pause", record_current_position)
 mp.register_event("shutdown", function()
 	is_shutting_down = true
+	stop_active_cache_download()
 	cancel_auto_reconnect(true)
 	record_current_position()
-	prune_cache()
+	prune_cache(false)
 end)
 
 -- Real-time property observers to ensure positions are always tracked accurately
@@ -1658,6 +2009,29 @@ local function open_url_menu()
 
 	-- Settings & Storage Section
 	local cache_mb = get_cache_size_mb()
+	local is_net_save = (stream_settings.cache_mode == "network_saving")
+	table.insert(menu_items, {
+		title = "Stream Cache Mode",
+		hint = is_net_save and "Network Saving" or "Space Saving",
+		icon = "cached",
+		items = {
+			{
+				title = "Network Saving (Default)",
+				hint = "Keep current episode, auto-clean watched",
+				icon = is_net_save and "check" or "data_saver_on",
+				active = is_net_save,
+				value = "script-message stream-set-cache-mode network_saving",
+			},
+			{
+				title = "Space Saving",
+				hint = "RAM only — clears disk cache",
+				icon = (not is_net_save) and "check" or "cleaning_services",
+				active = not is_net_save,
+				value = "script-message stream-set-cache-mode space_saving",
+			},
+		},
+	})
+
 	table.insert(menu_items, {
 		title = "Autoload Next Episodes",
 		hint = autoload_episodes and "Enabled" or "Disabled",
@@ -1783,8 +2157,30 @@ mp.register_script_message("open-url-toggle-autoload", function()
 	open_url_menu()
 end)
 
+local function set_cache_mode(mode)
+	if mode ~= "network_saving" and mode ~= "space_saving" then return end
+	stream_settings.cache_mode = mode
+	save_stream_settings()
+	if mode == "space_saving" then
+		stop_active_cache_download()
+		local rem_mb = prune_cache(true)
+		mp.osd_message(string.format("Stream Cache: Space Saving (Disk cleared, %d MB active)", rem_mb), 3)
+	else
+		mp.osd_message("Stream Cache: Network Saving (Saves current episode & auto-cleans watched)", 3)
+	end
+end
+
+mp.register_script_message("stream-set-cache-mode", function(mode)
+	set_cache_mode(mode)
+end)
+
+mp.register_script_message("stream-cycle-cache-mode", function()
+	local next_mode = (stream_settings.cache_mode == "network_saving") and "space_saving" or "network_saving"
+	set_cache_mode(next_mode)
+end)
+
 mp.register_script_message("open-url-purge-cache", function()
-	local cleaned_mb = prune_cache()
+	local cleaned_mb = prune_cache(true)
 	mp.osd_message("Stream cache cleared. Current size: " .. cleaned_mb .. " MB", 2.5)
 	open_url_menu()
 end)
@@ -1805,8 +2201,9 @@ mp.register_script_message("paste-and-play-stream", function()
 	end
 end)
 
--- Load initial history & clean old cache on startup
+-- Load settings, initial history & clean old cache on startup
+load_stream_settings()
 load_history()
-mp.add_timeout(1.0, prune_cache)
+mp.add_timeout(1.0, function() prune_cache(false) end)
 
 msg.info("open-url.lua (Online Stream Engine) loaded successfully")

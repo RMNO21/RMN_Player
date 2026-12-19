@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.1",
-  "version_code": 161,
+  "version": "1.6.2",
+  "version_code": 162,
   "release_date": "2026-12-19",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Instant full-season playlist loading for online series (archive & history/direct links) with natural episode ordering, plus reliable embedded/external subtitle loading with MKV preroll and automatic decoder sync.",
+  "changelog": "Feature: Smart Progressive Stream Cache with Network Saving (default) & Space Saving modes in Settings, plus automatic cleanup of watched and previous series episodes.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
