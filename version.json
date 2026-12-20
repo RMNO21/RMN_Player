@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.5",
-  "version_code": 165,
+  "version": "1.6.6",
+  "version_code": 166,
   "release_date": "2026-12-20",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Replace hashed cache filenames (e.g. 4c0ff3ed2dd2a1ce.mkv) and raw stream URLs in the TopBar and window title with clean show/movie titles.",
+  "changelog": "Fix: Series watch history now remembers the previous episode once watched for 5+ minutes instead of staying locked on a higher episode number (e.g., E10 -> E09).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

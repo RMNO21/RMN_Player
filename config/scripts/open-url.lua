@@ -379,14 +379,20 @@ local function prune_history_duplicates()
 		local list = grp.items
 		if #list > 1 then
 			if grp.entity_type == "series" then
-				-- STRICT RULE 2: For a TV series, ONLY the last episode remains in history!
+				-- For a TV series: once an episode is watched for >= 5 minutes (300s) or completed,
+				-- prefer the most recently watched committed episode (even if going back to an earlier episode like E10 -> E09).
 				table.sort(list, function(a, b)
+					local a_committed = (a.completed or (a.position or 0) >= 300) and 1 or 0
+					local b_committed = (b.completed or (b.position or 0) >= 300) and 1 or 0
+					if a_committed ~= b_committed then
+						return a_committed > b_committed
+					end
+					if (a.updated_at or 0) ~= (b.updated_at or 0) then
+						return (a.updated_at or 0) > (b.updated_at or 0)
+					end
 					local a_num = (a.season or 1) * 10000 + (a.episode or 1)
 					local b_num = (b.season or 1) * 10000 + (b.episode or 1)
-					if a_num ~= b_num then
-						return a_num > b_num
-					end
-					return (a.updated_at or 0) > (b.updated_at or 0)
+					return a_num > b_num
 				end)
 			else
 				-- STRICT RULE 3: For a movie, ONLY the latest watched entry remains in history!

@@ -721,10 +721,10 @@ local function get_recent_files_items()
 
 			local pool = #meaningful > 0 and meaningful or ep_list
 			table.sort(pool, function(a, b)
-				local a_in_progress = (not a.completed) and (a.position >= 45) and 1 or 0
-				local b_in_progress = (not b.completed) and (b.position >= 45) and 1 or 0
-				if a_in_progress ~= b_in_progress then
-					return a_in_progress > b_in_progress
+				local a_committed = (a.completed or (a.position or 0) >= 300) and 1 or 0
+				local b_committed = (b.completed or (b.position or 0) >= 300) and 1 or 0
+				if a_committed ~= b_committed then
+					return a_committed > b_committed
 				end
 				if (a.updated_at or 0) ~= (b.updated_at or 0) then
 					return (a.updated_at or 0) > (b.updated_at or 0)
