@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.6",
-  "version_code": 166,
+  "version": "1.6.7",
+  "version_code": 167,
   "release_date": "2026-12-20",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Series watch history now remembers the previous episode once watched for 5+ minutes instead of staying locked on a higher episode number (e.g., E10 -> E09).",
+  "changelog": "Fix: Automatically resume the most recently watched online stream or archive episode on player startup (comparing timestamps against local history).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
