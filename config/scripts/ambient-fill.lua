@@ -286,8 +286,19 @@ local function on_file_loaded()
     apply_effect()
 end
 
+local function set_ambient_fill_mode(mode_id)
+    for i, m in ipairs(MODES) do
+        if m.id == mode_id then
+            current_mode = i
+            apply_effect()
+            return
+        end
+    end
+end
+
 mp.register_script_message("cycle-ambient-fill", cycle_ambient_fill)
 mp.register_script_message("toggle-ambient-fill", cycle_ambient_fill)
+mp.register_script_message("set-ambient-fill-mode", set_ambient_fill_mode)
 mp.register_event("file-loaded", on_file_loaded)
 mp.observe_property("fullscreen", "bool", on_fullscreen_change)
 mp.observe_property("video-params", "native", apply_effect)

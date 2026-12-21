@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.6.7",
-  "version_code": 167,
-  "release_date": "2026-12-20",
+  "version": "1.7.0",
+  "version_code": 170,
+  "release_date": "2026-12-22",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Automatically resume the most recently watched online stream or archive episode on player startup (comparing timestamps against local history).",
+  "changelog": "Feature: Unified online/local Recently Played history, minimal Low Battery Mode (with optional local Linux hook), and Sleep/Shutdown Timer with smart permission check.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

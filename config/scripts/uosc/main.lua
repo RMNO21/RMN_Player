@@ -738,6 +738,33 @@ local function get_recent_files_items()
 		end
 	end
 
+	-- Merge online stream history (stream-watch-history.json) into Recently Played
+	local stream_hist_path = get_rmn_config_dir() .. '/stream-watch-history.json'
+	local sf = io.open(stream_hist_path, 'r')
+	if sf then
+		local sc = sf:read('*a')
+		sf:close()
+		if sc and sc ~= '' then
+			local ok_s, sdata = pcall(utils.parse_json, sc)
+			if ok_s and type(sdata) == 'table' then
+				for skey_url, sv in pairs(sdata) do
+					if type(sv) == 'table' and type(sv.url) == 'string' and sv.url:match('^https?://') then
+						local s_title = sv.title or sv.url:match('([^/]+)$') or sv.url
+						table.insert(candidate_list, {
+							source = 'stream',
+							stream_key = skey_url,
+							title = s_title,
+							position = tonumber(sv.position) or 0,
+							duration = tonumber(sv.duration) or 0,
+							completed = sv.completed or false,
+							updated_at = tonumber(sv.updated_at) or 0,
+						})
+					end
+				end
+			end
+		end
+	end
+
 	-- Sort candidate list by updated_at descending
 	if healed_any then save_recent_files() end
 
@@ -746,9 +773,8 @@ local function get_recent_files_items()
 	end)
 
 	local items = {}
-	for i = 1, math.min(12, #candidate_list) do
+	for i = 1, math.min(15, #candidate_list) do
 		local cand = candidate_list[i]
-		local entry = cand.entry
 		local pos = cand.position
 		local dur = cand.duration
 		local pct = dur > 0 and math.floor((pos / dur) * 100) or 0
@@ -766,19 +792,34 @@ local function get_recent_files_items()
 			time_str = string.format("%02d:%02d", mins, secs)
 		end
 
-		table.insert(items, {
-			title = format_clean_title(cand.title),
-			hint = time_str ~= "" and time_str or nil,
-			icon = 'play_arrow',
-			value = 'script-message play-recent-file ' .. tostring(cand.orig_idx),
-		})
+		if cand.source == 'stream' then
+			local hint_str = (time_str ~= "") and ("Online • " .. time_str) or "Online"
+			table.insert(items, {
+				title = format_clean_title(cand.title),
+				hint = hint_str,
+				icon = 'cloud',
+				value = 'script-message open-url-load-history ' .. tostring(cand.stream_key),
+			})
+		else
+			table.insert(items, {
+				title = format_clean_title(cand.title),
+				hint = time_str ~= "" and time_str or nil,
+				icon = 'play_arrow',
+				value = 'script-message play-recent-file ' .. tostring(cand.orig_idx),
+			})
+		end
 	end
 
+	table.insert(items, {
+		title = t('Online Stream History...'),
+		value = 'script-message open-url-menu',
+		icon = 'link',
+		separator = true,
+	})
 	table.insert(items, {
 		title = t('Clear Recent Files'),
 		value = 'script-message clear-recent-files',
 		icon = 'delete',
-		separator = true,
 	})
 
 	return items
@@ -1018,6 +1059,24 @@ function create_default_menu_items()
 			title = t('Tools & Settings'),
 			separator = true,
 			items = {
+				{title = t('Low Battery Mode'), icon = 'battery_saver', value = 'script-message toggle-low-battery-mode'},
+				{
+					title = t('Sleep Timer'),
+					icon = 'bedtime',
+					items = {
+						{title = t('Sleep in 15 min'), value = 'script-message sleep-timer-set sleep 15'},
+						{title = t('Sleep in 30 min'), value = 'script-message sleep-timer-set sleep 30'},
+						{title = t('Sleep in 45 min'), value = 'script-message sleep-timer-set sleep 45'},
+						{title = t('Sleep in 60 min'), value = 'script-message sleep-timer-set sleep 60'},
+						{title = t('Sleep in 90 min'), value = 'script-message sleep-timer-set sleep 90'},
+						{title = t('Sleep after Episode'), value = 'script-message sleep-timer-set sleep end', separator = true},
+						{title = t('Shutdown in 30 min'), value = 'script-message sleep-timer-set shutdown 30'},
+						{title = t('Shutdown in 60 min'), value = 'script-message sleep-timer-set shutdown 60'},
+						{title = t('Shutdown in 90 min'), value = 'script-message sleep-timer-set shutdown 90'},
+						{title = t('Shutdown after Episode'), value = 'script-message sleep-timer-set shutdown end', separator = true},
+						{title = t('Cancel Timer'), icon = 'cancel', value = 'script-message sleep-timer-cancel'},
+					},
+				},
 				{
 					title = t('Stream Cache Mode'),
 					icon = 'cached',
