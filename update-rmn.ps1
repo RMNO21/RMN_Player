@@ -5,8 +5,15 @@ param(
 $ErrorActionPreference = "Stop"
 $ConfigDir = "$env:APPDATA\RMN-Player"
 $LocalVersionFile = Join-Path $ConfigDir "version.json"
+$StatusFile = Join-Path $ConfigDir "update-status.txt"
 $RemoteUrl = "https://raw.githubusercontent.com/$Repo/main/version.json"
 $ZipUrl = "https://github.com/$Repo/archive/refs/heads/main.zip"
+
+function Set-UpdateStatus([string]$text) {
+    try { Set-Content -Path $StatusFile -Value $text -Encoding UTF8 -Force -ErrorAction SilentlyContinue } catch {}
+}
+
+Set-UpdateStatus "Checking..."
 
 # Read local version
 $localVersion = "1.0.0"
@@ -54,13 +61,17 @@ $tempZip = Join-Path $env:TEMP "rmn_update_$([System.IO.Path]::GetRandomFileName
 $tempDir = Join-Path $env:TEMP "rmn_ext_$([System.IO.Path]::GetRandomFileName())"
 
 try {
+    Set-UpdateStatus "Downloading v$remoteVersion..."
     $wc = New-Object System.Net.WebClient
     $wc.Headers.Add("User-Agent", "RMN-Player")
     $wc.DownloadFile($ZipUrl, $tempZip)
 
+    Set-UpdateStatus "Extracting..."
     Expand-Archive -Path $tempZip -DestinationPath $tempDir -Force
     $root = Get-ChildItem -Path $tempDir -Directory | Select-Object -First 1
     $srcConfig = Join-Path $root.FullName "config"
+
+    Set-UpdateStatus "Installing..."
 
     if (Test-Path $srcConfig) {
         if (Test-Path "$srcConfig\scripts") {

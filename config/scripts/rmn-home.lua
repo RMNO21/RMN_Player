@@ -55,9 +55,10 @@ local keys_bound = false
 local hitboxes = {}
 local hover_id = nil
 local recent_items = {}
-local app_version = "1.8.5"
+local app_version = "1.8.6"
 local low_battery = false
 local last_capture_ts = 0
+local update_status_text = nil
 
 local thumb_state = {
     source_key = nil,
@@ -130,6 +131,14 @@ local function resolve_active_media_id()
     return path
 end
 
+local function remove_thumb_files()
+    pcall(os.remove, frame_jpg)
+    pcall(os.remove, frame_meta)
+    pcall(os.remove, thumb_path)
+    thumb_state.ready = false
+    thumb_state.source_key = nil
+end
+
 local function capture_current_frame(force)
     if active then return end
     local media_id = resolve_active_media_id()
@@ -141,23 +150,39 @@ local function capture_current_frame(force)
     last_capture_ts = now
 
     ensure_thumb_dir()
+    local target_id = media_id:lower()
+    -- If media changed, immediately purge previous thumbnail & scaled buffer so zero stale files remain
+    local old_meta = read_json(frame_meta)
+    if old_meta and old_meta.id and old_meta.id ~= target_id then
+        remove_thumb_files()
+    else
+        pcall(os.remove, thumb_path)
+    end
     local ok = pcall(mp.commandv, "screenshot-to-file", frame_jpg, "video")
     if ok then
         write_json(frame_meta, {
-            id = media_id:lower(),
+            id = target_id,
             saved_at = now,
         })
     end
 end
 
 local function resolve_thumb_source(item)
-    if not item then return nil, false end
+    if not item then
+        remove_thumb_files()
+        return nil, false
+    end
     -- 1. Prefer zero-cost saved frame captured from the last watched session (works for uncached streams too!)
     local fm = read_json(frame_meta)
     local fi = utils.file_info(frame_jpg)
     local hero_id = (item.url or item.path or ""):lower()
-    if fm and fm.id and hero_id ~= "" and fm.id == hero_id and fi and fi.is_file and (fi.size or 0) > 1000 then
-        return frame_jpg, true
+    if fm and fm.id and hero_id ~= "" then
+        if fm.id == hero_id and fi and fi.is_file and (fi.size or 0) > 1000 then
+            return frame_jpg, true
+        elseif fm.id ~= hero_id then
+            -- Stale thumbnail from a different video: delete immediately so no wasted disk space remains
+            remove_thumb_files()
+        end
     end
     -- 2. Local file
     if item.source == "local" and item.path then
@@ -532,9 +557,10 @@ local function render(menu_type_override)
         mp.add_timeout(0.15, function() load_state(); render() end)
     end)
 
-    draw_button(out, s, "sys_upd", 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, "↻   Update", false, function()
+    local upd_label = (update_status_text and update_status_text ~= "") and update_status_text or "↻   Update"
+    draw_button(out, s, "sys_upd", 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, upd_label, false, function()
         mp.commandv("script-message", "check-rmn-update")
-    end, 12)
+    end, 11.5)
 
     -- Main Workspace
     local cx = rail_w + 36 * s
@@ -763,6 +789,12 @@ mp.register_script_message("rmn-home-refresh", function()
         load_state()
         render()
     end
+end)
+
+mp.register_script_message("rmn-update-status", function(...)
+    local txt = table.concat({...}, " ")
+    update_status_text = (txt ~= "") and txt or nil
+    if active then render() end
 end)
 
 msg.info("rmn-home.lua loaded (zero-cost stream thumbnail & minimal icon dashboard)")

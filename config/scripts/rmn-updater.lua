@@ -1,36 +1,87 @@
--- rmn-updater.lua: Simple Check & Auto-Update for RMN-Player
--- Checks version on GitHub; if newer, automatically downloads and applies update.
+-- rmn-updater.lua: Non-blocking Check & Auto-Update with live step-by-step status
+-- Polls update-status.txt written by update-rmn.ps1 / update-rmn.sh to show live progress
+-- in both OSD and the Home Dashboard update button, then cleans up the status file.
 
 local mp = require("mp")
 local msg = require("mp.msg")
 
 local is_running = false
+local poll_timer = nil
+
+local function get_config_dir()
+    local ok, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
+    if ok and dir and dir ~= "" then return (dir:gsub("[/\\]+$", "")) end
+    local appdata = os.getenv("APPDATA")
+    if appdata then return appdata .. "/RMN-Player" end
+    local xdg = os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") and (os.getenv("HOME") .. "/.config"))
+    if xdg then return xdg .. "/RMN-Player" end
+    return "."
+end
+
+local function set_ui_status(text, osd_sec)
+    if osd_sec and osd_sec > 0 then
+        mp.osd_message(text, osd_sec)
+    end
+    mp.commandv("script-message", "rmn-update-status", text)
+end
+
+local function read_status_file(status_file)
+    local f = io.open(status_file, "r")
+    if not f then return nil end
+    local line = f:read("*l")
+    f:close()
+    if line then
+        return (line:gsub("^%s+", ""):gsub("%s+$", ""))
+    end
+    return nil
+end
+
+local function stop_polling(status_file)
+    if poll_timer then
+        poll_timer:kill()
+        poll_timer = nil
+    end
+    pcall(os.remove, status_file)
+end
 
 local function check_and_update()
     if is_running then
-        mp.osd_message("Update check already in progress...", 2)
+        mp.osd_message("Update already in progress...", 2)
         return
     end
 
+    local config_dir = get_config_dir()
+    local status_file = config_dir .. "/update-status.txt"
+    pcall(os.remove, status_file)
+
     is_running = true
-    mp.osd_message("Checking for updates...", 3)
+    local last_status = ""
+    set_ui_status("Checking...", 3)
     msg.info("Checking for RMN-Player updates...")
 
-    local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
+    poll_timer = mp.add_periodic_timer(0.25, function()
+        if not is_running then
+            stop_polling(status_file)
+            return
+        end
+        local s = read_status_file(status_file)
+        if s and s ~= "" and s ~= last_status then
+            last_status = s
+            set_ui_status(s, 10)
+            msg.info("Update status: " .. s)
+        end
+    end)
+
+    local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\")
     local cmd_args
 
     if is_win then
-        local appdata = os.getenv("APPDATA") or ""
-        local script_path = appdata .. "\\RMN-Player\\update-rmn.ps1"
+        local script_path = config_dir:gsub("/", "\\") .. "\\update-rmn.ps1"
         cmd_args = {
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", script_path
         }
     else
-        local config_dir = mp.command_native({"expand-path", "~~home/"})
-        if not config_dir or config_dir == "" then
-            config_dir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/RMN-Player"
-        end
         local script_path = config_dir .. "/update-rmn.sh"
         cmd_args = { "bash", script_path }
     end
@@ -43,10 +94,12 @@ local function check_and_update()
         args = cmd_args
     }, function(success, res)
         is_running = false
+        stop_polling(status_file)
 
         if not success or not res or res.status ~= 0 then
-            mp.osd_message("Update check failed. Please check internet connection.", 4)
+            set_ui_status("Update failed", 4)
             msg.warn("Update check failed")
+            mp.add_timeout(4.0, function() mp.commandv("script-message", "rmn-update-status", "") end)
             return
         end
 
@@ -54,18 +107,21 @@ local function check_and_update()
 
         if out:match("^UP_TO_DATE:(.+)") then
             local v = out:match("^UP_TO_DATE:(.+)")
-            mp.osd_message("RMN-Player is up to date (v" .. v .. ")", 3)
+            set_ui_status("Up to date (v" .. v .. ")", 3)
             msg.info("RMN-Player is up to date (v" .. v .. ")")
+            mp.add_timeout(3.5, function() mp.commandv("script-message", "rmn-update-status", "") end)
         elseif out:match("^UPDATED:(.+)") then
             local v = out:match("^UPDATED:(.+)")
-            mp.osd_message("New update installed: v" .. v .. "! Restart player to apply.", 7)
+            set_ui_status("Updated v" .. v .. " — Restart", 8)
             msg.info("New update installed: v" .. v)
         elseif out:match("^ERROR:") then
             local err = out:gsub("^ERROR:%s*", "")
-            mp.osd_message("Update error: " .. err, 4)
+            set_ui_status("Error: " .. err, 4)
             msg.warn("Update error: " .. err)
+            mp.add_timeout(4.0, function() mp.commandv("script-message", "rmn-update-status", "") end)
         else
-            mp.osd_message("RMN-Player is up to date.", 3)
+            set_ui_status("Up to date", 3)
+            mp.add_timeout(3.0, function() mp.commandv("script-message", "rmn-update-status", "") end)
         end
     end)
 end

@@ -7,8 +7,15 @@ set -e
 REPO="${RMN_REPO:-RMNO21/RMN_Player}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/RMN-Player"
 LOCAL_VERSION_FILE="$CONFIG_DIR/version.json"
+STATUS_FILE="$CONFIG_DIR/update-status.txt"
 REMOTE_URL="https://raw.githubusercontent.com/$REPO/main/version.json"
 ZIP_URL="https://github.com/$REPO/archive/refs/heads/main.zip"
+
+set_status() {
+    printf '%s\n' "$1" > "$STATUS_FILE" 2>/dev/null || true
+}
+
+set_status "Checking..."
 
 # Read local version
 LOCAL_VERSION="1.0.0"
@@ -50,15 +57,19 @@ cleanup() {
 trap cleanup EXIT
 
 TEMP_ZIP="$TEMP_DIR/rmn_update.zip"
+set_status "Downloading v$REMOTE_VERSION..."
 if ! curl -fsSL -A "RMN-Player" "$ZIP_URL" -o "$TEMP_ZIP" 2>/dev/null; then
     echo "ERROR: Download failed"
     exit 1
 fi
 
+set_status "Extracting..."
 if ! unzip -q -o "$TEMP_ZIP" -d "$TEMP_DIR"; then
     echo "ERROR: Extraction failed"
     exit 1
 fi
+
+set_status "Installing..."
 
 EXTRACTED_ROOT=$(find "$TEMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n1)
 SRC_CONFIG="$EXTRACTED_ROOT/config"
