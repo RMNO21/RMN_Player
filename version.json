@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.2",
-  "version_code": 212,
+  "version": "2.1.3",
+  "version_code": 213,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Deduplicate season playlists to exactly one entry per episode matching the active quality, codec (x265/x264), and audio (DUB/SUB).",
+  "changelog": "Fix: Show immediate 'Loading...' feedback on archive play and clear 'Stream unavailable on all sources' OSD when a file is 404/missing everywhere (no silent dead click).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

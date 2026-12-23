@@ -1876,6 +1876,7 @@ mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
 	mp.commandv("script-message-to", "uosc", "close-menu")
+	mp.osd_message("Loading...", 3)
 	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
 		record_play_ctx("film2media", f2m_active_title, 0, f2m_active_is_series, nil, nil, url, "")
 	else
@@ -1924,6 +1925,7 @@ attempt_cross_provider_failover = function(failed_url)
 				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
 				if not parsed_ok or type(data) ~= "table" or #data == 0 then
 					msg.info("Silent failover: no matching entry found on secondary source for " .. ctx.title)
+					mp.osd_message("Stream unavailable on all sources", 4)
 					return
 				end
 				-- Prefer matching subtype (series vs movie) and normalized title
@@ -1954,6 +1956,7 @@ attempt_cross_provider_failover = function(failed_url)
 					local best, exact_q = pick_best_matching_link(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode)
 					if not best then
 						msg.info("Silent failover: no compatible stream found on secondary source")
+						mp.osd_message("Stream unavailable on all sources", 4)
 						return
 					end
 					ctx.url = best.url
