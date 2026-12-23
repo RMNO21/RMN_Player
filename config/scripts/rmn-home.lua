@@ -610,10 +610,19 @@ local function render(menu_type_override)
         mp.add_timeout(0.15, function() load_state(); render() end)
     end)
 
-    local upd_label = (update_status_text and update_status_text ~= "") and update_status_text or "↻   Update"
-    draw_button(out, s, "sys_upd", 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, upd_label, false, function()
+    local is_upd_active = (update_status_text ~= nil and update_status_text ~= "")
+    local upd_label = is_upd_active and update_status_text or "↻   Update"
+    local is_upd_hover = (hover_id == "sys_upd")
+    local upd_fill = is_upd_active and C.accent_dim or (is_upd_hover and C.btn_hover or C.btn)
+    local upd_border = (is_upd_active or is_upd_hover) and C.accent or C.border
+    local upd_fg = is_upd_active and C.accent or C.text
+    draw_box(out, 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, upd_fill, upd_border, 4 * s, hair)
+    draw_text(out, 12 * s + (rail_w - 24 * s) / 2, wh - 31 * s, upd_label, 11.5 * s, upd_fg, 5, is_upd_active)
+    add_hitbox("sys_upd", 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, function()
+        update_status_text = "⟳  Checking..."
+        render()
         mp.commandv("script-message", "check-rmn-update")
-    end, 11.5)
+    end)
 
     -- Main Workspace
     local cx = rail_w + 36 * s

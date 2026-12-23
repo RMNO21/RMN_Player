@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.7",
-  "version_code": 187,
+  "version": "1.8.8",
+  "version_code": 188,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Deduplicate TV series on the Home Dashboard using the 5-minute watch rule (one entry per show, no hero duplication in recent list).",
+  "changelog": "Fix: Instant visual feedback and steel-blue active state on the Home Dashboard Update button immediately upon clicking.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
