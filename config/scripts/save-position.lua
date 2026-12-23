@@ -316,7 +316,9 @@ local function track_position()
         db.paths[normalize_path(path)] = fp
     end
 
-    local is_completed = (dur > 0 and pos >= (dur * 0.92))
+    -- Completion threshold: 5% from end, capped at max 10 seconds
+    local tail_margin = (dur > 0) and math.min(10, dur * 0.05) or 0
+    local is_completed = (dur > 0 and pos >= (dur - tail_margin))
     local save_pos = is_completed and 0 or pos
 
     entry.position = save_pos

@@ -54,8 +54,9 @@ local active = false
 local keys_bound = false
 local hitboxes = {}
 local hover_id = nil
+local pressed_id = nil
 local recent_items = {}
-local app_version = "1.8.6"
+local app_version = "1.9.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -271,6 +272,57 @@ local function request_hero_thumbnail(item, px, py, pw, ph)
         args = { ffmpeg_bin, "-y", "-loglevel", "error", "-ss", tostring(seek_pos), "-i", src, "-frames:v", "1", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", thumb_path }
     end
 
+    local function try_win_powershell_fallback()
+        if not is_windows() or not is_image then
+            thumb_state.extracting = false
+            thumb_state.ready = false
+            remove_thumb_overlay()
+            return
+        end
+        -- Zero-dependency Windows fallback using built-in .NET System.Drawing (works without ffmpeg.exe!)
+        local src_win = src:gsub("/", "\\"):gsub("'", "''")
+        local dst_win = thumb_path:gsub("/", "\\"):gsub("'", "''")
+        local ps = string.format([[
+Add-Type -AssemblyName System.Drawing
+$src = [System.Drawing.Bitmap]::FromFile('%s')
+$tw = %d; $th = %d
+$scale = [Math]::Max($tw / $src.Width, $th / $src.Height)
+$nw = [int][Math]::Ceiling($src.Width * $scale)
+$nh = [int][Math]::Ceiling($src.Height * $scale)
+$ox = [int](($tw - $nw) / 2); $oy = [int](($th - $nh) / 2)
+$dst = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$g = [System.Drawing.Graphics]::FromImage($dst)
+$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+$g.DrawImage($src, $ox, $oy, $nw, $nh)
+$g.Dispose(); $src.Dispose()
+$rect = New-Object System.Drawing.Rectangle(0, 0, $tw, $th)
+$data = $dst.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$bytes = New-Object byte[] ($tw * $th * 4)
+[System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+$dst.UnlockBits($data); $dst.Dispose()
+[System.IO.File]::WriteAllBytes('%s', $bytes)
+]], src_win, tw, th, dst_win)
+
+        mp.command_native_async({
+            name = "subprocess",
+            playback_only = false,
+            capture_stdout = false,
+            capture_stderr = true,
+            args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps },
+        }, function(ok2, res2)
+            thumb_state.extracting = false
+            if not active or thumb_state.source_key ~= skey then return end
+            local info2 = utils.file_info(thumb_path)
+            if ok2 and res2 and res2.status == 0 and info2 and info2.is_file and (info2.size or 0) >= (tw * th * 4) then
+                thumb_state.ready = true
+                apply_thumb_overlay()
+            else
+                thumb_state.ready = false
+                remove_thumb_overlay()
+            end
+        end)
+    end
+
     mp.command_native_async({
         name = "subprocess",
         playback_only = false,
@@ -278,15 +330,17 @@ local function request_hero_thumbnail(item, px, py, pw, ph)
         capture_stderr = true,
         args = args,
     }, function(ok, res)
-        thumb_state.extracting = false
-        if not active or thumb_state.source_key ~= skey then return end
+        if not active or thumb_state.source_key ~= skey then
+            thumb_state.extracting = false
+            return
+        end
         local info = utils.file_info(thumb_path)
         if ok and res and res.status == 0 and info and info.is_file and (info.size or 0) >= (tw * th * 4) then
+            thumb_state.extracting = false
             thumb_state.ready = true
             apply_thumb_overlay()
         else
-            thumb_state.ready = false
-            remove_thumb_overlay()
+            try_win_powershell_fallback()
         end
     end)
 end
@@ -422,18 +476,28 @@ local function load_state()
         local items = grp.items
         if #items > 1 then
             if grp.is_series then
+                -- Forward to a newer episode -> always keep newer immediately!
+                -- Going back to an older episode -> only switch back if watched >= 5 min (300s) or completed!
                 table.sort(items, function(a, b)
-                    local a_committed = (a.completed or (a.pos or 0) >= 300) and 1 or 0
-                    local b_committed = (b.completed or (b.pos or 0) >= 300) and 1 or 0
-                    if a_committed ~= b_committed then
-                        return a_committed > b_committed
-                    end
-                    if (a.updated_at or 0) ~= (b.updated_at or 0) then
-                        return (a.updated_at or 0) > (b.updated_at or 0)
-                    end
                     local a_num = (a.season or 1) * 10000 + (a.episode or 1)
                     local b_num = (b.season or 1) * 10000 + (b.episode or 1)
-                    return a_num > b_num
+                    if a_num == b_num then
+                        return (a.updated_at or 0) > (b.updated_at or 0)
+                    end
+                    local a_is_newer = (a_num > b_num)
+                    local newer = a_is_newer and a or b
+                    local older = a_is_newer and b or a
+                    local winner_is_older = false
+                    if (older.updated_at or 0) > (newer.updated_at or 0) then
+                        if older.completed or (older.pos or 0) >= 300 then
+                            winner_is_older = true
+                        end
+                    end
+                    if winner_is_older then
+                        return not a_is_newer
+                    else
+                        return a_is_newer
+                    end
                 end)
             else
                 table.sort(items, function(a, b)
@@ -495,20 +559,24 @@ end
 
 local function draw_button(out, s, id, x, y, w, h, label, primary, fn, fs_override)
     local is_hover = (hover_id == id)
-    local fill = primary and C.accent or (is_hover and C.btn_hover or C.btn)
-    local border = primary and C.accent or (is_hover and C.accent or C.border)
-    local fg = primary and C.accent_text or C.text
-    draw_box(out, x, y, w, h, fill, border, 4 * s, 1 * s)
-    draw_text(out, x + w / 2, y + h / 2, label, (fs_override or 13) * s, fg, 5, primary)
+    local is_pressed = (pressed_id == id)
+    local fill = is_pressed and C.accent_dim or (primary and C.accent or (is_hover and C.btn_hover or C.btn))
+    local border = (is_pressed or primary or is_hover) and C.accent or C.border
+    local fg = is_pressed and C.accent or (primary and C.accent_text or C.text)
+    draw_box(out, x, y, w, h, fill, border, 4 * s, is_pressed and (1.5 * s) or (1 * s))
+    draw_text(out, x + w / 2, y + h / 2, label, (fs_override or 13) * s, fg, 5, primary or is_pressed)
     add_hitbox(id, x, y, w, h, fn)
 end
 
 local function draw_icon_btn(out, s, id, x, y, w, h, symbol, hover_fill, fn)
     local is_hover = (hover_id == id)
-    if is_hover then
+    local is_pressed = (pressed_id == id)
+    if is_pressed then
+        draw_box(out, x, y, w, h, C.accent_dim, C.accent, 4 * s, 1 * s)
+    elseif is_hover then
         draw_box(out, x, y, w, h, hover_fill or C.btn_hover, nil, 4 * s)
     end
-    draw_text(out, x + w / 2, y + h / 2, symbol, 14 * s, is_hover and C.text or C.muted, 5, false)
+    draw_text(out, x + w / 2, y + h / 2, symbol, 14 * s, is_pressed and C.accent or (is_hover and C.text or C.muted), 5, false)
     add_hitbox(id, x, y, w, h, fn)
 end
 
@@ -758,6 +826,16 @@ local function on_mouse_click()
     for i = #hitboxes, 1, -1 do
         local hb = hitboxes[i]
         if mx >= hb.x and mx <= hb.x + hb.w and my >= hb.y and my <= hb.y + hb.h then
+            -- Immediate visual press feedback on EVERY clickable element
+            local pid = hb.id
+            pressed_id = pid
+            render()
+            mp.add_timeout(0.18, function()
+                if pressed_id == pid then
+                    pressed_id = nil
+                    if active then render() end
+                end
+            end)
             if hb.fn then hb.fn() end
             return
         end

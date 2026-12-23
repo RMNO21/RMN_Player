@@ -721,17 +721,25 @@ local function get_recent_files_items()
 
 			local pool = #meaningful > 0 and meaningful or ep_list
 			table.sort(pool, function(a, b)
-				local a_committed = (a.completed or (a.position or 0) >= 300) and 1 or 0
-				local b_committed = (b.completed or (b.position or 0) >= 300) and 1 or 0
-				if a_committed ~= b_committed then
-					return a_committed > b_committed
-				end
-				if (a.updated_at or 0) ~= (b.updated_at or 0) then
-					return (a.updated_at or 0) > (b.updated_at or 0)
-				end
 				local a_num = a.season * 10000 + a.episode
 				local b_num = b.season * 10000 + b.episode
-				return a_num > b_num
+				if a_num == b_num then
+					return (a.updated_at or 0) > (b.updated_at or 0)
+				end
+				local a_is_newer = (a_num > b_num)
+				local newer = a_is_newer and a or b
+				local older = a_is_newer and b or a
+				local winner_is_older = false
+				if (older.updated_at or 0) > (newer.updated_at or 0) then
+					if older.completed or (older.position or 0) >= 300 then
+						winner_is_older = true
+					end
+				end
+				if winner_is_older then
+					return not a_is_newer
+				else
+					return a_is_newer
+				end
 			end)
 
 			table.insert(candidate_list, pool[1])

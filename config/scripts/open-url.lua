@@ -31,8 +31,15 @@ local cache_dir = config_dir .. "/temp_stream_cache"
 local MAX_CACHE_MB = 2500     -- 2.5 GB max cache size
 local TARGET_CACHE_MB = 1500  -- Prune down to 1.5 GB
 local MAX_CACHE_AGE_SEC = 172800 -- 48 hours
-local PROGRESSIVE_START_BYTES = 2 * 1024 * 1024 -- 2 MB preroll before starting local progressive play
-local PROGRESSIVE_WAIT_MAX_SEC = 8.0
+local PROGRESSIVE_START_BYTES = 512 * 1024 -- 512 KB preroll for snappy start even on slow connections
+local PROGRESSIVE_WAIT_MAX_SEC = 3.5
+
+-- Completion rule: 5% from end, capped at max 10 seconds
+local function is_media_completed(pos, dur)
+	if not dur or dur <= 0 then return false end
+	local tail_margin = math.min(10, dur * 0.05)
+	return pos >= (dur - tail_margin)
+end
 
 -- Stream settings (persisted)
 local stream_settings = {
@@ -379,20 +386,28 @@ local function prune_history_duplicates()
 		local list = grp.items
 		if #list > 1 then
 			if grp.entity_type == "series" then
-				-- For a TV series: once an episode is watched for >= 5 minutes (300s) or completed,
-				-- prefer the most recently watched committed episode (even if going back to an earlier episode like E10 -> E09).
+				-- Moving forward to a newer episode -> always keep newer immediately!
+				-- Going back to an older episode -> only switch back if watched >= 5 min (300s) or completed!
 				table.sort(list, function(a, b)
-					local a_committed = (a.completed or (a.position or 0) >= 300) and 1 or 0
-					local b_committed = (b.completed or (b.position or 0) >= 300) and 1 or 0
-					if a_committed ~= b_committed then
-						return a_committed > b_committed
-					end
-					if (a.updated_at or 0) ~= (b.updated_at or 0) then
-						return (a.updated_at or 0) > (b.updated_at or 0)
-					end
 					local a_num = (a.season or 1) * 10000 + (a.episode or 1)
 					local b_num = (b.season or 1) * 10000 + (b.episode or 1)
-					return a_num > b_num
+					if a_num == b_num then
+						return (a.updated_at or 0) > (b.updated_at or 0)
+					end
+					local a_is_newer = (a_num > b_num)
+					local newer = a_is_newer and a or b
+					local older = a_is_newer and b or a
+					local winner_is_older = false
+					if (older.updated_at or 0) > (newer.updated_at or 0) then
+						if older.completed or (older.position or 0) >= 300 then
+							winner_is_older = true
+						end
+					end
+					if winner_is_older then
+						return not a_is_newer
+					else
+						return a_is_newer
+					end
 				end)
 			else
 				-- STRICT RULE 3: For a movie, ONLY the latest watched entry remains in history!
@@ -437,7 +452,7 @@ local function load_history()
 					if type(v) == "table" and is_web_url(v.url or k) and is_web_url(k) then
 						local pos = tonumber(v.position) or 0
 						local dur = tonumber(v.duration) or 0
-						if dur > 0 and pos >= (dur * 0.90) then
+						if is_media_completed(pos, dur) then
 							v.position = 0
 							v.completed = true
 						end
@@ -1225,7 +1240,7 @@ local function record_current_position()
 
 	local save_pos = pos
 	local is_completed = false
-	if dur and dur > 0 and pos >= (dur * 0.90) then
+	if is_media_completed(pos, dur) then
 		save_pos = 0
 		is_completed = true
 	end
@@ -1649,7 +1664,7 @@ mp.register_event("file-loaded", function()
 	if resume_pos and resume_pos > 15 then
 		local dur = mp.get_property_number("duration", 0)
 		-- Safety check: only seek if duration is unknown (live stream) or resume_pos is safely within duration
-		if dur <= 0 or resume_pos < (dur * 0.90) then
+		if dur <= 0 or not is_media_completed(resume_pos, dur) then
 			mp.commandv("seek", resume_pos, "absolute", "exact")
 			local mins = math.floor(resume_pos / 60)
 			local secs = math.floor(resume_pos % 60)
@@ -1703,7 +1718,7 @@ mp.register_event("end-file", function(event)
 			is_drop = true
 		elseif event.reason == "eof" then
 			-- Did it finish naturally, or was it a network cut-off?
-			if stream_dur > 30 and stream_pos < (stream_dur * 0.92) then
+			if stream_dur > 30 and not is_media_completed(stream_pos, stream_dur) then
 				is_drop = true
 			elseif stream_dur <= 0 and stream_pos > 5 then
 				is_drop = true
@@ -1862,7 +1877,7 @@ local function get_recent_history_items(max_count)
 			local pos = tonumber(v.position) or 0
 			local dur = tonumber(v.duration) or 0
 			local completed = v.completed or false
-			if dur > 0 and pos >= (dur * 0.90) then
+			if is_media_completed(pos, dur) then
 				pos = 0
 				completed = true
 			end
