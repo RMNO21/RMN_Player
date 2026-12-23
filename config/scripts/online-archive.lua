@@ -815,11 +815,11 @@ local function download_archive(on_done, force)
 		if idx > #donyaye_mirrors then
 			is_downloading = false
 			os.remove(archive_tmp)
-			if #catalog > 0 then
-				msg.warn("All DonyayeSerial mirrors failed (" .. last_reason .. "); keeping cached index")
+		if #catalog > 0 then
+				msg.info("DonyayeSerial mirrors unavailable (" .. last_reason .. "); silently using cached index")
 				if on_done then on_done(true) end
 			else
-				mp.osd_message("DonyayeSerial: " .. last_reason .. " — opening Film2Media backup", 4)
+				msg.info("DonyayeSerial unavailable (" .. last_reason .. "); silently switching to secondary source")
 				if on_done then on_done(false) end
 				if open_f2m_search_menu then open_f2m_search_menu(last_query) end
 			end
@@ -911,14 +911,14 @@ local function build_search_items(query)
 	if #matches == 0 then
 		items[#items + 1] = {
 			title = "No matching movie or series found",
-			hint = "Try Film2Media backup below",
+			hint = "Try searching online",
 			align = "center",
 			muted = true,
 			italic = true,
 			selectable = false,
 		}
 		items[#items + 1] = {
-			title = "Search \"" .. trimmed .. "\" on Film2Media (Backup)",
+			title = "Search \"" .. trimmed .. "\" in Online Sources",
 			icon = "cloud",
 			value = "script-message archive-search-f2m " .. trimmed,
 		}
@@ -926,8 +926,7 @@ local function build_search_items(query)
 	end
 
 	items[#items + 1] = {
-		title = "Search \"" .. trimmed .. "\" on Film2Media (Backup)",
-		hint = "f2medx / myfilm2mx",
+		title = "More results for \"" .. trimmed .. "\"",
 		icon = "cloud",
 		value = "script-message archive-search-f2m " .. trimmed,
 		separator = true,
@@ -1290,7 +1289,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 	}, function(success, res, err)
 		if not success or not res or res.status ~= 0 or not res.stdout then
 			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
-			mp.osd_message("DonyayeSerial: " .. reason, 4)
+			msg.info("Primary episode list failed (" .. reason .. "); offering secondary source")
 			local fallback_items = {
 				{
 					title = "← Back to Season " .. season_num .. " Qualities",
@@ -1299,20 +1298,14 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 					separator = true,
 				},
 				{
-					title = "Server unreachable: " .. reason,
-					muted = true,
-					selectable = false,
-				},
-				{
-					title = "Search \"" .. entry.title .. "\" on Film2Media (Backup)",
-					hint = "f2medx / myfilm2mx",
+					title = "Try alternate source for \"" .. entry.title .. "\"",
 					icon = "cloud",
 					value = "script-message archive-search-f2m " .. entry.title,
 				},
 			}
 			local ok_f, json_f = pcall(utils.format_json, {
 				type = "online-archive-episodes",
-				title = entry.title .. " — Connection Failed",
+				title = entry.title,
 				items = fallback_items,
 				keep_open = false,
 			})
@@ -1388,9 +1381,11 @@ local function parse_f2m_media_links(html)
 		local clean = u:gsub("%%20", " "):gsub("%?.*$", "")
 		local ext = (clean:match("%.([a-zA-Z0-9]+)$") or ""):lower()
 		if ext ~= "mkv" and ext ~= "mp4" and ext ~= "webm" then return end
-		if seen[u] then return end
-		seen[u] = true
 		local fname = url_decode(clean:match("([^/]+)$") or clean)
+		-- Deduplicate by lowercased filename (ignores query token ?v=... and mirror host)
+		local dedup_key = fname:lower()
+		if seen[dedup_key] then return end
+		seen[dedup_key] = true
 		local q = fname:match("(%d%d%d%d?p)") or "Video"
 		local codec = fname:lower():find("x265") and "x265" or (fname:lower():find("x264") and "x264" or "")
 		local audio = (u:find("/DUB/") or fname:lower():find("dubbed")) and "DUB" or "SUB"
@@ -1414,9 +1409,8 @@ open_f2m_search_menu = function(initial_query, status_note, results_list)
 	local q = initial_query or f2m_last_query or ""
 	local items = {
 		{
-			title = "← Switch to DonyayeSerial (Cached)",
-			hint = #catalog > 0 and string.format("%d titles", #catalog) or "Offline",
-			icon = "swap_horiz",
+			title = "← Back to Catalog",
+			icon = "arrow_back",
 			value = "script-message archive-search",
 			separator = true,
 		}
@@ -1425,14 +1419,14 @@ open_f2m_search_menu = function(initial_query, status_note, results_list)
 		for i, r in ipairs(results_list) do
 			items[#items + 1] = {
 				title = r.display_title,
-				hint = (r.subtype == "series") and "Series • Film2Media" or "Movie • Film2Media",
+				hint = (r.subtype == "series") and "Series" or "Movie",
 				icon = (r.subtype == "series") and "tv" or "movie",
 				value = string.format("script-message archive-f2m-select %d", i),
 			}
 		end
 	elseif q ~= "" then
 		items[#items + 1] = {
-			title = status_note or "Press Enter or type to search Film2Media...",
+			title = status_note or "Searching...",
 			align = "center",
 			muted = true,
 			italic = true,
@@ -1440,8 +1434,7 @@ open_f2m_search_menu = function(initial_query, status_note, results_list)
 		}
 	else
 		items[#items + 1] = {
-			title = "Type movie or series name (Film2Media Live)",
-			hint = "f2medx.top / myfilm2mx.top",
+			title = "Type movie or series name",
 			align = "center",
 			muted = true,
 			italic = true,
@@ -1451,8 +1444,8 @@ open_f2m_search_menu = function(initial_query, status_note, results_list)
 
 	local menu_data = {
 		type = "online-archive-f2m-search",
-		title = "Film2Media Search (Backup)",
-		footnote = status_note or "Independent server • Works when DonyayeSerial is filtered",
+		title = "Online Archive Search",
+		footnote = status_note or "Movies & Series",
 		search_style = "palette",
 		search_debounce = 550,
 		search_suggestion = q ~= "" and q or nil,
@@ -1499,18 +1492,24 @@ fetch_f2m_search = function(query)
 				local ok, data = pcall(utils.parse_json, res.stdout)
 				if ok and type(data) == "table" then
 					local out = {}
+					local seen_titles = {}
 					for _, row in ipairs(data) do
 						if type(row) == "table" and row.url and row.title then
 							local sub = (row.subtype == "series") and "series" or "post"
-							out[#out + 1] = {
-								display_title = clean_f2m_title(row.title),
-								url = row.url,
-								subtype = sub,
-							}
+							local clean_t = clean_f2m_title(row.title)
+							local dedup = sub .. "|" .. normalize_text(clean_t)
+							if not seen_titles[dedup] then
+								seen_titles[dedup] = true
+								out[#out + 1] = {
+									display_title = clean_t,
+									url = row.url,
+									subtype = sub,
+								}
+							end
 						end
 					end
 					f2m_results = out
-					local note = (#out > 0) and string.format("%d results via %s", #out, f2m_mirrors[idx]:gsub("^https?://", "")) or "No matching title found on Film2Media"
+					local note = (#out > 0) and string.format("%d results", #out) or "No matching title found"
 					open_f2m_search_menu(trimmed, note, out)
 					return
 				end
@@ -1776,19 +1775,21 @@ attempt_cross_provider_failover = function(failed_url)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 
-	-- DonyayeSerial -> Film2Media failover (with quality & episode matching)
+	-- DonyayeSerial -> Film2Media silent failover (with quality & episode matching)
 	if ctx.provider == "donyayeserial" and not ctx.tried_f2m then
 		ctx.tried_f2m = true
 		local q_text = ctx.title
 		if not ctx.is_series and ctx.year and ctx.year > 0 then
 			q_text = ctx.title .. " " .. tostring(ctx.year)
 		end
-		mp.osd_message("Source failed — trying Film2Media backup for " .. ctx.title .. "...", 4)
+		msg.info("Silent failover: trying secondary source for " .. ctx.title)
+		mp.osd_message("Loading...", 3)
 
 		local encoded = url_encode(q_text)
 		local function try_f2m_search(idx)
 			if idx > #f2m_mirrors then
-				mp.osd_message("Backup provider also unreachable on this network", 3.5)
+				msg.warn("Silent failover: all secondary mirrors unreachable")
+				mp.osd_message("Unable to load stream", 3.5)
 				return
 			end
 			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
@@ -1805,7 +1806,7 @@ attempt_cross_provider_failover = function(failed_url)
 				end
 				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
 				if not parsed_ok or type(data) ~= "table" or #data == 0 then
-					mp.osd_message("No backup found on Film2Media for " .. ctx.title, 3.5)
+					msg.info("Silent failover: no matching entry found on secondary source for " .. ctx.title)
 					return
 				end
 				-- Prefer matching subtype (series vs movie) and normalized title
@@ -1835,16 +1836,12 @@ attempt_cross_provider_failover = function(failed_url)
 					local links = parse_f2m_media_links(res2.stdout)
 					local best, exact_q = pick_best_matching_link(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode)
 					if not best then
-						mp.osd_message("No compatible backup stream found on Film2Media", 3.5)
+						msg.info("Silent failover: no compatible stream found on secondary source")
 						return
 					end
 					ctx.url = best.url
 					ctx.provider = "film2media"
-					if exact_q then
-						mp.osd_message(string.format("Switched to Film2Media (%s • %s)", best.quality, best.audio), 3.5)
-					else
-						mp.osd_message(string.format("Switched to Film2Media (%s unavailable → closest: %s • %s)", ctx.quality, best.quality, best.audio), 4.5)
-					end
+					msg.info(string.format("Silent failover succeeded: %s (%s • %s, exact=%s)", ctx.title, best.quality, best.audio, tostring(exact_q)))
 					mp.commandv("script-message", "open-url-load", best.url)
 				end)
 			end)
@@ -1853,7 +1850,7 @@ attempt_cross_provider_failover = function(failed_url)
 		return
 	end
 
-	-- Film2Media -> DonyayeSerial failover (local catalog lookup, with quality & episode matching)
+	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching)
 	if ctx.provider == "film2media" and not ctx.tried_donyaye and #catalog > 0 then
 		ctx.tried_donyaye = true
 		local matches = search_catalog(ctx.title, 5)
@@ -1880,15 +1877,11 @@ attempt_cross_provider_failover = function(failed_url)
 			if best then
 				ctx.url = best.url
 				ctx.provider = "donyayeserial"
-				if exact_q then
-					mp.osd_message(string.format("Switched to DonyayeSerial (%s • %s)", best.quality, best.audio), 3.5)
-				else
-					mp.osd_message(string.format("Switched to DonyayeSerial (%s unavailable → closest: %s • %s)", ctx.quality, best.quality, best.audio), 4.5)
-				end
+				msg.info(string.format("Silent failover succeeded (catalog): %s (%s • %s, exact=%s)", ctx.title, best.quality, best.audio, tostring(exact_q)))
 				mp.commandv("script-message", "open-url-load", best.url)
 			end
 		else
-			mp.osd_message("Switched to DonyayeSerial backup — choose season/episode", 3.5)
+			msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
 			open_series_seasons(picked)
 		end
 	end

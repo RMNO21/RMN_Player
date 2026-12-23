@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.0.1",
-  "version_code": 201,
+  "version": "2.0.2",
+  "version_code": 202,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Automatic cross-provider stream failover on failed attempts with smart exact/closest quality & audio matching, faster myfilm2mx.top priority, and recorded donyayeserial-new1.top/donyayeserial.com web mirrors.",
+  "changelog": "Polish: Seamless silent failover between archive sources with clean minimal UI and deduplicated search results/links (ignores query tokens & mirror hosts).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
