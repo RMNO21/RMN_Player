@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.0",
-  "version_code": 210,
+  "version": "2.1.1",
+  "version_code": 211,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix & Feat: Fix season playlist wiped on first-time async preroll play, persist saved season playlists across restarts/sources (including Film2Media), unify parallel live + cached search (zero extra clicks, no duplicates), and strip query tokens from playlist titles.",
+  "changelog": "Hotfix: Move season playlist helpers below is_web_url/get_canonical_key in open-url.lua so open-url-load-playlist actually loads all episodes and persists season_playlists.json.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

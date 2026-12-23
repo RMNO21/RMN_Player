@@ -57,75 +57,6 @@ local pending_playlist = nil
 local season_playlists_file = config_dir .. "/archive_cache/season_playlists.json"
 local season_playlists_mem = nil
 
-local function load_season_playlists()
-	if season_playlists_mem then return season_playlists_mem end
-	season_playlists_mem = {}
-	local f = io.open(season_playlists_file, "r")
-	if f then
-		local raw = f:read("*a")
-		f:close()
-		local ok, data = pcall(utils.parse_json, raw)
-		if ok and type(data) == "table" then
-			season_playlists_mem = data
-		end
-	end
-	return season_playlists_mem
-end
-
-local function save_season_playlist(urls)
-	if type(urls) ~= "table" or #urls < 2 then return end
-	local db = load_season_playlists()
-	local clean_list = {}
-	local seen = {}
-	for _, u in ipairs(urls) do
-		if type(u) == "string" and is_web_url(u) and not seen[u] then
-			seen[u] = true
-			clean_list[#clean_list + 1] = u
-		end
-	end
-	if #clean_list < 2 then return end
-	-- Map every episode URL (canonical key without query string) to the season list
-	local group_key = get_canonical_key(clean_list[1]):gsub("%?.*$", "")
-	if not db._groups then db._groups = {} end
-	if not db._map then db._map = {} end
-	db._groups[group_key] = clean_list
-	for _, u in ipairs(clean_list) do
-		local k = get_canonical_key(u):gsub("%?.*$", "")
-		db._map[k] = group_key
-	end
-	pcall(function()
-		local dir = config_dir .. "/archive_cache"
-		if is_windows() then
-			os.execute('mkdir "' .. dir:gsub("/", "\\") .. '" 2>nul')
-		else
-			os.execute('mkdir -p "' .. dir .. '" 2>/dev/null')
-		end
-		local ok, s = pcall(utils.format_json, db)
-		if ok and s then
-			local f = io.open(season_playlists_file, "w")
-			if f then f:write(s); f:close() end
-		end
-	end)
-end
-
-local function lookup_saved_playlist(url)
-	if not url or not is_web_url(url) then return nil, nil end
-	local db = load_season_playlists()
-	if not db._map or not db._groups then return nil, nil end
-	local target_k = get_canonical_key(url):gsub("%?.*$", "")
-	local gkey = db._map[target_k]
-	local list = gkey and db._groups[gkey]
-	if type(list) ~= "table" or #list < 2 then return nil, nil end
-	local idx = 1
-	for i, u in ipairs(list) do
-		if get_canonical_key(u):gsub("%?.*$", "") == target_k then
-			idx = i
-			break
-		end
-	end
-	return list, idx
-end
-
 -- Active progressive disk cache state
 local active_cache_job = {
 	handle = nil,
@@ -1021,6 +952,75 @@ local function parse_directory_video_urls(html, base_url)
 		urls[i] = it.url
 	end
 	return urls
+end
+
+local function load_season_playlists()
+	if season_playlists_mem then return season_playlists_mem end
+	season_playlists_mem = {}
+	local f = io.open(season_playlists_file, "r")
+	if f then
+		local raw = f:read("*a")
+		f:close()
+		local ok, data = pcall(utils.parse_json, raw)
+		if ok and type(data) == "table" then
+			season_playlists_mem = data
+		end
+	end
+	return season_playlists_mem
+end
+
+local function save_season_playlist(urls)
+	if type(urls) ~= "table" or #urls < 2 then return end
+	local db = load_season_playlists()
+	local clean_list = {}
+	local seen = {}
+	for _, u in ipairs(urls) do
+		if type(u) == "string" and is_web_url(u) and not seen[u] then
+			seen[u] = true
+			clean_list[#clean_list + 1] = u
+		end
+	end
+	if #clean_list < 2 then return end
+	-- Map every episode URL (canonical key without query string) to the season list
+	local group_key = get_canonical_key(clean_list[1]):gsub("%?.*$", "")
+	if not db._groups then db._groups = {} end
+	if not db._map then db._map = {} end
+	db._groups[group_key] = clean_list
+	for _, u in ipairs(clean_list) do
+		local k = get_canonical_key(u):gsub("%?.*$", "")
+		db._map[k] = group_key
+	end
+	pcall(function()
+		local dir = config_dir .. "/archive_cache"
+		if package.config:sub(1, 1) == "\\" then
+			os.execute('mkdir "' .. dir:gsub("/", "\\") .. '" 2>nul')
+		else
+			os.execute('mkdir -p "' .. dir .. '" 2>/dev/null')
+		end
+		local ok, s = pcall(utils.format_json, db)
+		if ok and s then
+			local f = io.open(season_playlists_file, "w")
+			if f then f:write(s); f:close() end
+		end
+	end)
+end
+
+local function lookup_saved_playlist(url)
+	if not url or not is_web_url(url) then return nil, nil end
+	local db = load_season_playlists()
+	if not db._map or not db._groups then return nil, nil end
+	local target_k = get_canonical_key(url):gsub("%?.*$", "")
+	local gkey = db._map[target_k]
+	local list = gkey and db._groups[gkey]
+	if type(list) ~= "table" or #list < 2 then return nil, nil end
+	local idx = 1
+	for i, u in ipairs(list) do
+		if get_canonical_key(u):gsub("%?.*$", "") == target_k then
+			idx = i
+			break
+		end
+	end
+	return list, idx
 end
 
 local function populate_playlist_around_current(urls, current_idx)
