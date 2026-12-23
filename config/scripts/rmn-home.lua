@@ -392,9 +392,12 @@ local function draw_icon_btn(out, s, id, x, y, w, h, symbol, hover_fill, fn)
     add_hitbox(id, x, y, w, h, fn)
 end
 
-local function render()
+local function render(menu_type_override)
     if not active then return end
-    local menu_open = mp.get_property("user-data/uosc/menu/type")
+    local menu_open = menu_type_override
+    if menu_open == nil then
+        menu_open = mp.get_property_native("user-data/uosc/menu/type")
+    end
     if menu_open and menu_open ~= "" then
         remove_thumb_overlay()
         overlay.data = ""
@@ -717,8 +720,26 @@ end)
 mp.observe_property("osd-dimensions", "native", function()
     if active then render() end
 end)
-mp.observe_property("user-data/uosc/menu/type", "string", function()
-    if active then render() end
+mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
+    if not active then return end
+    if menu_type and menu_type ~= "" then
+        remove_thumb_overlay()
+        overlay.data = ""
+        overlay:update()
+    else
+        -- Menu dismissed while idle: immediately restore dashboard and re-sync after uosc fadeout
+        disable_uosc_player_ui(true)
+        render("")
+        mp.add_timeout(0.2, function()
+            if active then
+                local cur_menu = mp.get_property_native("user-data/uosc/menu/type")
+                if not cur_menu or cur_menu == "" then
+                    disable_uosc_player_ui(true)
+                    render("")
+                end
+            end
+        end)
+    end
 end)
 
 mp.register_script_message("rmn-home-refresh", function()

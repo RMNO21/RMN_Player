@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.3",
-  "version_code": 183,
+  "version": "1.8.4",
+  "version_code": 184,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "UI Polish: Hide all uosc player overlays on the Home Dashboard, remove redundant Menu/Overlay Menu entries, add minimal icon-only fullscreen/window buttons, and display live ffmpeg thumbnails on the Last Played card.",
+  "changelog": "Fix: Immediately restore the Home Dashboard (no black screen) after dismissing Search/Archive/URL menus while idle.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
