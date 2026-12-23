@@ -295,6 +295,7 @@ local function track_position()
 
     local path = mp.get_property("path", "")
     if not is_valid_media_path(path) then return end
+    if path:gsub("\\", "/"):lower():find("/temp_stream_cache/", 1, true) then return end
 
     local pos = mp.get_property_number("time-pos", -1)
     local dur = mp.get_property_number("duration", -1)

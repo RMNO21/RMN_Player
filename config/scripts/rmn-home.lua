@@ -62,7 +62,7 @@ local hitboxes = {}
 local hover_id = nil
 local pressed_id = nil
 local recent_items = {}
-local app_version = "2.0.3"
+local app_version = "2.0.4"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -591,22 +591,26 @@ local function load_state()
     if rf then
         for idx, v in ipairs(rf) do
             if type(v) == "table" and type(v.path) == "string" and v.path ~= "" then
-                local title, badge = clean_title(v.title or v.path)
-                local s_num, e_num = badge:match("^S(%d+)E(%d+)$")
-                raw_list[#raw_list + 1] = {
-                    source = "local",
-                    idx = idx,
-                    path = v.path,
-                    title = title,
-                    badge = badge,
-                    season = tonumber(s_num),
-                    episode = tonumber(e_num),
-                    tag = "▤",
-                    pos = tonumber(v.position) or 0,
-                    dur = tonumber(v.duration) or 0,
-                    completed = v.completed == true,
-                    updated_at = tonumber(v.updated_at) or 0,
-                }
+                local norm_p = v.path:gsub("\\", "/"):lower()
+                -- Skip raw progressive stream cache hashes; their real title/URL lives in stream-watch-history.json
+                if not norm_p:find("/temp_stream_cache/", 1, true) then
+                    local title, badge = clean_title(v.title or v.path)
+                    local s_num, e_num = badge:match("^S(%d+)E(%d+)$")
+                    raw_list[#raw_list + 1] = {
+                        source = "local",
+                        idx = idx,
+                        path = v.path,
+                        title = title,
+                        badge = badge,
+                        season = tonumber(s_num),
+                        episode = tonumber(e_num),
+                        tag = "▤",
+                        pos = tonumber(v.position) or 0,
+                        dur = tonumber(v.duration) or 0,
+                        completed = v.completed == true,
+                        updated_at = tonumber(v.updated_at) or 0,
+                    }
+                end
             end
         end
     end

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.0.3",
-  "version_code": 203,
+  "version": "2.0.4",
+  "version_code": 204,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Seamless instant switch from partial local cache to direct HTTP streaming when seeking past downloaded bytes (prevents EOF drop/close/episode-skip).",
+  "changelog": "Fix: Filter temp_stream_cache hash paths from dashboard & recent-files, fix 'More results' menu not opening (explicit open-menu), and deduplicate series episodes per season/quality.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

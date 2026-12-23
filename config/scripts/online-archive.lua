@@ -1405,7 +1405,7 @@ local function parse_f2m_media_links(html)
 	return links
 end
 
-open_f2m_search_menu = function(initial_query, status_note, results_list)
+open_f2m_search_menu = function(initial_query, status_note, results_list, force_open)
 	local q = initial_query or f2m_last_query or ""
 	local items = {
 		{
@@ -1455,28 +1455,28 @@ open_f2m_search_menu = function(initial_query, status_note, results_list)
 	}
 	local ok, json = pcall(utils.format_json, menu_data)
 	if ok and json then
-		local cmd = results_list and "update-menu" or "open-menu"
+		local cmd = (force_open or not results_list) and "open-menu" or "update-menu"
 		mp.commandv("script-message-to", "uosc", cmd, json)
 	end
 end
 
-fetch_f2m_search = function(query)
+fetch_f2m_search = function(query, force_open)
 	local trimmed = (query or ""):match("^%s*(.-)%s*$") or ""
 	f2m_last_query = trimmed
 	if #trimmed < 2 then
 		f2m_results = {}
-		open_f2m_search_menu(trimmed, "Type at least 2 characters...", {})
+		open_f2m_search_menu(trimmed, "Type at least 2 characters...", {}, force_open)
 		return
 	end
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local encoded = url_encode(trimmed)
-	local last_reason = "Film2Media unreachable"
+	local last_reason = "Source unreachable"
 
 	local function try_f2m(idx)
 		if idx > #f2m_mirrors then
 			f2m_results = {}
-			open_f2m_search_menu(trimmed, last_reason, {})
+			open_f2m_search_menu(trimmed, last_reason, {}, force_open)
 			return
 		end
 		local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=15"
@@ -1510,7 +1510,7 @@ fetch_f2m_search = function(query)
 					end
 					f2m_results = out
 					local note = (#out > 0) and string.format("%d results", #out) or "No matching title found"
-					open_f2m_search_menu(trimmed, note, out)
+					open_f2m_search_menu(trimmed, note, out, force_open)
 					return
 				end
 			end
@@ -1527,7 +1527,7 @@ local function fetch_and_open_f2m_item(idx)
 	if not item or not item.url then return end
 	f2m_active_title = item.display_title
 	f2m_active_is_series = (item.subtype == "series")
-	mp.osd_message("Loading links from Film2Media: " .. item.display_title .. "...", 4)
+	mp.osd_message("Loading " .. item.display_title .. "...", 3)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	mp.command_native_async({
@@ -1539,13 +1539,14 @@ local function fetch_and_open_f2m_item(idx)
 	}, function(success, res, err)
 		if not success or not res or res.status ~= 0 or not res.stdout then
 			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
-			mp.osd_message("Film2Media: " .. reason, 4)
+			msg.info("Secondary item fetch failed: " .. reason)
+			mp.osd_message("Unable to load links", 3)
 			return
 		end
 
 		local links = parse_f2m_media_links(res.stdout)
 		if #links == 0 then
-			mp.osd_message("No direct video links found on this Film2Media page", 3.5)
+			mp.osd_message("No playable links found", 3)
 			return
 		end
 
@@ -1585,16 +1586,20 @@ local function fetch_and_open_f2m_item(idx)
 				local label_parts = { string.format("Season %d", sn), l.quality }
 				if l.codec ~= "" then label_parts[#label_parts + 1] = l.codec end
 				label_parts[#label_parts + 1] = l.audio
-				local g = { season = sn, label = table.concat(label_parts, " • "), eps = {} }
+				local g = { season = sn, label = table.concat(label_parts, " • "), eps = {}, seen_eps = {} }
 				group_map[key] = g
 				groups[#groups + 1] = g
 			end
-			local ep_label = (l.season and l.episode) and string.format("S%02dE%02d", l.season, l.episode) or l.filename:gsub("%.%w+$", "")
-			group_map[key].eps[#group_map[key].eps + 1] = {
-				label = ep_label,
-				filename = l.filename,
-				url = l.url,
-			}
+			local ep_key = (l.season and l.episode) and string.format("%d:%d", l.season, l.episode) or l.filename:lower()
+			if not group_map[key].seen_eps[ep_key] then
+				group_map[key].seen_eps[ep_key] = true
+				local ep_label = (l.season and l.episode) and string.format("S%02dE%02d", l.season, l.episode) or l.filename:gsub("%.%w+$", "")
+				group_map[key].eps[#group_map[key].eps + 1] = {
+					label = ep_label,
+					filename = l.filename,
+					url = l.url,
+				}
+			end
 		end
 		table.sort(groups, function(a, b)
 			if a.season ~= b.season then return a.season < b.season end
@@ -1636,9 +1641,10 @@ mp.register_script_message("archive-search-f2m", function(...)
 	local q = table.concat({...}, " ")
 	f2m_last_query = q
 	if q ~= "" then
-		fetch_f2m_search(q)
+		open_f2m_search_menu(q, "Searching...", nil, true)
+		fetch_f2m_search(q, true)
 	else
-		open_f2m_search_menu("", nil, nil)
+		open_f2m_search_menu("", nil, nil, true)
 	end
 end)
 
