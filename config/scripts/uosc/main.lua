@@ -1702,6 +1702,7 @@ local function format_playlist_entry(raw_filename, index)
 	local decoded = effective:gsub('%%(%x%x)', function(h)
 		return string.char(tonumber(h, 16))
 	end)
+	decoded = decoded:gsub('%?.*$', '')
 	local clean = format_clean_title(decoded)
 	if not clean or clean == '' then
 		clean = is_protocol(decoded) and (decoded:match('([^/]+)$') or decoded) or serialize_path(decoded).basename

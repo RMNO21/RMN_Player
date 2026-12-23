@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.0.4",
-  "version_code": 204,
+  "version": "2.1.0",
+  "version_code": 210,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Filter temp_stream_cache hash paths from dashboard & recent-files, fix 'More results' menu not opening (explicit open-menu), and deduplicate series episodes per season/quality.",
+  "changelog": "Fix & Feat: Fix season playlist wiped on first-time async preroll play, persist saved season playlists across restarts/sources (including Film2Media), unify parallel live + cached search (zero extra clicks, no duplicates), and strip query tokens from playlist titles.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

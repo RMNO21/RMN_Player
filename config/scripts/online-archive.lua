@@ -135,8 +135,12 @@ local f2m_series_groups = {}
 local f2m_active_title = ""
 local f2m_active_is_series = false
 local last_play_ctx = nil
+local unified_f2m_query = ""
+local unified_f2m_items = {}
+local unified_f2m_timer = nil
 local open_f2m_search_menu
 local fetch_f2m_search
+local clean_f2m_title
 
 local function parse_quality_num(q)
 	if not q then return 0 end
@@ -989,23 +993,130 @@ end
 
 local function update_search_menu(query)
 	last_query = query or ""
-	local items = build_search_items(last_query)
+	local trimmed = last_query:match("^%s*(.-)%s*$") or ""
 
-	local menu_data = {
-		type = "online-archive-search",
-		title = "Online Archive Search",
-		footnote = "Movies & Series • Year & type shown • Typo-tolerant search",
-		search_style = "palette",
-		search_debounce = 200,
-		on_search = {"script-message", "archive-search-query"},
-		items = items,
-		keep_open = false,
-	}
+	local function push_menu(extra_items)
+		local items = build_search_items(last_query)
+		if extra_items and #extra_items > 0 then
+			-- Deduplicate live online results against local catalog results already shown
+			local seen = {}
+			for _, it in ipairs(items) do
+				if it.title then
+					local k = normalize_text(it.title:gsub("%s*%(%d%d%d%d%)%s*$", ""))
+					if k ~= "" then seen[k] = true end
+				end
+			end
+			for _, r in ipairs(extra_items) do
+				local norm_r = normalize_text(r.display_title)
+				local dup = false
+				for sk in pairs(seen) do
+					if sk ~= "" and (norm_r == sk or norm_r:find(sk, 1, true)) then
+						-- Allow distinct subtitles/spin-offs like "Dexter Resurrection" vs "Dexter"
+						if math.abs(#norm_r - #sk) <= 2 then dup = true; break end
+					end
+				end
+				if not dup then
+					seen[norm_r] = true
+					items[#items + 1] = {
+						title = r.display_title,
+						hint = (r.subtype == "series") and "Series" or "Movie",
+						icon = (r.subtype == "series") and "tv" or "movie",
+						value = string.format("script-message archive-f2m-select %d", r.orig_idx),
+					}
+				end
+			end
+		end
 
-	local ok, json = pcall(utils.format_json, menu_data)
-	if ok and json then
-		mp.commandv("script-message-to", "uosc", "update-menu", json)
+		local menu_data = {
+			type = "online-archive-search",
+			title = "Online Archive Search",
+			footnote = "Movies & Series • Unified search",
+			search_style = "palette",
+			search_debounce = 200,
+			on_search = {"script-message", "archive-search-query"},
+			items = items,
+			keep_open = false,
+		}
+		local ok, json = pcall(utils.format_json, menu_data)
+		if ok and json then
+			mp.commandv("script-message-to", "uosc", "update-menu", json)
+		end
 	end
+
+	-- 1. Instant local results (0ms)
+	if unified_f2m_query == trimmed and #unified_f2m_items > 0 then
+		push_menu(unified_f2m_items)
+	else
+		push_menu(nil)
+	end
+
+	-- 2. Parallel background live search (silently merges newer series/seasons like Dexter Resurrection!)
+	if unified_f2m_timer then
+		unified_f2m_timer:kill()
+		unified_f2m_timer = nil
+	end
+	if #trimmed < 3 then
+		unified_f2m_query = ""
+		unified_f2m_items = {}
+		return
+	end
+	if unified_f2m_query == trimmed then return end
+
+	unified_f2m_timer = mp.add_timeout(0.45, function()
+		unified_f2m_timer = nil
+		if (last_query:match("^%s*(.-)%s*$") or "") ~= trimmed then return end
+		unified_f2m_query = trimmed
+		local curl_bin = is_windows() and "curl.exe" or "curl"
+		local encoded = url_encode(trimmed)
+		local function try_bg(idx)
+			if idx > #f2m_mirrors then return end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=10"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if (last_query:match("^%s*(.-)%s*$") or "") ~= trimmed then return end
+				if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+					local pok, data = pcall(utils.parse_json, res.stdout)
+					if pok and type(data) == "table" then
+						local out = {}
+						local seen_t = {}
+						f2m_results = {}
+						for _, row in ipairs(data) do
+							if type(row) == "table" and row.url and row.title then
+								local sub = (row.subtype == "series") and "series" or "post"
+								local ct = clean_f2m_title(row.title)
+								local dk = sub .. "|" .. normalize_text(ct)
+								if not seen_t[dk] then
+									seen_t[dk] = true
+									f2m_results[#f2m_results + 1] = {
+										display_title = ct,
+										url = row.url,
+										subtype = sub,
+									}
+									out[#out + 1] = {
+										display_title = ct,
+										url = row.url,
+										subtype = sub,
+										orig_idx = #f2m_results,
+									}
+								end
+							end
+						end
+						unified_f2m_items = out
+						f2m_last_query = trimmed
+						if #out > 0 then push_menu(out) end
+						return
+					end
+				end
+				try_bg(idx + 1)
+			end)
+		end
+		try_bg(1)
+	end)
 end
 
 local function open_movie_versions(entry_idx)
@@ -1361,7 +1472,7 @@ end
 -- ============================================================================
 -- Provider 2: Film2Media Live Search & Streaming (f2medx.top / myfilm2mx.top)
 -- ============================================================================
-local function clean_f2m_title(raw)
+clean_f2m_title = function(raw)
 	local t = decode_html_entities(raw or "")
 	t = t:gsub("دانلود%s+دوبله%s+فارسی%s+فیلم%s*", "")
 	     :gsub("دانلود%s+دوبله%s+فارسی%s+سریال%s*", "")
