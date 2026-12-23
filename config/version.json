@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.3",
-  "version_code": 213,
+  "version": "2.1.4",
+  "version_code": 214,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Show immediate 'Loading...' feedback on archive play and clear 'Stream unavailable on all sources' OSD when a file is 404/missing everywhere (no silent dead click).",
+  "changelog": "Perf: Keep online timeline previews enabled while optimizing thumbfast (spawn_first=no, quit_after_inactivity=30, 160x160) to eliminate lag, duplicate startup streams, and lingering zombie workers.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
