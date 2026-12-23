@@ -1887,9 +1887,74 @@ mp.register_script_message("archive-play-url", function(...)
 	mp.commandv("script-message", "open-url-load", url)
 end)
 
+local failover_attempted_urls = {}
+
+local function infer_play_ctx_from_url(url)
+	if not url or not url:match("^https?://") then return nil end
+	local clean = url:gsub("[?#].*$", "")
+	local fname = url_decode(clean:match("([^/]+)$") or "")
+	if fname == "" then return nil end
+	local base = fname:gsub("%.%w%w%w?%w?$", ""):gsub("[%._]+", " ")
+	local s_num, e_num = extract_ep_sort_nums(fname)
+	local is_series = (s_num ~= nil and e_num ~= nil)
+	local title = base
+	local year = 0
+	if is_series then
+		local t = base:match("^(.-)%s+[sS]%d+[%s%-]*[eE][pP]?%d+")
+		if t and t ~= "" then title = t end
+	else
+		local t, y = base:match("^(.-)%s+(19%d%d)")
+		if not t then
+			t, y = base:match("^(.-)%s+(20%d%d)")
+		end
+		if t and t ~= "" then
+			title = t
+			year = tonumber(y) or 0
+		end
+	end
+	local cut_patterns = {
+		"%s+%d%d%d%d?[pP].*$", "%s+4[kK].*$", "%s+[bB][lL][uU][rR][aA][yY].*$",
+		"%s+[wW][eE][bB][%s%-]?[dD][lL].*$", "%s+[wW][eE][bB][rR][iI][pP].*$",
+		"%s+[bB][rR][rR][iI][pP].*$", "%s+[hH][dD][rR][iI][pP].*$",
+		"%s+[xX]26[45].*$", "%s+[hH][eE][vV][cC].*$", "%s+10[bB][iI][tT].*$",
+		"%s+[sS][oO][fF][tT][sS][uU][bB].*$", "%s+[hH][aA][rR][dD][sS][uU][bB].*$",
+		"%s+[dD][uU][bB][bB][eE][dD].*$", "%s+[fF][aA][rR][sS][iI].*$",
+		"%s+[dD][oO][nN][yY][aA][yY][eE][sS][eE][rR][iI][aA][lL].*$",
+		"%s+[fF][iI][lL][mM]2[mM][eE][dD][iI][aA].*$",
+	}
+	for _, pat in ipairs(cut_patterns) do
+		title = title:gsub(pat, "")
+	end
+	title = title:match("^%s*(.-)%s*$") or ""
+	if title == "" then return nil end
+	local provider = (url:find("abrtech%.top") or url:find("pebblecdn%.ir")) and "film2media" or "donyayeserial"
+	local q, audio = extract_quality_audio(fname .. " " .. url)
+	return {
+		provider = provider,
+		title = title,
+		year = year,
+		is_series = is_series,
+		season = s_num,
+		episode = e_num,
+		quality = q,
+		audio = audio,
+		url = url,
+		tried_f2m = (provider == "film2media"),
+		tried_donyaye = (provider == "donyayeserial"),
+	}
+end
+
 attempt_cross_provider_failover = function(failed_url)
+	if not failed_url or not failed_url:match("^https?://") then return end
+	local norm_failed = failed_url:gsub("[?#].*$", ""):lower()
 	local ctx = last_play_ctx
-	if not ctx or not ctx.url or ctx.url ~= failed_url then return end
+	if not ctx or not ctx.url or ctx.url:gsub("[?#].*$", ""):lower() ~= norm_failed then
+		if failover_attempted_urls[norm_failed] then return end
+		ctx = infer_play_ctx_from_url(failed_url)
+		if not ctx then return end
+		last_play_ctx = ctx
+	end
+	failover_attempted_urls[norm_failed] = true
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 

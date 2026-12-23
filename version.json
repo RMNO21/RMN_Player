@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.4",
-  "version_code": 214,
+  "version": "2.1.5",
+  "version_code": 215,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Perf: Keep online timeline previews enabled while optimizing thumbfast (spawn_first=no, quit_after_inactivity=30, 160x160) to eliminate lag, duplicate startup streams, and lingering zombie workers.",
+  "changelog": "Feat: Auto-infer failover context from Dashboard/History/URL playback so cross-provider stream switching works everywhere, not just from the Archive menu.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
