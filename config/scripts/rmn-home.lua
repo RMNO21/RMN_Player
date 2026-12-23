@@ -1,6 +1,6 @@
--- rmn-home.lua — RMN_Player Industrial Minimal Native Home Screen
--- Renders an ultra-clean flat obsidian dashboard inside mpv when idle (no file loaded).
--- Matches the RMN_Player Industrial Minimal design system with zero external dependencies.
+-- rmn-home.lua — RMN_Player Industrial Minimal Native Home Dashboard
+-- Responsive, crisp obsidian dashboard rendered natively in mpv when idle.
+-- Zero external dependencies; auto-hides the instant playback starts or a menu opens.
 
 local mp = require("mp")
 local utils = require("mp.utils")
@@ -11,10 +11,12 @@ local C = {
     bg          = "120F0E", -- #0E0F12 base surface
     rail        = "191514", -- #141519 container-low
     card        = "211C1A", -- #1A1C21 container
+    poster      = "151210", -- deep dark poster frame
     btn         = "2A2422", -- #22242A container-high
     btn_hover   = "352D2A", -- #2A2D35 container-highest
     border      = "362E2B", -- #2B2E36 1px hairline
     accent      = "C8A48D", -- #8DA4C8 steel-blue primary
+    accent_dim  = "473326", -- #263347 primary-container
     accent_text = "22160E", -- #0E1622 on-primary
     text        = "F2EEEC", -- #ECEEF2 on-surface
     muted       = "AEA19B", -- #9BA1AE on-surface-variant
@@ -41,7 +43,7 @@ local keys_bound = false
 local hitboxes = {}
 local hover_id = nil
 local recent_items = {}
-local app_version = "1.8.0"
+local app_version = "1.8.2"
 local low_battery = false
 
 local function read_json(path)
@@ -61,7 +63,7 @@ local function ass_escape(s)
 end
 
 local function clean_title(raw)
-    if not raw or raw == "" then return "Untitled" end
+    if not raw or raw == "" then return "Untitled", "Media" end
     local name = raw:match("([^/\\]+)$") or raw
     name = name:gsub("%?.*$", ""):gsub("%.%w%w%w?%w?$", "")
     name = name:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
@@ -83,17 +85,17 @@ local function clean_title(raw)
         local t = prefix:gsub("[^%w]+", " "):match("^%s*(.-)%s*$")
         if #t >= 2 then
             t = t:gsub("(%a)([%w_']*)", function(a, b) return a:upper() .. b:lower() end)
-            return string.format("%s (%s)", t, y), "Movie"
+            return string.format("%s (%s)", t, y), "MOVIE"
         end
     end
 
     local plain = norm:gsub("[^%w]+", " "):match("^%s*(.-)%s*$")
-    if #plain > 42 then plain = plain:sub(1, 39) .. "..." end
+    if #plain > 40 then plain = plain:sub(1, 37) .. "..." end
     if plain ~= "" then
         plain = plain:gsub("(%a)([%w_']*)", function(a, b) return a:upper() .. b:lower() end)
-        return plain, "Media"
+        return plain, "MEDIA"
     end
-    return name, "Media"
+    return name, "MEDIA"
 end
 
 local function fmt_time(sec)
@@ -128,6 +130,7 @@ local function load_state()
                     title = title,
                     badge = badge,
                     meta = "Online Stream",
+                    tag = "ONLINE",
                     pos = tonumber(v.position) or 0,
                     dur = tonumber(v.duration) or 0,
                     completed = v.completed == true,
@@ -149,6 +152,7 @@ local function load_state()
                     title = title,
                     badge = badge,
                     meta = "Local File",
+                    tag = "LOCAL",
                     pos = tonumber(v.position) or 0,
                     dur = tonumber(v.duration) or 0,
                     completed = v.completed == true,
@@ -189,8 +193,8 @@ local function rect_path(x, y, w, h, r)
     )
 end
 
-local function draw_box(out, x, y, w, h, fill, border, r)
-    local b_tag = border and string.format("\\bord1\\3c&H%s&\\3a&H00&", border) or "\\bord0"
+local function draw_box(out, x, y, w, h, fill, border, r, bw)
+    local b_tag = border and string.format("\\bord%.1f\\3c&H%s&\\3a&H00&", bw or 1, border) or "\\bord0"
     out[#out + 1] = string.format("{\\an7\\pos(0,0)\\p1\\c&H%s&\\1a&H00&%s\\shad0}%s{\\p0}",
         fill, b_tag, rect_path(x, y, w, h, r or 0))
 end
@@ -204,13 +208,13 @@ local function add_hitbox(id, x, y, w, h, fn)
     hitboxes[#hitboxes + 1] = { id = id, x = x, y = y, w = w, h = h, fn = fn }
 end
 
-local function draw_button(out, id, x, y, w, h, label, primary, fn)
+local function draw_button(out, s, id, x, y, w, h, label, primary, fn, fs_override)
     local is_hover = (hover_id == id)
     local fill = primary and C.accent or (is_hover and C.btn_hover or C.btn)
-    local border = primary and C.accent or C.border
+    local border = primary and C.accent or (is_hover and C.accent or C.border)
     local fg = primary and C.accent_text or C.text
-    draw_box(out, x, y, w, h, fill, border, 4)
-    draw_text(out, x + w / 2, y + h / 2, label, 13, fg, 5, primary)
+    draw_box(out, x, y, w, h, fill, border, 4 * s, 1 * s)
+    draw_text(out, x + w / 2, y + h / 2, label, (fs_override or 13) * s, fg, 5, primary)
     add_hitbox(id, x, y, w, h, fn)
 end
 
@@ -224,54 +228,56 @@ local function render()
     end
 
     local ww, wh = mp.get_osd_size()
-    if not ww or ww < 200 or not wh or wh < 150 then return end
+    if not ww or ww < 320 or not wh or wh < 200 then return end
 
     overlay.res_x = ww
     overlay.res_y = wh
     hitboxes = {}
 
+    -- Responsive scale so UI stays razor-sharp and readable on 720p, 1080p, 1440p & 4K
+    local s = math.max(0.85, math.min(ww / 1280, wh / 720))
     local out = {}
-    local top_h = 48
-    local rail_w = math.min(220, math.floor(ww * 0.22))
+    local top_h = 50 * s
+    local rail_w = math.min(236 * s, ww * 0.24)
+    local hair = math.max(1, 1 * s)
 
     -- Base background & surfaces
     draw_box(out, 0, 0, ww, wh, C.bg, nil, 0)
     draw_box(out, 0, 0, ww, top_h, C.rail, nil, 0)
     draw_box(out, 0, top_h, rail_w, wh - top_h, C.rail, nil, 0)
-    -- 1px hairline dividers
-    draw_box(out, 0, top_h, ww, 1, C.border, nil, 0)
-    draw_box(out, rail_w, top_h, 1, wh - top_h, C.border, nil, 0)
+    -- Crisp hairline dividers
+    draw_box(out, 0, top_h, ww, hair, C.border, nil, 0)
+    draw_box(out, rail_w, top_h, hair, wh - top_h, C.border, nil, 0)
 
     -- Top bar branding
-    draw_box(out, 16, 12, 24, 24, C.btn, C.border, 4)
-    draw_text(out, 28, 24, "▶", 11, C.accent, 5, true)
-    draw_text(out, 48, 24, "RMN_Player", 14, C.text, 4, true)
-    draw_text(out, 136, 24, "v" .. app_version, 11, C.muted, 4, false)
+    draw_box(out, 16 * s, 12 * s, 26 * s, 26 * s, C.btn, C.border, 4 * s, hair)
+    draw_text(out, 29 * s, 25 * s, "▶", 11 * s, C.accent, 5, true)
+    draw_text(out, 50 * s, 25 * s, "RMN_Player", 15 * s, C.text, 4, true)
+    draw_text(out, 150 * s, 25 * s, "v" .. app_version, 11.5 * s, C.muted, 4, false)
 
-    -- Top search trigger
-    local sx = rail_w + 24
-    local sw = math.max(180, math.min(440, ww - rail_w - 280))
+    -- Top search trigger bar
+    local sx = rail_w + 28 * s
+    local sw = math.max(200 * s, math.min(480 * s, ww - rail_w - 300 * s))
     local shover = (hover_id == "top_search")
-    draw_box(out, sx, 9, sw, 30, shover and C.btn_hover or C.bg, C.border, 4)
-    draw_text(out, sx + 12, 24, "Search archive or paste stream URL...", 12, C.muted, 4, false)
-    draw_text(out, sx + sw - 12, 24, "Ctrl+F", 11, C.dim, 6, false)
-    add_hitbox("top_search", sx, 9, sw, 30, function()
+    draw_box(out, sx, 9 * s, sw, 32 * s, shover and C.btn_hover or C.bg, shover and C.accent or C.border, 4 * s, hair)
+    draw_text(out, sx + 14 * s, 25 * s, "Search archive or paste stream URL...", 12.5 * s, C.muted, 4, false)
+    draw_text(out, sx + sw - 12 * s, 25 * s, "Ctrl+F", 11 * s, C.dim, 6, false)
+    add_hitbox("top_search", sx, 9 * s, sw, 32 * s, function()
         mp.commandv("script-message", "archive-search")
     end)
 
-    -- Top right quick controls
-    local menu_x = ww - 186
-    draw_button(out, "top_menu", menu_x, 9, 76, 30, "Menu", false, function()
+    -- Top right buttons
+    draw_button(out, s, "top_menu", ww - 196 * s, 9 * s, 80 * s, 32 * s, "Menu", false, function()
         mp.commandv("script-binding", "uosc/menu")
-    end)
-    draw_button(out, "top_fs", ww - 102, 9, 86, 30, "Fullscreen", true, function()
+    end, 12.5)
+    draw_button(out, s, "top_fs", ww - 108 * s, 9 * s, 92 * s, 32 * s, "Fullscreen", true, function()
         mp.commandv("cycle", "fullscreen")
-    end)
+    end, 12.5)
 
     -- Left Navigation Rail
-    local ry = top_h + 22
-    draw_text(out, 18, ry, "WORKSPACE", 10, C.dim, 7, true)
-    ry = ry + 20
+    local ry = top_h + 24 * s
+    draw_text(out, 20 * s, ry, "WORKSPACE", 10.5 * s, C.dim, 7, true)
+    ry = ry + 22 * s
 
     local nav_items = {
         { id = "nav_home",    label = "Home",           hint = "",   active = true,  fn = function() end },
@@ -282,56 +288,62 @@ local function render()
     for _, n in ipairs(nav_items) do
         local is_h = (hover_id == n.id)
         if n.active or is_h then
-            draw_box(out, 12, ry, rail_w - 24, 34, n.active and C.card or C.btn, n.active and C.border or nil, 4)
+            draw_box(out, 12 * s, ry, rail_w - 24 * s, 36 * s, n.active and C.card or C.btn, n.active and C.border or nil, 4 * s, hair)
         end
-        draw_text(out, 24, ry + 17, n.label, 12.5, n.active and C.text or C.muted, 4, n.active)
+        draw_text(out, 24 * s, ry + 18 * s, n.label, 13 * s, n.active and C.text or C.muted, 4, n.active)
         if n.hint ~= "" then
-            draw_text(out, rail_w - 24, ry + 17, n.hint, 11, C.dim, 6, false)
+            draw_text(out, rail_w - 24 * s, ry + 18 * s, n.hint, 11.5 * s, C.dim, 6, false)
         end
-        add_hitbox(n.id, 12, ry, rail_w - 24, 34, n.fn)
-        ry = ry + 38
+        add_hitbox(n.id, 12 * s, ry, rail_w - 24 * s, 36 * s, n.fn)
+        ry = ry + 42 * s
     end
 
-    ry = ry + 18
-    draw_text(out, 18, ry, "SYSTEM", 10, C.dim, 7, true)
-    ry = ry + 20
+    ry = ry + 22 * s
+    draw_text(out, 20 * s, ry, "SYSTEM", 10.5 * s, C.dim, 7, true)
+    ry = ry + 22 * s
 
     local sys_items = {
-        { id = "sys_menu", label = "Player Menu", hint = "`", fn = function() mp.commandv("script-binding", "uosc/menu") end },
+        { id = "sys_menu", label = "Overlay Menu", hint = "`", fn = function() mp.commandv("script-binding", "uosc/menu") end },
         { id = "sys_bat",  label = low_battery and "Low Battery: ON" or "Low Battery: OFF", hint = "", fn = function()
             mp.commandv("script-message", "toggle-low-battery-mode")
-            mp.add_timeout(0.1, function() load_state(); render() end)
+            mp.add_timeout(0.15, function() load_state(); render() end)
         end },
     }
     for _, n in ipairs(sys_items) do
         local is_h = (hover_id == n.id)
-        if is_h then draw_box(out, 12, ry, rail_w - 24, 34, C.btn, nil, 4) end
+        if is_h then draw_box(out, 12 * s, ry, rail_w - 24 * s, 36 * s, C.btn, nil, 4 * s, hair) end
         local col = (n.id == "sys_bat" and low_battery) and C.success or C.muted
-        draw_text(out, 24, ry + 17, n.label, 12.5, col, 4, false)
-        if n.hint ~= "" then draw_text(out, rail_w - 24, ry + 17, n.hint, 11, C.dim, 6, false) end
-        add_hitbox(n.id, 12, ry, rail_w - 24, 34, n.fn)
-        ry = ry + 38
+        draw_text(out, 24 * s, ry + 18 * s, n.label, 13 * s, col, 4, n.id == "sys_bat" and low_battery)
+        if n.hint ~= "" then draw_text(out, rail_w - 24 * s, ry + 18 * s, n.hint, 11.5 * s, C.dim, 6, false) end
+        add_hitbox(n.id, 12 * s, ry, rail_w - 24 * s, 36 * s, n.fn)
+        ry = ry + 42 * s
     end
 
-    -- Bottom update button in rail
-    draw_button(out, "sys_upd", 12, wh - 46, rail_w - 24, 32, "Check Updates  (Shift+U)", false, function()
+    -- Rail bottom version card + Check Updates button
+    local upd_y = wh - 98 * s
+    draw_box(out, 12 * s, upd_y, rail_w - 24 * s, 42 * s, C.card, C.border, 4 * s, hair)
+    draw_text(out, 22 * s, upd_y + 15 * s, "RMN-Player", 12 * s, C.text, 4, true)
+    draw_text(out, 22 * s, upd_y + 31 * s, "Version " .. app_version, 10.5 * s, C.muted, 4, false)
+    draw_box(out, rail_w - 30 * s, upd_y + 17 * s, 7 * s, 7 * s, C.accent, nil, 3.5 * s)
+    draw_button(out, s, "sys_upd", 12 * s, wh - 48 * s, rail_w - 24 * s, 34 * s, "Check Updates", false, function()
         mp.commandv("script-message", "check-rmn-update")
-    end)
+    end, 12)
 
     -- Main Workspace Content
-    local cx = rail_w + 32
-    local cw = ww - rail_w - 64
-    local cy = top_h + 26
+    local cx = rail_w + 36 * s
+    local cw = ww - rail_w - 72 * s
+    local cy = top_h + 28 * s
 
-    draw_text(out, cx, cy, "Home", 26, C.text, 7, true)
-    cy = cy + 32
-    draw_text(out, cx, cy, "Resume local media, stream from online archive, or drop a file to play.", 12.5, C.muted, 7, false)
-    cy = cy + 30
+    draw_text(out, cx, cy, "Home", 30 * s, C.text, 7, true)
+    draw_text(out, cx + cw, cy + 16 * s, string.format("%d recent items", #recent_items), 12 * s, C.muted, 6, false)
+    cy = cy + 38 * s
+    draw_text(out, cx, cy, "Resume media, search the online archive, or drop any file to play.", 13.5 * s, C.muted, 7, false)
+    cy = cy + 32 * s
 
-    -- Featured LAST PLAYED Card
+    -- Featured 2-Column LAST PLAYED Card
     local hero = recent_items[1]
-    local card_h = 158
-    draw_box(out, cx, cy, cw, card_h, C.card, C.border, 6)
+    local card_h = 188 * s
+    draw_box(out, cx, cy, cw, card_h, C.card, C.border, 6 * s, hair)
 
     if hero then
         local pct = (hero.dur > 0) and math.min(100, math.floor((hero.pos / hero.dur) * 100)) or 0
@@ -339,80 +351,104 @@ local function render()
         local time_label = hero.completed and "Watched"
             or (hero.dur > 0 and string.format("%s / %s  •  %d%%", fmt_time(hero.pos), fmt_time(hero.dur), pct) or fmt_time(hero.pos))
 
-        draw_text(out, cx + 22, cy + 18, "LAST PLAYED", 10.5, C.accent, 7, true)
-        draw_text(out, cx + cw - 22, cy + 18, time_label, 11.5, C.muted, 9, false)
-        draw_text(out, cx + 22, cy + 40, hero.title, 22, C.text, 7, true)
-        draw_text(out, cx + 22, cy + 72, hero.badge .. "  •  " .. hero.meta, 12.5, C.muted, 7, false)
-
-        -- Progress bar track + steel-blue fill
-        local bx, by, bw = cx + 22, cy + 100, cw - 44
-        draw_box(out, bx, by, bw, 4, C.bg, nil, 2)
+        -- Left stylized 16:9 poster block
+        local pw = math.min(280 * s, cw * 0.34)
+        local ph = card_h - 32 * s
+        local px, py = cx + 16 * s, cy + 16 * s
+        draw_box(out, px, py, pw, ph, C.poster, C.border, 4 * s, hair)
+        draw_box(out, px + 14 * s, py + 14 * s, 72 * s, 22 * s, C.accent_dim, nil, 3 * s)
+        draw_text(out, px + 50 * s, py + 25 * s, hero.tag, 10.5 * s, C.accent, 5, true)
+        draw_text(out, px + pw / 2, py + ph / 2 + 4 * s, hero.badge, 24 * s, C.text, 5, true)
+        -- Progress bar at bottom of poster
+        draw_box(out, px, py + ph - 5 * s, pw, 5 * s, C.bg, nil, 0)
         if pct > 0 then
-            draw_box(out, bx, by, math.max(6, bw * pct / 100), 4, hero.completed and C.success or C.accent, nil, 2)
+            draw_box(out, px, py + ph - 5 * s, math.max(8 * s, pw * pct / 100), 5 * s, hero.completed and C.success or C.accent, nil, 0)
         end
+        add_hitbox("hero_poster", px, py, pw, ph, function() play_item(hero) end)
 
-        draw_button(out, "hero_play", cx + 22, cy + 114, 152, 32,
+        -- Right metadata & actions
+        local rx = px + pw + 28 * s
+        local rw = cx + cw - rx - 24 * s
+        draw_text(out, rx, cy + 26 * s, "LAST PLAYED", 11 * s, C.accent, 7, true)
+        draw_text(out, rx + rw, cy + 26 * s, time_label, 12 * s, C.muted, 9, false)
+        draw_text(out, rx, cy + 50 * s, hero.title, 26 * s, C.text, 7, true)
+        draw_text(out, rx, cy + 86 * s, hero.badge .. "  •  " .. hero.meta, 13.5 * s, C.muted, 7, false)
+
+        -- Subtle hairline divider
+        draw_box(out, rx, cy + 118 * s, rw, hair, C.border, nil, 0)
+
+        -- Primary & secondary actions
+        draw_button(out, s, "hero_play", rx, cy + 132 * s, 174 * s, 38 * s,
             hero.completed and "▶  Replay" or "▶  Resume Playback", true, function()
                 play_item(hero)
-            end)
-        draw_button(out, "hero_archive", cx + 184, cy + 114, 136, 32, "Search Archive", false, function()
+            end, 13)
+        draw_button(out, s, "hero_archive", rx + 186 * s, cy + 132 * s, 150 * s, 38 * s, "Search Archive", false, function()
             mp.commandv("script-message", "archive-search")
-        end)
+        end, 13)
     else
-        draw_text(out, cx + 22, cy + 36, "Nothing played yet", 20, C.text, 7, true)
-        draw_text(out, cx + 22, cy + 68, "Open a video file, paste a stream link, or search the online archive.", 12.5, C.muted, 7, false)
-        draw_button(out, "hero_open", cx + 22, cy + 106, 130, 32, "Open File", true, function()
+        draw_text(out, cx + 28 * s, cy + 44 * s, "Nothing played yet", 24 * s, C.text, 7, true)
+        draw_text(out, cx + 28 * s, cy + 82 * s, "Open a video file, paste a stream link, or search the online archive.", 13.5 * s, C.muted, 7, false)
+        draw_button(out, s, "hero_open", cx + 28 * s, cy + 124 * s, 148 * s, 38 * s, "Open File", true, function()
             mp.commandv("script-binding", "uosc/open-file")
-        end)
-        draw_button(out, "hero_archive", cx + 162, cy + 106, 150, 32, "Search Archive", false, function()
+        end, 13)
+        draw_button(out, s, "hero_archive", cx + 188 * s, cy + 124 * s, 160 * s, 38 * s, "Search Archive", false, function()
             mp.commandv("script-message", "archive-search")
-        end)
+        end, 13)
     end
 
-    cy = cy + card_h + 18
+    cy = cy + card_h + 22 * s
 
     -- Drop / Quick Action Bar
-    local bar_h = 58
-    draw_box(out, cx, cy, cw, bar_h, C.rail, C.border, 6)
-    draw_text(out, cx + 20, cy + 20, "Drop media or subtitle files to play", 13, C.text, 4, true)
-    draw_text(out, cx + 20, cy + 38, "MKV • MP4 • WEBM • SRT • ASS", 11, C.muted, 4, false)
-    if cw > 520 then
-        draw_button(out, "qa_open", cx + cw - 284, cy + 13, 114, 32, "Open File  O", false, function()
+    local bar_h = 68 * s
+    draw_box(out, cx, cy, cw, bar_h, C.rail, C.border, 6 * s, hair)
+    draw_box(out, cx + 18 * s, cy + 16 * s, 36 * s, 36 * s, C.card, C.border, 4 * s, hair)
+    draw_text(out, cx + 36 * s, cy + 34 * s, "↑", 15 * s, C.accent, 5, true)
+    draw_text(out, cx + 68 * s, cy + 24 * s, "Drop media or subtitle files to play", 14 * s, C.text, 4, true)
+    draw_text(out, cx + 68 * s, cy + 45 * s, "MKV  •  MP4  •  WEBM  •  SRT  •  ASS  •  MKA", 11.5 * s, C.muted, 4, false)
+    if cw > 560 * s then
+        draw_button(out, s, "qa_open", cx + cw - 306 * s, cy + 16 * s, 132 * s, 36 * s, "Open File   O", false, function()
             mp.commandv("script-binding", "uosc/open-file")
-        end)
-        draw_button(out, "qa_url", cx + cw - 160, cy + 13, 144, 32, "Paste URL  U", false, function()
+        end, 12.5)
+        draw_button(out, s, "qa_url", cx + cw - 164 * s, cy + 16 * s, 148 * s, 36 * s, "Paste URL   U", false, function()
             mp.commandv("script-message", "open-url-menu")
-        end)
+        end, 12.5)
     end
-    cy = cy + bar_h + 22
+    cy = cy + bar_h + 26 * s
 
     -- Recent History List
     if #recent_items > 0 then
-        draw_text(out, cx, cy, "Recent History", 14, C.text, 7, true)
-        draw_text(out, cx + cw, cy + 2, "Local & Online", 11.5, C.muted, 9, false)
-        cy = cy + 26
+        draw_text(out, cx, cy, "Recent History", 16 * s, C.text, 7, true)
+        draw_text(out, cx + cw, cy + 4 * s, "Local & Online", 12 * s, C.muted, 9, false)
+        cy = cy + 30 * s
 
-        local row_h = 50
-        local max_rows = math.min(4, #recent_items, math.floor((wh - cy - 16) / (row_h + 4)))
+        local row_h = 58 * s
+        local gap = 8 * s
+        local max_rows = math.min(5, #recent_items, math.floor((wh - cy - 16 * s) / (row_h + gap)))
         for i = 1, max_rows do
             local it = recent_items[i]
             local rid = "row_" .. i
             local is_h = (hover_id == rid)
-            draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, C.border, 4)
+            draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
+
+            -- Source badge pill
+            local pill_bg = (it.source == "stream") and C.accent_dim or C.btn
+            local pill_fg = (it.source == "stream") and C.accent or C.muted
+            draw_box(out, cx + 14 * s, cy + 17 * s, 68 * s, 24 * s, pill_bg, nil, 3 * s)
+            draw_text(out, cx + 48 * s, cy + 29 * s, it.tag, 10.5 * s, pill_fg, 5, true)
 
             local t_str = it.completed and "Watched"
                 or (it.dur > 0 and string.format("%s / %s", fmt_time(it.pos), fmt_time(it.dur)) or fmt_time(it.pos))
 
-            draw_text(out, cx + 16, cy + 17, it.title, 13, C.text, 4, true)
-            draw_text(out, cx + 16, cy + 35, it.badge .. "  •  " .. it.meta, 11, C.muted, 4, false)
-            draw_text(out, cx + cw - 110, cy + 25, t_str, 11.5, it.completed and C.success or C.muted, 6, false)
-            draw_button(out, rid .. "_btn", cx + cw - 92, cy + 10, 78, 30,
+            draw_text(out, cx + 98 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
+            draw_text(out, cx + 98 * s, cy + 40 * s, it.badge .. "  •  " .. it.meta, 11.5 * s, C.muted, 4, false)
+            draw_text(out, cx + cw - 122 * s, cy + 29 * s, t_str, 12.5 * s, it.completed and C.success or C.muted, 6, false)
+            draw_button(out, s, rid .. "_btn", cx + cw - 104 * s, cy + 12 * s, 88 * s, 34 * s,
                 it.completed and "Replay" or "Resume", false, function()
                     play_item(it)
-                end)
-            add_hitbox(rid, cx, cy, cw - 96, row_h, function() play_item(it) end)
+                end, 12.5)
+            add_hitbox(rid, cx, cy, cw - 108 * s, row_h, function() play_item(it) end)
 
-            cy = cy + row_h + 6
+            cy = cy + row_h + gap
         end
     end
 
@@ -496,4 +532,4 @@ mp.register_script_message("rmn-home-refresh", function()
     end
 end)
 
-msg.info("rmn-home.lua loaded (Industrial Minimal idle home screen)")
+msg.info("rmn-home.lua loaded (Industrial Minimal responsive dashboard)")

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.1",
-  "version_code": 181,
+  "version": "1.8.2",
+  "version_code": 182,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "UX: Open directly to the Home Dashboard on startup instead of auto-playing the previous video (resume with one click).",
+  "changelog": "Fix: Remove uosc idle logo/drop text over the Home Dashboard and upgrade rmn-home.lua with responsive scaling, 2-column hero card, and sharper typography.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

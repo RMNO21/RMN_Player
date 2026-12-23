@@ -1017,8 +1017,8 @@ function render()
 	-- Actual rendering
 	local ass = assdraw.ass_new()
 
-	-- Idle indicator
-	if state.is_idle and not Manager.disabled.idle_indicator then
+	-- Idle indicator (disabled when opacity is 0 so custom Home Dashboard renders cleanly)
+	if state.is_idle and not Manager.disabled.idle_indicator and (config.opacity.idle_indicator or 0) > 0 then
 		local smaller_side = math.min(display.width, display.height)
 		local center_x, center_y, icon_size = display.width / 2, display.height / 2, math.max(smaller_side / 4, 56)
 		ass:icon(center_x, center_y - icon_size / 4, icon_size, 'not_started', {
