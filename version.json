@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.7.0",
-  "version_code": 170,
-  "release_date": "2026-12-22",
+  "version": "1.8.0",
+  "version_code": 180,
+  "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feature: Unified online/local Recently Played history, minimal Low Battery Mode (with optional local Linux hook), and Sleep/Shutdown Timer with smart permission check.",
+  "changelog": "UI Redesign: Industrial Minimal theme across uosc player bar, categorized Overlay Menu, and native obsidian idle Home Screen with unified local & online history.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

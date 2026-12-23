@@ -947,28 +947,73 @@ local function get_subtitle_style_items()
 end
 
 
--- Default menu items
+-- Default menu items (Industrial Minimal Overlay Menu layout)
 function create_default_menu_items()
 	return {
-		-- 1. File & Streaming
-		{title = t('Open file'), value = 'script-binding uosc/open-file', icon = 'folder_open'},
-		{title = t('Open URL / Stream Online'), value = 'script-message open-url-menu', icon = 'link'},
-		{title = t('Search Online Archive'), value = 'script-message archive-search', icon = 'search'},
-		{title = t('Recently Played'), items = get_recent_files_items(), icon = 'history', separator = true},
+		-- 1. Discovery & Quick Open
+		{title = t('Online Archive Search'), hint = '^F', value = 'script-message archive-search', icon = 'search'},
+		{title = t('Recently Played'), hint = t('Local & Online'), items = get_recent_files_items(), icon = 'history'},
+		{title = t('Open File'), hint = 'O', value = 'script-binding uosc/open-file', icon = 'folder_open', separator = true},
 
-		-- 2. Playlist & Navigation
-		{title = t('Playlist'), value = 'script-binding uosc/items'},
-		{title = t('Chapters'), value = 'script-binding uosc/chapters'},
+		-- 2. Core Categorized Controls (matches Industrial Minimal Overlay Menu)
 		{
-			title = t('Navigation'),
-			separator = true,
+			title = t('Video & Shaders'),
+			hint = 'B / D / P',
+			icon = 'tune',
 			items = {
-				{title = t('Next'), hint = t('playlist or file'), value = 'script-binding uosc/next'},
-				{title = t('Prev'), hint = t('playlist or file'), value = 'script-binding uosc/prev'},
-				{title = t('First file'), value = 'script-binding uosc/first'},
-				{title = t('Last file'), value = 'script-binding uosc/last', separator = true},
+				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill'},
+				{title = t('OLED Deband'), hint = 'D', value = 'cycle deband'},
+				{title = t('CAS Sharpening Shader'), hint = 'P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"'},
+				{title = t('Deinterlace'), value = 'cycle deinterlace', separator = true},
+				{title = t('Video Tracks'), value = 'script-binding uosc/video'},
+				{title = t('Stream Quality'), value = 'script-binding uosc/stream-quality'},
 				{
-					title = t('Playback speed'),
+					title = t('Aspect Ratio'),
+					items = {
+						{title = t('Default'), value = 'set video-aspect-override "-1"'},
+						{title = '16:9', value = 'set video-aspect-override "16:9"'},
+						{title = '4:3', value = 'set video-aspect-override "4:3"'},
+						{title = '2.35:1', value = 'set video-aspect-override "2.35:1"'},
+						{title = '21:9', value = 'set video-aspect-override "21:9"'},
+					},
+				},
+				{title = t('Screenshot'), hint = 'S', value = 'async screenshot', separator = true},
+				{title = t('Screenshot (Video Only)'), hint = 'Shift+S', value = 'async screenshot video'},
+			},
+		},
+		{
+			title = t('Subtitles & Sync'),
+			hint = 'C / V / Z',
+			icon = 'subtitles',
+			items = {
+				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
+				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
+				{title = t('Toggle Subtitle Visibility'), hint = 'V', value = 'cycle sub-visibility'},
+				{title = t('Subtitle Delay (-0.1s)'), hint = 'Z', value = 'add sub-delay -0.1'},
+				{title = t('Subtitle Delay (+0.1s)'), hint = 'Shift+Z', value = 'add sub-delay 0.1'},
+				{title = t('Reset Subtitle Delay'), value = 'set sub-delay 0'},
+			},
+		},
+		{
+			title = t('Audio & Volume'),
+			hint = 'A / X',
+			icon = 'graphic_eq',
+			items = {
+				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio'},
+				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device', separator = true},
+				{title = t('Toggle Mute'), hint = 'M', value = 'cycle mute'},
+				{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1'},
+				{title = t('Audio Delay (+0.1s)'), hint = 'Shift+X', value = 'add audio-delay 0.1'},
+				{title = t('Reset Audio Delay'), value = 'set audio-delay 0'},
+			},
+		},
+		{
+			title = t('Playback & Loop'),
+			hint = '[ ] / L',
+			icon = 'speed',
+			items = {
+				{
+					title = t('Playback Speed'),
 					items = {
 						{title = '0.5x', value = 'set speed 0.5; show-text "Speed: 0.5x"'},
 						{title = '0.75x', value = 'set speed 0.75; show-text "Speed: 0.75x"'},
@@ -980,84 +1025,39 @@ function create_default_menu_items()
 						{title = t('Reset speed (1.0x)'), value = 'set speed 1.0; show-text "Speed: 1.0x"'},
 					},
 				},
-				{title = t('Cycle Loop (Off / Playlist / Episode)'), value = 'script-message cycle-loop'},
+				{title = t('Cycle Loop (Off / Playlist / Episode)'), hint = 'L', value = 'script-message cycle-loop'},
 				{title = t('Shuffle'), value = 'cycle shuffle', separator = true},
-				{title = t('Delete file & Next'), value = 'script-binding uosc/delete-file-next'},
-				{title = t('Delete file & Prev'), value = 'script-binding uosc/delete-file-prev'},
-				{title = t('Delete file & Quit'), value = 'script-binding uosc/delete-file-quit'},
+				{title = t('Next'), value = 'script-binding uosc/next'},
+				{title = t('Prev'), value = 'script-binding uosc/prev'},
+				{title = t('First File'), value = 'script-binding uosc/first'},
+				{title = t('Last File'), value = 'script-binding uosc/last', separator = true},
+				{title = t('Delete File & Next'), value = 'script-binding uosc/delete-file-next'},
+				{title = t('Delete File & Prev'), value = 'script-binding uosc/delete-file-prev'},
+				{title = t('Delete File & Quit'), value = 'script-binding uosc/delete-file-quit'},
 			},
 		},
-
-		-- 3. Core Media Controls: Video, Audio, Subtitles
 		{
-			title = t('Video'),
+			title = t('Stream & Cache'),
+			hint = 'U / ^R',
+			icon = 'cached',
 			items = {
-				{title = t('Video tracks'), value = 'script-binding uosc/video'},
-				{title = t('Stream quality'), value = 'script-binding uosc/stream-quality', separator = true},
+				{title = t('Open URL / Stream Online'), hint = 'U', value = 'script-message open-url-menu'},
+				{title = t('Reconnect Stream'), hint = '^R', value = 'script-message stream-reconnect', separator = true},
 				{
-					title = t('Aspect ratio'),
+					title = t('Stream Cache Mode'),
+					icon = 'data_saver_on',
 					items = {
-						{title = t('Default'), value = 'set video-aspect-override "-1"'},
-						{title = '16:9', value = 'set video-aspect-override "16:9"'},
-						{title = '4:3', value = 'set video-aspect-override "4:3"'},
-						{title = '2.35:1', value = 'set video-aspect-override "2.35:1"'},
-						{title = '21:9', value = 'set video-aspect-override "21:9"'},
+						{title = t('Network Saving (Default)'), hint = t('Keep current episode, auto-clean watched'), value = 'script-message stream-set-cache-mode network_saving'},
+						{title = t('Space Saving'), hint = t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving'},
 					},
 				},
-				{
-					title = t('Video filters & Shaders'),
-					separator = true,
-					items = {
-						{title = t('Cycle Ambient Fill (Blur / Ambient / Off)'), value = 'script-message cycle-ambient-fill'},
-						{title = t('Toggle Deband (Banding reduction)'), value = 'cycle deband'},
-						{title = t('Toggle CAS Sharpening'), value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"'},
-						{title = t('Toggle Deinterlace'), value = 'cycle deinterlace'},
-					},
-				},
-				{title = t('Screenshot'), value = 'async screenshot'},
-				{title = t('Screenshot (video only)'), value = 'async screenshot video'},
+				{title = t('Clear Stream Disk Cache'), value = 'script-message open-url-purge-cache'},
 			},
 		},
 		{
-			title = t('Audio'),
-			items = {
-				{title = t('Audio tracks'), value = 'script-binding uosc/audio'},
-				{title = t('Audio output devices'), value = 'script-binding uosc/audio-device', separator = true},
-				{title = t('Toggle Mute'), value = 'cycle mute'},
-				{title = t('Audio Delay (-0.1s)'), value = 'add audio-delay -0.1'},
-				{title = t('Audio Delay (+0.1s)'), value = 'add audio-delay 0.1'},
-				{title = t('Reset Audio Delay'), value = 'set audio-delay 0'},
-			},
-		},
-		{
-			title = t('Subtitles'),
-			separator = true,
-			items = {
-				{title = t('Subtitle tracks'), value = 'script-binding uosc/subtitles'},
-				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
-				{title = t('Toggle Subtitle Visibility'), value = 'cycle sub-visibility'},
-				{title = t('Subtitle Delay (-0.1s)'), value = 'add sub-delay -0.1'},
-				{title = t('Subtitle Delay (+0.1s)'), value = 'add sub-delay 0.1'},
-				{title = t('Reset Subtitle Delay'), value = 'set sub-delay 0'},
-			},
-		},
-
-		-- 4. Series & Episode Management
-		{
-			title = t('Episode Tracker'),
-			items = {
-				{title = t('Episode Status'), value = 'script-message episode-tracker-ep-status'},
-				{title = t('TV Show Status'), value = 'script-message episode-tracker-tv-status'},
-				{title = t('Open Last Played'), value = 'script-message episode-tracker-last-played', separator = true},
-				{title = t('Mark as Watched'), value = 'script-message mark-watched'},
-				{title = t('Mark as Unwatched'), value = 'script-message mark-unwatched'},
-			},
-		},
-
-		-- 5. Tools & Settings
-		{
-			title = t('Tools & Settings'),
-			separator = true,
+			title = t('Power, Sleep & Updates'),
+			hint = 'Shift+U',
+			icon = 'power_settings_new',
 			items = {
 				{title = t('Low Battery Mode'), icon = 'battery_saver', value = 'script-message toggle-low-battery-mode'},
 				{
@@ -1077,25 +1077,31 @@ function create_default_menu_items()
 						{title = t('Cancel Timer'), icon = 'cancel', value = 'script-message sleep-timer-cancel'},
 					},
 				},
-				{
-					title = t('Stream Cache Mode'),
-					icon = 'cached',
-					items = {
-						{title = t('Network Saving (Default)'), hint = t('Keep current episode, auto-clean watched'), value = 'script-message stream-set-cache-mode network_saving'},
-						{title = t('Space Saving'), hint = t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving'},
-					},
-				},
+				{title = t('Check for Updates'), hint = 'Shift+U', icon = 'update', value = 'script-message check-rmn-update', separator = true},
 				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
-				{title = t('Key bindings'), value = 'script-binding uosc/keybinds'},
+				{title = t('Key Bindings'), value = 'script-binding uosc/keybinds'},
+				{title = t('Show in Directory'), value = 'script-binding uosc/show-in-directory'},
+				{title = t('Open Config Folder'), value = 'script-binding uosc/open-config-directory'},
+			},
+		},
+		{
+			title = t('Chapters & Playlist'),
+			hint = 'F9 / F8',
+			icon = 'playlist_play',
+			separator = true,
+			items = {
+				{title = t('Playlist'), hint = 'F8', value = 'script-binding uosc/items'},
+				{title = t('Chapters'), hint = 'F9', value = 'script-binding uosc/chapters'},
 				{title = t('Editions'), value = 'script-binding uosc/editions', separator = true},
-				{title = t('Show in directory'), value = 'script-binding uosc/show-in-directory'},
-				{title = t('Open config folder'), value = 'script-binding uosc/open-config-directory'},
+				{title = t('Episode Status'), value = 'script-message episode-tracker-ep-status'},
+				{title = t('TV Show Status'), value = 'script-message episode-tracker-tv-status'},
+				{title = t('Mark as Watched'), value = 'script-message mark-watched'},
+				{title = t('Mark as Unwatched'), value = 'script-message mark-unwatched'},
 			},
 		},
 
-		-- 6. Application
-		{title = t('Check and update latest version'), value = 'script-message check-rmn-update'},
-		{title = t('Quit'), value = 'quit'},
+		-- 3. Quit
+		{title = t('Quit'), icon = 'close', value = 'quit'},
 	}
 end
 --[[ STATE ]]
