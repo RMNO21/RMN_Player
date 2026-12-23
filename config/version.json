@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.4",
-  "version_code": 184,
+  "version": "1.8.5",
+  "version_code": 185,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Immediately restore the Home Dashboard (no black screen) after dismissing Search/Archive/URL menus while idle.",
+  "changelog": "UI Polish: Zero-bandwidth saved frame thumbnails for online & archive streams, ultra-minimal icon-first Home Dashboard.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
