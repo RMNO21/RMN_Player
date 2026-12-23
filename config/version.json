@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.9.2",
-  "version_code": 192,
+  "version": "1.9.3",
+  "version_code": 193,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Hotfix: Forward-declare render() in rmn-home.lua to fix black screen caused by nil global call after logo overlay finishes loading.",
+  "changelog": "Perf: Instant GPU-scaled dashboard thumbnail & logo overlays using overlay-add dw/dh with fixed HiDPI buffers (zero ffmpeg respawns on resize or fullscreen).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

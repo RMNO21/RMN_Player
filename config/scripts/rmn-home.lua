@@ -51,6 +51,9 @@ local logo_png = config_dir .. "/rmn-icon.png"
 local logo_bgra = thumb_dir .. "/logo_icon.bgra"
 local THUMB_OVERLAY_ID = 50
 local LOGO_OVERLAY_ID = 51
+local THUMB_BUF_W = 624 -- exact 2x HiDPI of 312x163 hero poster slot (GPU-scaled via overlay-add dw/dh)
+local THUMB_BUF_H = 326
+local LOGO_BUF_SIZE = 64 -- crisp fixed square buffer (GPU-scaled via overlay-add dw/dh)
 
 local overlay = mp.create_osd_overlay("ass-events")
 local active = false
@@ -59,7 +62,7 @@ local hitboxes = {}
 local hover_id = nil
 local pressed_id = nil
 local recent_items = {}
-local app_version = "1.9.2"
+local app_version = "1.9.3"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -135,31 +138,32 @@ local function apply_logo_overlay()
         return
     end
     local info = utils.file_info(logo_bgra)
-    if not info or not info.is_file or (info.size or 0) < (logo_state.w * logo_state.h * 4) then
+    if not info or not info.is_file or (info.size or 0) < (LOGO_BUF_SIZE * LOGO_BUF_SIZE * 4) then
         remove_logo_overlay()
         return
     end
+    -- GPU-scaled destination size (dw, dh) -> zero resize lag!
     pcall(mp.commandv, "overlay-add", LOGO_OVERLAY_ID,
         math.floor(logo_state.x), math.floor(logo_state.y),
         logo_bgra, 0, "bgra",
-        math.floor(logo_state.w), math.floor(logo_state.h),
-        math.floor(logo_state.w) * 4)
+        LOGO_BUF_SIZE, LOGO_BUF_SIZE, LOGO_BUF_SIZE * 4,
+        math.floor(logo_state.w), math.floor(logo_state.h))
 end
 
 local function request_brand_logo(px, py, size)
-    local tw = math.max(16, math.floor(size))
-    local th = tw
+    local dw = math.max(16, math.floor(size))
+    local dh = dw
     local src_info = utils.file_info(logo_png)
     if not src_info or not src_info.is_file then
         logo_state.ready = false
         remove_logo_overlay()
         return
     end
-    local skey = string.format("%s|%d|%dx%d", logo_png, src_info.mtime or 0, tw, th)
+    local skey = string.format("%s|%d|%dx%d", logo_png, src_info.mtime or 0, LOGO_BUF_SIZE, LOGO_BUF_SIZE)
     logo_state.x = px
     logo_state.y = py
-    logo_state.w = tw
-    logo_state.h = th
+    logo_state.w = dw
+    logo_state.h = dh
 
     if logo_state.source_key == skey and logo_state.ready then
         apply_logo_overlay()
@@ -169,9 +173,9 @@ local function request_brand_logo(px, py, size)
         return
     end
 
-    -- Check if cached logo_bgra already exists with exact expected size
+    -- Reuse fixed-size cached BGRA buffer immediately if already generated
     local dst_info = utils.file_info(logo_bgra)
-    if logo_state.source_key == skey and dst_info and dst_info.is_file and (dst_info.size or 0) == (tw * th * 4) then
+    if dst_info and dst_info.is_file and (dst_info.size or 0) == (LOGO_BUF_SIZE * LOGO_BUF_SIZE * 4) and logo_state.source_key == skey then
         logo_state.ready = true
         apply_logo_overlay()
         return
@@ -182,6 +186,7 @@ local function request_brand_logo(px, py, size)
     logo_state.extracting = true
     ensure_thumb_dir()
 
+    local tw, th = LOGO_BUF_SIZE, LOGO_BUF_SIZE
     local vf = string.format("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", tw, th, tw, th)
     local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
     local args = { ffmpeg_bin, "-y", "-loglevel", "error", "-i", logo_png, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", logo_bgra }
@@ -366,20 +371,21 @@ local function apply_thumb_overlay()
         return
     end
     local info = utils.file_info(thumb_path)
-    if not info or not info.is_file or (info.size or 0) < (thumb_state.w * thumb_state.h * 4) then
+    if not info or not info.is_file or (info.size or 0) < (THUMB_BUF_W * THUMB_BUF_H * 4) then
         remove_thumb_overlay()
         return
     end
+    -- GPU-scaled destination size (dw, dh) -> instant resize/fullscreen with zero subprocesses!
     pcall(mp.commandv, "overlay-add", THUMB_OVERLAY_ID,
         math.floor(thumb_state.x), math.floor(thumb_state.y),
         thumb_path, 0, "bgra",
-        math.floor(thumb_state.w), math.floor(thumb_state.h),
-        math.floor(thumb_state.w) * 4)
+        THUMB_BUF_W, THUMB_BUF_H, THUMB_BUF_W * 4,
+        math.floor(thumb_state.w), math.floor(thumb_state.h))
 end
 
 local function request_hero_thumbnail(item, px, py, pw, ph)
-    local tw = math.max(64, math.floor(pw))
-    local th = math.max(36, math.floor(ph))
+    local dw = math.max(64, math.floor(pw))
+    local dh = math.max(36, math.floor(ph))
     local src, is_image = resolve_thumb_source(item)
     if not src then
         thumb_state.ready = false
@@ -392,12 +398,13 @@ local function request_hero_thumbnail(item, px, py, pw, ph)
     if seek_pos < 5 then seek_pos = 15 end
     local src_info = utils.file_info(src)
     local mtime = (src_info and src_info.mtime) or 0
-    local skey = string.format("%s|%d|%d|%dx%d", src, mtime, is_image and 0 or seek_pos, tw, th)
+    -- Key depends ONLY on source content, NOT window size!
+    local skey = string.format("%s|%d|%d|%dx%d", src, mtime, is_image and 0 or seek_pos, THUMB_BUF_W, THUMB_BUF_H)
 
     thumb_state.x = px
     thumb_state.y = py
-    thumb_state.w = tw
-    thumb_state.h = th
+    thumb_state.w = dw
+    thumb_state.h = dh
 
     if thumb_state.source_key == skey and thumb_state.ready then
         apply_thumb_overlay()
@@ -412,6 +419,7 @@ local function request_hero_thumbnail(item, px, py, pw, ph)
     thumb_state.extracting = true
     ensure_thumb_dir()
 
+    local tw, th = THUMB_BUF_W, THUMB_BUF_H
     local vf = string.format("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", tw, th, tw, th)
     local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
     local args
