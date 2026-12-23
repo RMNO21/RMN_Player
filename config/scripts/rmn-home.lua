@@ -47,7 +47,10 @@ local thumb_dir = config_dir .. "/archive_cache"
 local frame_jpg = thumb_dir .. "/last_frame.jpg"
 local frame_meta = thumb_dir .. "/last_frame.meta.json"
 local thumb_path = thumb_dir .. "/hero_thumb.bgra"
+local logo_png = config_dir .. "/rmn-icon.png"
+local logo_bgra = thumb_dir .. "/logo_icon.bgra"
 local THUMB_OVERLAY_ID = 50
+local LOGO_OVERLAY_ID = 51
 
 local overlay = mp.create_osd_overlay("ass-events")
 local active = false
@@ -56,10 +59,20 @@ local hitboxes = {}
 local hover_id = nil
 local pressed_id = nil
 local recent_items = {}
-local app_version = "1.9.0"
+local app_version = "1.9.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
+
+local logo_state = {
+    source_key = nil,
+    ready = false,
+    extracting = false,
+    w = 0,
+    h = 0,
+    x = 0,
+    y = 0,
+}
 
 local thumb_state = {
     source_key = nil,
@@ -104,6 +117,141 @@ end
 
 local function remove_thumb_overlay()
     pcall(mp.commandv, "overlay-remove", THUMB_OVERLAY_ID)
+end
+
+local function remove_logo_overlay()
+    pcall(mp.commandv, "overlay-remove", LOGO_OVERLAY_ID)
+end
+
+local function apply_logo_overlay()
+    if not active or not logo_state.ready then
+        remove_logo_overlay()
+        return
+    end
+    local menu_open = mp.get_property_native("user-data/uosc/menu/type")
+    if menu_open and menu_open ~= "" then
+        remove_logo_overlay()
+        return
+    end
+    local info = utils.file_info(logo_bgra)
+    if not info or not info.is_file or (info.size or 0) < (logo_state.w * logo_state.h * 4) then
+        remove_logo_overlay()
+        return
+    end
+    pcall(mp.commandv, "overlay-add", LOGO_OVERLAY_ID,
+        math.floor(logo_state.x), math.floor(logo_state.y),
+        logo_bgra, 0, "bgra",
+        math.floor(logo_state.w), math.floor(logo_state.h),
+        math.floor(logo_state.w) * 4)
+end
+
+local function request_brand_logo(px, py, size)
+    local tw = math.max(16, math.floor(size))
+    local th = tw
+    local src_info = utils.file_info(logo_png)
+    if not src_info or not src_info.is_file then
+        logo_state.ready = false
+        remove_logo_overlay()
+        return
+    end
+    local skey = string.format("%s|%d|%dx%d", logo_png, src_info.mtime or 0, tw, th)
+    logo_state.x = px
+    logo_state.y = py
+    logo_state.w = tw
+    logo_state.h = th
+
+    if logo_state.source_key == skey and logo_state.ready then
+        apply_logo_overlay()
+        return
+    end
+    if logo_state.extracting and logo_state.source_key == skey then
+        return
+    end
+
+    -- Check if cached logo_bgra already exists with exact expected size
+    local dst_info = utils.file_info(logo_bgra)
+    if logo_state.source_key == skey and dst_info and dst_info.is_file and (dst_info.size or 0) == (tw * th * 4) then
+        logo_state.ready = true
+        apply_logo_overlay()
+        return
+    end
+
+    logo_state.source_key = skey
+    logo_state.ready = false
+    logo_state.extracting = true
+    ensure_thumb_dir()
+
+    local vf = string.format("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", tw, th, tw, th)
+    local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
+    local args = { ffmpeg_bin, "-y", "-loglevel", "error", "-i", logo_png, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", logo_bgra }
+
+    local function try_win_logo_fallback()
+        if not is_windows() then
+            logo_state.extracting = false
+            logo_state.ready = false
+            remove_logo_overlay()
+            return
+        end
+        local src_win = logo_png:gsub("/", "\\"):gsub("'", "''")
+        local dst_win = logo_bgra:gsub("/", "\\"):gsub("'", "''")
+        local ps = string.format([[
+Add-Type -AssemblyName System.Drawing
+$src = [System.Drawing.Bitmap]::FromFile('%s')
+$tw = %d; $th = %d
+$dst = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$g = [System.Drawing.Graphics]::FromImage($dst)
+$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+$g.DrawImage($src, 0, 0, $tw, $th)
+$g.Dispose(); $src.Dispose()
+$rect = New-Object System.Drawing.Rectangle(0, 0, $tw, $th)
+$data = $dst.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$bytes = New-Object byte[] ($tw * $th * 4)
+[System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+$dst.UnlockBits($data); $dst.Dispose()
+[System.IO.File]::WriteAllBytes('%s', $bytes)
+]], src_win, tw, th, dst_win)
+        mp.command_native_async({
+            name = "subprocess",
+            playback_only = false,
+            capture_stdout = false,
+            capture_stderr = true,
+            args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps },
+        }, function(ok2, res2)
+            logo_state.extracting = false
+            if not active or logo_state.source_key ~= skey then return end
+            local info2 = utils.file_info(logo_bgra)
+            if ok2 and res2 and res2.status == 0 and info2 and info2.is_file and (info2.size or 0) >= (tw * th * 4) then
+                logo_state.ready = true
+                apply_logo_overlay()
+                if active then render() end
+            else
+                logo_state.ready = false
+                remove_logo_overlay()
+            end
+        end)
+    end
+
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stdout = false,
+        capture_stderr = true,
+        args = args,
+    }, function(ok, res)
+        if not active or logo_state.source_key ~= skey then
+            logo_state.extracting = false
+            return
+        end
+        local info = utils.file_info(logo_bgra)
+        if ok and res and res.status == 0 and info and info.is_file and (info.size or 0) >= (tw * th * 4) then
+            logo_state.extracting = false
+            logo_state.ready = true
+            apply_logo_overlay()
+            if active then render() end
+        else
+            try_win_logo_fallback()
+        end
+    end)
 end
 
 local function hash_url_key(url)
@@ -588,6 +736,7 @@ local function render(menu_type_override)
     end
     if menu_open and menu_open ~= "" then
         remove_thumb_overlay()
+        remove_logo_overlay()
         overlay.data = ""
         overlay:update()
         return
@@ -613,9 +762,13 @@ local function render(menu_type_override)
     draw_box(out, 0, top_h, ww, hair, C.border, nil, 0)
     draw_box(out, rail_w, top_h, hair, wh - top_h, C.border, nil, 0)
 
-    -- Minimal brand mark
-    draw_box(out, 16 * s, 12 * s, 26 * s, 26 * s, C.btn, C.border, 4 * s, hair)
-    draw_text(out, 29 * s, 25 * s, "▶", 11 * s, C.accent, 5, true)
+    -- App logo brand mark (uses rmn-icon.png via overlay-add, falls back to crisp play glyph)
+    local logo_x, logo_y, logo_s = 16 * s, 12 * s, 26 * s
+    draw_box(out, logo_x, logo_y, logo_s, logo_s, C.btn, C.border, 4 * s, hair)
+    if not logo_state.ready then
+        draw_text(out, logo_x + logo_s / 2, logo_y + logo_s / 2, "▶", 11 * s, C.accent, 5, true)
+    end
+    request_brand_logo(logo_x, logo_y, logo_s)
     draw_text(out, 50 * s, 25 * s, "RMN", 15 * s, C.text, 4, true)
     draw_text(out, 94 * s, 25 * s, "v" .. app_version, 11 * s, C.dim, 4, false)
 
@@ -884,6 +1037,7 @@ local function set_active(on)
         hover_id = nil
         unbind_keys()
         remove_thumb_overlay()
+        remove_logo_overlay()
         overlay.data = ""
         overlay:remove()
         disable_uosc_player_ui(false)
@@ -907,6 +1061,7 @@ mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
     if not active then return end
     if menu_type and menu_type ~= "" then
         remove_thumb_overlay()
+        remove_logo_overlay()
         overlay.data = ""
         overlay:update()
     else

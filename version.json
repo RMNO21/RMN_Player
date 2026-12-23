@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.9.0",
-  "version_code": 190,
+  "version": "1.9.1",
+  "version_code": 191,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Windows zero-dependency thumbnail fallback (PowerShell/.NET), instant click feedback on all dashboard buttons, corrected series forward/backward history rule, faster stream startup on slow internet, and 5%-max-10s end completion threshold.",
+  "changelog": "Fix: Install Linux app icon (hicolor/pixmaps + StartupWMClass & wayland-app-id/x11-name) and display the RMN-Player logo icon in the Home Dashboard header.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

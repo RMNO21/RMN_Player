@@ -269,9 +269,9 @@ unset LC_ALL
 export LC_NUMERIC=C
 
 if [ $# -eq 0 ]; then
-    exec "$MPV_EXEC" --config-dir="$CONFIG_DIR" --idle=yes
+    exec "$MPV_EXEC" --config-dir="$CONFIG_DIR" --wayland-app-id=rmn-player --x11-name=rmn-player --idle=yes
 else
-    exec "$MPV_EXEC" --config-dir="$CONFIG_DIR" "$@"
+    exec "$MPV_EXEC" --config-dir="$CONFIG_DIR" --wayland-app-id=rmn-player --x11-name=rmn-player "$@"
 fi
 EOF
 chmod +x "$BIN_DIR/rmn-player"
@@ -295,6 +295,7 @@ mkdir -p "$PIXMAPS_DIR"
 
 # Install Icon
 if [ -f "$PACKAGE_DIR/config/rmn-icon.png" ]; then
+    cp -f "$PACKAGE_DIR/config/rmn-icon.png" "$CONFIG_DIR/rmn-icon.png"
     cp -f "$PACKAGE_DIR/config/rmn-icon.png" "$ICONS_DIR/rmn-player.png"
     cp -f "$PACKAGE_DIR/config/rmn-icon.png" "$PIXMAPS_DIR/rmn-player.png"
 fi
@@ -309,6 +310,7 @@ GenericName=Media Player
 Comment=High-performance custom media player with OLED-tuned rendering
 Exec=$BIN_DIR/rmn-player %U
 Icon=rmn-player
+StartupWMClass=rmn-player
 Terminal=false
 StartupNotify=true
 Categories=AudioVideo;Player;Video;Audio;

@@ -6,6 +6,7 @@ GenericName=Media Player
 Comment=High-performance custom media player with OLED-tuned rendering
 Exec=rmn-player %U
 Icon=rmn-player
+StartupWMClass=rmn-player
 Terminal=false
 StartupNotify=true
 Categories=AudioVideo;Player;Video;Audio;

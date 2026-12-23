@@ -88,6 +88,15 @@ if [ -d "$SRC_CONFIG" ]; then
     [ -d "$SRC_CONFIG/script-opts" ] && cp -rf "$SRC_CONFIG/script-opts" "$CONFIG_DIR/"
     [ -f "$SRC_CONFIG/input.conf" ] && cp -f "$SRC_CONFIG/input.conf" "$CONFIG_DIR/"
     [ -f "$SRC_CONFIG/mpv.conf" ] && cp -f "$SRC_CONFIG/mpv.conf" "$CONFIG_DIR/"
+    if [ -f "$SRC_CONFIG/rmn-icon.png" ]; then
+        cp -f "$SRC_CONFIG/rmn-icon.png" "$CONFIG_DIR/rmn-icon.png"
+        ICONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+        PIXMAPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/pixmaps"
+        mkdir -p "$ICONS_DIR" "$PIXMAPS_DIR"
+        cp -f "$SRC_CONFIG/rmn-icon.png" "$ICONS_DIR/rmn-player.png" 2>/dev/null || true
+        cp -f "$SRC_CONFIG/rmn-icon.png" "$PIXMAPS_DIR/rmn-player.png" 2>/dev/null || true
+        command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
+    fi
     [ -f "$SRC_CONFIG/version.json" ] && cp -f "$SRC_CONFIG/version.json" "$CONFIG_DIR/"
     [ -f "$EXTRACTED_ROOT/update-rmn.sh" ] && cp -f "$EXTRACTED_ROOT/update-rmn.sh" "$CONFIG_DIR/"
     [ -f "$CONFIG_DIR/scripts/uosc/bin/ziggy-linux" ] && chmod +x "$CONFIG_DIR/scripts/uosc/bin/ziggy-linux" 2>/dev/null || true
