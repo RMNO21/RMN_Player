@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.1",
-  "version_code": 211,
+  "version": "2.1.2",
+  "version_code": 212,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Hotfix: Move season playlist helpers below is_web_url/get_canonical_key in open-url.lua so open-url-load-playlist actually loads all episodes and persists season_playlists.json.",
+  "changelog": "Fix: Deduplicate season playlists to exactly one entry per episode matching the active quality, codec (x265/x264), and audio (DUB/SUB).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

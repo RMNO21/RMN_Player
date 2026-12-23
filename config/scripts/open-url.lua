@@ -1023,8 +1023,112 @@ local function lookup_saved_playlist(url)
 	return list, idx
 end
 
+local function extract_stream_profile(url)
+	local clean = tostring(url or ""):gsub("[?#].*$", "")
+	local low = clean:lower()
+	local q = low:match("(%d%d%d%d?p)") or ""
+	local codec = low:find("x265", 1, true) and "x265" or (low:find("x264", 1, true) and "x264" or "")
+	local audio = (low:find("/dub", 1, true) or low:find("dubbed", 1, true) or low:find("farsi.dub", 1, true)) and "DUB" or "SUB"
+	return q, codec, audio
+end
+
+-- Deduplicates a season URL list to EXACTLY ONE entry per (season, episode),
+-- keeping active_url verbatim and matching its quality/codec/audio for all other episodes.
+local function deduplicate_season_urls(urls, active_url)
+	if type(urls) ~= "table" or #urls <= 1 then return urls, 1 end
+	local active_ck = active_url and get_canonical_key(active_url):gsub("%?.*$", "") or ""
+	local t_q, t_codec, t_audio = extract_stream_profile(active_url)
+	local t_qnum = tonumber(t_q:match("(%d+)")) or 0
+
+	local by_ep = {}
+	local order = {}
+	local passthrough = {}
+	for _, u in ipairs(urls) do
+		local skey, s, e = parse_series_info(u)
+		if s and e then
+			local ek = string.format("S%02dE%03d", s, e)
+			if not by_ep[ek] then
+				by_ep[ek] = { season = s, episode = e, list = {} }
+				order[#order + 1] = ek
+			end
+			by_ep[ek].list[#by_ep[ek].list + 1] = u
+		else
+			passthrough[#passthrough + 1] = u
+		end
+	end
+
+	-- If URLs don't look like numbered series episodes, just deduplicate exact canonical URLs
+	if #order == 0 then
+		local seen = {}
+		local out = {}
+		local cur_idx = 1
+		for _, u in ipairs(urls) do
+			local ck = get_canonical_key(u):gsub("%?.*$", "")
+			if not seen[ck] then
+				seen[ck] = true
+				out[#out + 1] = u
+				if active_ck ~= "" and ck == active_ck then cur_idx = #out end
+			end
+		end
+		return out, cur_idx
+	end
+
+	table.sort(order, function(a, b)
+		if by_ep[a].season ~= by_ep[b].season then return by_ep[a].season < by_ep[b].season end
+		return by_ep[a].episode < by_ep[b].episode
+	end)
+
+	local result = {}
+	local cur_idx = 1
+	for _, ek in ipairs(order) do
+		local cands = by_ep[ek].list
+		local chosen = nil
+		-- Always preserve the exact active_url for its own episode
+		if active_ck ~= "" then
+			for _, u in ipairs(cands) do
+				if get_canonical_key(u):gsub("%?.*$", "") == active_ck then
+					chosen = u
+					break
+				end
+			end
+		end
+		if not chosen then
+			local best_score = -1e9
+			for _, u in ipairs(cands) do
+				local q, codec, audio = extract_stream_profile(u)
+				local qnum = tonumber(q:match("(%d+)")) or 0
+				local sc = 0
+				if t_qnum > 0 and qnum == t_qnum then
+					sc = sc + 100
+				elseif t_qnum > 0 and qnum > 0 then
+					sc = sc + math.max(0, 60 - math.floor(math.abs(qnum - t_qnum) / 15))
+				end
+				if t_codec ~= "" and codec == t_codec then sc = sc + 30 end
+				if t_audio ~= "" and audio == t_audio then sc = sc + 40 end
+				if sc > best_score then
+					best_score = sc
+					chosen = u
+				end
+			end
+		end
+		if chosen then
+			result[#result + 1] = chosen
+			if active_ck ~= "" and get_canonical_key(chosen):gsub("%?.*$", "") == active_ck then
+				cur_idx = #result
+			end
+		end
+	end
+	for _, u in ipairs(passthrough) do
+		result[#result + 1] = u
+	end
+	return result, cur_idx
+end
+
 local function populate_playlist_around_current(urls, current_idx)
 	if not urls or #urls == 0 or not current_idx then return 0 end
+	local active_url = urls[current_idx] or resolve_effective_url(mp.get_property("path") or "")
+	urls, current_idx = deduplicate_season_urls(urls, active_url)
+	if #urls == 0 or not current_idx then return 0 end
 	if current_idx < 1 or current_idx > #urls then return 0 end
 
 	-- Build set of URLs already in playlist to prevent duplicates
@@ -1129,10 +1233,11 @@ local function probe_directory_and_queue(path, origin)
 				end
 
 				if cur_idx then
-					local added = populate_playlist_around_current(urls, cur_idx)
+					local clean_urls, clean_idx = deduplicate_season_urls(urls, path)
+					local added = populate_playlist_around_current(clean_urls, clean_idx)
 					if added > 0 then
-						msg.info(string.format("Loaded full season playlist from directory (%d episodes total, %d added)", #urls, added))
-						mp.osd_message(string.format("Loaded season playlist (%d episodes)", #urls), 2.5)
+						msg.info(string.format("Loaded clean season playlist from directory (%d unique episodes, %d added)", #clean_urls, added))
+						mp.osd_message(string.format("Loaded season playlist (%d episodes)", #clean_urls), 2.5)
 					end
 					return
 				end
