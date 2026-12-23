@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.2",
-  "version_code": 182,
+  "version": "1.8.3",
+  "version_code": 183,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Remove uosc idle logo/drop text over the Home Dashboard and upgrade rmn-home.lua with responsive scaling, 2-column hero card, and sharper typography.",
+  "changelog": "UI Polish: Hide all uosc player overlays on the Home Dashboard, remove redundant Menu/Overlay Menu entries, add minimal icon-only fullscreen/window buttons, and display live ffmpeg thumbnails on the Last Played card.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

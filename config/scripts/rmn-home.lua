@@ -1,6 +1,9 @@
 -- rmn-home.lua — RMN_Player Industrial Minimal Native Home Dashboard
--- Responsive, crisp obsidian dashboard rendered natively in mpv when idle.
--- Zero external dependencies; auto-hides the instant playback starts or a menu opens.
+-- Clean standalone obsidian dashboard when idle:
+--   - Disables uosc video overlays (controls, volume, timeline, top_bar, idle logo) while idle
+--   - Renders minimal icon-only window & fullscreen controls (no text clutter)
+--   - Extracts & displays a real frame thumbnail for the Last Played card via ffmpeg + overlay-add
+--   - Auto-restores full uosc player UI the instant playback starts
 
 local mp = require("mp")
 local utils = require("mp.utils")
@@ -14,6 +17,7 @@ local C = {
     poster      = "151210", -- deep dark poster frame
     btn         = "2A2422", -- #22242A container-high
     btn_hover   = "352D2A", -- #2A2D35 container-highest
+    close_hover = "3B32A8", -- muted red hover for close
     border      = "362E2B", -- #2B2E36 1px hairline
     accent      = "C8A48D", -- #8DA4C8 steel-blue primary
     accent_dim  = "473326", -- #263347 primary-container
@@ -36,15 +40,35 @@ local function get_config_dir()
     return "."
 end
 
+local function is_windows()
+    return mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\"
+end
+
 local config_dir = get_config_dir()
+local cache_dir = config_dir .. "/temp_stream_cache"
+local thumb_dir = config_dir .. "/archive_cache"
+local thumb_path = thumb_dir .. "/hero_thumb.bgra"
+local THUMB_OVERLAY_ID = 50
+
 local overlay = mp.create_osd_overlay("ass-events")
 local active = false
 local keys_bound = false
 local hitboxes = {}
 local hover_id = nil
 local recent_items = {}
-local app_version = "1.8.2"
+local app_version = "1.8.3"
 local low_battery = false
+
+-- Hero thumbnail state
+local thumb_state = {
+    source_key = nil,
+    ready = false,
+    extracting = false,
+    w = 0,
+    h = 0,
+    x = 0,
+    y = 0,
+}
 
 local function read_json(path)
     local f = io.open(path, "r")
@@ -57,13 +81,152 @@ local function read_json(path)
     return nil
 end
 
+local function ensure_thumb_dir()
+    local info = utils.file_info(thumb_dir)
+    if not info or not info.is_dir then
+        pcall(function()
+            if is_windows() then
+                os.execute('mkdir "' .. thumb_dir:gsub("/", "\\") .. '" 2>nul')
+            else
+                os.execute('mkdir -p "' .. thumb_dir .. '" 2>/dev/null')
+            end
+        end)
+    end
+end
+
+local function remove_thumb_overlay()
+    pcall(mp.commandv, "overlay-remove", THUMB_OVERLAY_ID)
+end
+
+local function hash_url_key(url)
+    local base = url:match("^(https?://[^?#]+)") or url
+    base = base:lower()
+    local h1, h2 = 5381, 2166136261
+    for i = 1, #base do
+        local b = base:byte(i)
+        h1 = (h1 * 33 + b) % 4294967296
+        h2 = (h2 * 16777619 + b) % 4294967296
+    end
+    return string.format("%08x%08x", h1, h2)
+end
+
+local function resolve_thumb_source(item)
+    if not item then return nil end
+    if item.source == "local" and item.path then
+        local info = utils.file_info(item.path)
+        if info and info.is_file then return item.path end
+        return nil
+    end
+    if item.source == "stream" and item.url then
+        -- Use local cached file if available (instant & zero bandwidth)
+        local key = hash_url_key(item.url)
+        local fn = (item.url:match("^(https?://[^?#]+)") or item.url):match("([^/]+)$") or ""
+        local ext = (fn:match("%.([a-zA-Z0-9]+)$") or "mkv"):lower()
+        if #ext > 5 then ext = "mkv" end
+        local cached = cache_dir .. "/" .. key .. "." .. ext
+        local info = utils.file_info(cached)
+        if info and info.is_file and info.size and info.size > 1024 * 1024 then
+            return cached
+        end
+    end
+    return nil
+end
+
+local function apply_thumb_overlay()
+    if not active or not thumb_state.ready then
+        remove_thumb_overlay()
+        return
+    end
+    local menu_open = mp.get_property("user-data/uosc/menu/type")
+    if menu_open and menu_open ~= "" then
+        remove_thumb_overlay()
+        return
+    end
+    local info = utils.file_info(thumb_path)
+    if not info or not info.is_file or (info.size or 0) < (thumb_state.w * thumb_state.h * 4) then
+        remove_thumb_overlay()
+        return
+    end
+    pcall(mp.commandv, "overlay-add", THUMB_OVERLAY_ID,
+        math.floor(thumb_state.x), math.floor(thumb_state.y),
+        thumb_path, 0, "bgra",
+        math.floor(thumb_state.w), math.floor(thumb_state.h),
+        math.floor(thumb_state.w) * 4)
+end
+
+local function request_hero_thumbnail(item, px, py, pw, ph)
+    local tw = math.max(64, math.floor(pw))
+    local th = math.max(36, math.floor(ph))
+    local src = resolve_thumb_source(item)
+    if not src then
+        thumb_state.ready = false
+        thumb_state.source_key = nil
+        remove_thumb_overlay()
+        return
+    end
+
+    local seek_pos = math.max(0, math.floor(item.pos or 0))
+    if seek_pos < 5 then seek_pos = 15 end
+    local skey = string.format("%s|%d|%dx%d", src, seek_pos, tw, th)
+
+    thumb_state.x = px
+    thumb_state.y = py
+    thumb_state.w = tw
+    thumb_state.h = th
+
+    if thumb_state.source_key == skey and thumb_state.ready then
+        apply_thumb_overlay()
+        return
+    end
+    if thumb_state.extracting and thumb_state.source_key == skey then
+        return
+    end
+
+    thumb_state.source_key = skey
+    thumb_state.ready = false
+    thumb_state.extracting = true
+    ensure_thumb_dir()
+
+    local vf = string.format("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", tw, th, tw, th)
+    local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
+    local args = {
+        ffmpeg_bin, "-y", "-loglevel", "error",
+        "-ss", tostring(seek_pos),
+        "-i", src,
+        "-frames:v", "1",
+        "-vf", vf,
+        "-f", "rawvideo",
+        "-pix_fmt", "bgra",
+        thumb_path,
+    }
+
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stdout = false,
+        capture_stderr = true,
+        args = args,
+    }, function(ok, res)
+        thumb_state.extracting = false
+        if not active or thumb_state.source_key ~= skey then return end
+        local info = utils.file_info(thumb_path)
+        if ok and res and res.status == 0 and info and info.is_file and (info.size or 0) >= (tw * th * 4) then
+            thumb_state.ready = true
+            apply_thumb_overlay()
+        else
+            thumb_state.ready = false
+            remove_thumb_overlay()
+        end
+    end)
+end
+
 local function ass_escape(s)
     if not s then return "" end
     return tostring(s):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}")
 end
 
 local function clean_title(raw)
-    if not raw or raw == "" then return "Untitled", "Media" end
+    if not raw or raw == "" then return "Untitled", "MEDIA" end
     local name = raw:match("([^/\\]+)$") or raw
     name = name:gsub("%?.*$", ""):gsub("%.%w%w%w?%w?$", "")
     name = name:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
@@ -127,6 +290,7 @@ local function load_state()
                 list[#list + 1] = {
                     source = "stream",
                     key = k,
+                    url = v.url,
                     title = title,
                     badge = badge,
                     meta = "Online Stream",
@@ -149,6 +313,7 @@ local function load_state()
                 list[#list + 1] = {
                     source = "local",
                     idx = idx,
+                    path = v.path,
                     title = title,
                     badge = badge,
                     meta = "Local File",
@@ -218,10 +383,20 @@ local function draw_button(out, s, id, x, y, w, h, label, primary, fn, fs_overri
     add_hitbox(id, x, y, w, h, fn)
 end
 
+local function draw_icon_btn(out, s, id, x, y, w, h, symbol, hover_fill, fn)
+    local is_hover = (hover_id == id)
+    if is_hover then
+        draw_box(out, x, y, w, h, hover_fill or C.btn_hover, nil, 4 * s)
+    end
+    draw_text(out, x + w / 2, y + h / 2, symbol, 14 * s, is_hover and C.text or C.muted, 5, false)
+    add_hitbox(id, x, y, w, h, fn)
+end
+
 local function render()
     if not active then return end
     local menu_open = mp.get_property("user-data/uosc/menu/type")
     if menu_open and menu_open ~= "" then
+        remove_thumb_overlay()
         overlay.data = ""
         overlay:update()
         return
@@ -234,7 +409,6 @@ local function render()
     overlay.res_y = wh
     hitboxes = {}
 
-    -- Responsive scale so UI stays razor-sharp and readable on 720p, 1080p, 1440p & 4K
     local s = math.max(0.85, math.min(ww / 1280, wh / 720))
     local out = {}
     local top_h = 50 * s
@@ -257,7 +431,7 @@ local function render()
 
     -- Top search trigger bar
     local sx = rail_w + 28 * s
-    local sw = math.max(200 * s, math.min(480 * s, ww - rail_w - 300 * s))
+    local sw = math.max(200 * s, math.min(480 * s, ww - rail_w - 260 * s))
     local shover = (hover_id == "top_search")
     draw_box(out, sx, 9 * s, sw, 32 * s, shover and C.btn_hover or C.bg, shover and C.accent or C.border, 4 * s, hair)
     draw_text(out, sx + 14 * s, 25 * s, "Search archive or paste stream URL...", 12.5 * s, C.muted, 4, false)
@@ -266,15 +440,24 @@ local function render()
         mp.commandv("script-message", "archive-search")
     end)
 
-    -- Top right buttons
-    draw_button(out, s, "top_menu", ww - 196 * s, 9 * s, 80 * s, 32 * s, "Menu", false, function()
-        mp.commandv("script-binding", "uosc/menu")
-    end, 12.5)
-    draw_button(out, s, "top_fs", ww - 108 * s, 9 * s, 92 * s, 32 * s, "Fullscreen", true, function()
+    -- Minimal icon-only top-right controls (no text, no overlap with uosc!)
+    local bw = 34 * s
+    local bh = 32 * s
+    local by = 9 * s
+    draw_icon_btn(out, s, "win_fs",    ww - bw * 4 - 16 * s, by, bw, bh, "⛶", C.btn_hover, function()
         mp.commandv("cycle", "fullscreen")
-    end, 12.5)
+    end)
+    draw_icon_btn(out, s, "win_min",   ww - bw * 3 - 12 * s, by, bw, bh, "─", C.btn_hover, function()
+        mp.commandv("set", "window-minimized", "yes")
+    end)
+    draw_icon_btn(out, s, "win_max",   ww - bw * 2 - 8 * s,  by, bw, bh, "▢", C.btn_hover, function()
+        mp.commandv("cycle", "window-maximized")
+    end)
+    draw_icon_btn(out, s, "win_close", ww - bw * 1 - 4 * s,  by, bw, bh, "✕", C.close_hover, function()
+        mp.commandv("quit")
+    end)
 
-    -- Left Navigation Rail
+    -- Left Navigation Rail (no Menu / Overlay Menu clutter)
     local ry = top_h + 24 * s
     draw_text(out, 20 * s, ry, "WORKSPACE", 10.5 * s, C.dim, 7, true)
     ry = ry + 22 * s
@@ -299,27 +482,19 @@ local function render()
     end
 
     ry = ry + 22 * s
-    draw_text(out, 20 * s, ry, "SYSTEM", 10.5 * s, C.dim, 7, true)
+    draw_text(out, 20 * s, ry, "POWER", 10.5 * s, C.dim, 7, true)
     ry = ry + 22 * s
 
-    local sys_items = {
-        { id = "sys_menu", label = "Overlay Menu", hint = "`", fn = function() mp.commandv("script-binding", "uosc/menu") end },
-        { id = "sys_bat",  label = low_battery and "Low Battery: ON" or "Low Battery: OFF", hint = "", fn = function()
-            mp.commandv("script-message", "toggle-low-battery-mode")
-            mp.add_timeout(0.15, function() load_state(); render() end)
-        end },
-    }
-    for _, n in ipairs(sys_items) do
-        local is_h = (hover_id == n.id)
-        if is_h then draw_box(out, 12 * s, ry, rail_w - 24 * s, 36 * s, C.btn, nil, 4 * s, hair) end
-        local col = (n.id == "sys_bat" and low_battery) and C.success or C.muted
-        draw_text(out, 24 * s, ry + 18 * s, n.label, 13 * s, col, 4, n.id == "sys_bat" and low_battery)
-        if n.hint ~= "" then draw_text(out, rail_w - 24 * s, ry + 18 * s, n.hint, 11.5 * s, C.dim, 6, false) end
-        add_hitbox(n.id, 12 * s, ry, rail_w - 24 * s, 36 * s, n.fn)
-        ry = ry + 42 * s
-    end
+    local is_bat_h = (hover_id == "sys_bat")
+    if is_bat_h then draw_box(out, 12 * s, ry, rail_w - 24 * s, 36 * s, C.btn, nil, 4 * s, hair) end
+    draw_text(out, 24 * s, ry + 18 * s, low_battery and "Low Battery: ON" or "Low Battery: OFF", 13 * s,
+        low_battery and C.success or C.muted, 4, low_battery)
+    add_hitbox("sys_bat", 12 * s, ry, rail_w - 24 * s, 36 * s, function()
+        mp.commandv("script-message", "toggle-low-battery-mode")
+        mp.add_timeout(0.15, function() load_state(); render() end)
+    end)
 
-    -- Rail bottom version card + Check Updates button
+    -- Rail bottom version card + Check Updates button (completely clear now!)
     local upd_y = wh - 98 * s
     draw_box(out, 12 * s, upd_y, rail_w - 24 * s, 42 * s, C.card, C.border, 4 * s, hair)
     draw_text(out, 22 * s, upd_y + 15 * s, "RMN-Player", 12 * s, C.text, 4, true)
@@ -351,20 +526,24 @@ local function render()
         local time_label = hero.completed and "Watched"
             or (hero.dur > 0 and string.format("%s / %s  •  %d%%", fmt_time(hero.pos), fmt_time(hero.dur), pct) or fmt_time(hero.pos))
 
-        -- Left stylized 16:9 poster block
+        -- Left 16:9 poster/thumbnail block
         local pw = math.min(280 * s, cw * 0.34)
         local ph = card_h - 32 * s
         local px, py = cx + 16 * s, cy + 16 * s
         draw_box(out, px, py, pw, ph, C.poster, C.border, 4 * s, hair)
+        -- Fallback typography (visible when no cached/local thumbnail is ready)
         draw_box(out, px + 14 * s, py + 14 * s, 72 * s, 22 * s, C.accent_dim, nil, 3 * s)
         draw_text(out, px + 50 * s, py + 25 * s, hero.tag, 10.5 * s, C.accent, 5, true)
         draw_text(out, px + pw / 2, py + ph / 2 + 4 * s, hero.badge, 24 * s, C.text, 5, true)
-        -- Progress bar at bottom of poster
+        -- Progress bar beneath poster
         draw_box(out, px, py + ph - 5 * s, pw, 5 * s, C.bg, nil, 0)
         if pct > 0 then
             draw_box(out, px, py + ph - 5 * s, math.max(8 * s, pw * pct / 100), 5 * s, hero.completed and C.success or C.accent, nil, 0)
         end
         add_hitbox("hero_poster", px, py, pw, ph, function() play_item(hero) end)
+
+        -- Extract & overlay real video thumbnail inside poster frame (leaves 5px progress bar visible!)
+        request_hero_thumbnail(hero, px, py, pw, ph - 5 * s)
 
         -- Right metadata & actions
         local rx = px + pw + 28 * s
@@ -374,10 +553,8 @@ local function render()
         draw_text(out, rx, cy + 50 * s, hero.title, 26 * s, C.text, 7, true)
         draw_text(out, rx, cy + 86 * s, hero.badge .. "  •  " .. hero.meta, 13.5 * s, C.muted, 7, false)
 
-        -- Subtle hairline divider
         draw_box(out, rx, cy + 118 * s, rw, hair, C.border, nil, 0)
 
-        -- Primary & secondary actions
         draw_button(out, s, "hero_play", rx, cy + 132 * s, 174 * s, 38 * s,
             hero.completed and "▶  Replay" or "▶  Resume Playback", true, function()
                 play_item(hero)
@@ -386,6 +563,7 @@ local function render()
             mp.commandv("script-message", "archive-search")
         end, 13)
     else
+        remove_thumb_overlay()
         draw_text(out, cx + 28 * s, cy + 44 * s, "Nothing played yet", 24 * s, C.text, 7, true)
         draw_text(out, cx + 28 * s, cy + 82 * s, "Open a video file, paste a stream link, or search the online archive.", 13.5 * s, C.muted, 7, false)
         draw_button(out, s, "hero_open", cx + 28 * s, cy + 124 * s, 148 * s, 38 * s, "Open File", true, function()
@@ -430,7 +608,6 @@ local function render()
             local is_h = (hover_id == rid)
             draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
 
-            -- Source badge pill
             local pill_bg = (it.source == "stream") and C.accent_dim or C.btn
             local pill_fg = (it.source == "stream") and C.accent or C.muted
             draw_box(out, cx + 14 * s, cy + 17 * s, 68 * s, 24 * s, pill_bg, nil, 3 * s)
@@ -499,19 +676,38 @@ local function unbind_keys()
     pcall(mp.unobserve_property, on_mouse_move)
 end
 
+local function disable_uosc_player_ui(should_hide)
+    if should_hide then
+        mp.commandv("script-message-to", "uosc", "disable-elements", "rmn-home",
+            "controls,volume,timeline,speed,top_bar,pause_indicator,buffering_indicator,idle_indicator")
+    else
+        mp.commandv("script-message-to", "uosc", "disable-elements", "rmn-home", "")
+    end
+end
+
 local function set_active(on)
     if on then
         active = true
         hover_id = nil
         load_state()
+        disable_uosc_player_ui(true)
         bind_keys()
         render()
+        -- Re-send after uosc initializes on cold launch
+        mp.add_timeout(0.25, function()
+            if active then
+                disable_uosc_player_ui(true)
+                render()
+            end
+        end)
     else
         active = false
         hover_id = nil
         unbind_keys()
+        remove_thumb_overlay()
         overlay.data = ""
         overlay:remove()
+        disable_uosc_player_ui(false)
     end
 end
 
@@ -532,4 +728,4 @@ mp.register_script_message("rmn-home-refresh", function()
     end
 end)
 
-msg.info("rmn-home.lua loaded (Industrial Minimal responsive dashboard)")
+msg.info("rmn-home.lua loaded (clean standalone dashboard with hero thumbnail)")
