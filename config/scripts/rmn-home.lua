@@ -59,10 +59,11 @@ local hitboxes = {}
 local hover_id = nil
 local pressed_id = nil
 local recent_items = {}
-local app_version = "1.9.1"
+local app_version = "1.9.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
+local render
 
 local logo_state = {
     source_key = nil,
@@ -728,7 +729,7 @@ local function draw_icon_btn(out, s, id, x, y, w, h, symbol, hover_fill, fn)
     add_hitbox(id, x, y, w, h, fn)
 end
 
-local function render(menu_type_override)
+render = function(menu_type_override)
     if not active then return end
     local menu_open = menu_type_override
     if menu_open == nil then

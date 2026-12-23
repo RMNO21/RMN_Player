@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.9.1",
-  "version_code": 191,
+  "version": "1.9.2",
+  "version_code": 192,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Install Linux app icon (hicolor/pixmaps + StartupWMClass & wayland-app-id/x11-name) and display the RMN-Player logo icon in the Home Dashboard header.",
+  "changelog": "Hotfix: Forward-declare render() in rmn-home.lua to fix black screen caused by nil global call after logo overlay finishes loading.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
