@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.0.2",
-  "version_code": 202,
+  "version": "2.0.3",
+  "version_code": 203,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Polish: Seamless silent failover between archive sources with clean minimal UI and deduplicated search results/links (ignores query tokens & mirror hosts).",
+  "changelog": "Fix: Seamless instant switch from partial local cache to direct HTTP streaming when seeking past downloaded bytes (prevents EOF drop/close/episode-skip).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

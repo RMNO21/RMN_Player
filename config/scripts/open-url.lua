@@ -1713,6 +1713,30 @@ mp.register_event("end-file", function(event)
 	end
 
 	if stream_url and is_web_url(stream_url) then
+		local raw_end_path = mp.get_property("path") or ""
+		local is_partial = false
+		do
+			local norm = raw_end_path:gsub("\\", "/")
+			local ckey = norm:match("/temp_stream_cache/([%x]+)%.[^/]+$")
+			if ckey then
+				local meta = read_cache_meta(cache_dir .. "/" .. ckey .. ".meta.json")
+				if not meta or meta.complete ~= true then
+					is_partial = true
+				end
+			end
+		end
+
+		-- If user sought past downloaded bytes of a partial cache file -> switch immediately to direct HTTP!
+		if is_partial and event.reason == "eof" and (stream_dur <= 0 or not is_media_completed(stream_pos, stream_dur)) then
+			stop_loading_monitor()
+			stop_active_cache_download()
+			local target_pos = math.max(0, (stream_pos or 0))
+			msg.info(string.format("Seek past partial cache EOF -> hot-switching to direct HTTP at %.1fs", target_pos))
+			pending_resume_pos = target_pos
+			mp.commandv("loadfile", stream_url, "replace")
+			return
+		end
+
 		local is_drop = false
 		if event.reason == "error" then
 			is_drop = true
@@ -1746,6 +1770,27 @@ mp.register_event("end-file", function(event)
 		stop_loading_monitor()
 		pending_resume_pos = nil
 	end
+end)
+
+mp.register_event("seek", function()
+	local raw_path = mp.get_property("path") or ""
+	local norm = raw_path:gsub("\\", "/")
+	local ckey = norm:match("/temp_stream_cache/([%x]+)%.[^/]+$")
+	if not ckey then return end
+	local meta = read_cache_meta(cache_dir .. "/" .. ckey .. ".meta.json")
+	if meta and meta.complete == true then return end
+	local target_url = resolve_effective_url(raw_path)
+	if not is_web_url(target_url) then return end
+	mp.add_timeout(0.08, function()
+		if mp.get_property_bool("eof-reached", false) then
+			local target_pos = mp.get_property_number("time-pos", current_stream.pos or 0) or 0
+			stop_loading_monitor()
+			stop_active_cache_download()
+			msg.info(string.format("Seek hit EOF on partial cache -> switching to direct HTTP at %.1fs", target_pos))
+			pending_resume_pos = math.max(0, target_pos)
+			mp.commandv("loadfile", target_url, "replace")
+		end
+	end)
 end)
 
 mp.register_event("pause", record_current_position)
