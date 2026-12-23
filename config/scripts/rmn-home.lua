@@ -350,19 +350,22 @@ local function load_state()
     local pdata = read_json(config_dir .. "/power-settings.json")
     low_battery = (pdata and pdata.low_battery_mode == true) or false
 
-    local list = {}
+    local raw_list = {}
 
     local sh = read_json(config_dir .. "/stream-watch-history.json")
     if sh then
         for k, v in pairs(sh) do
             if type(v) == "table" and type(v.url) == "string" and v.url:match("^https?://") then
                 local title, badge = clean_title(v.title or v.url)
-                list[#list + 1] = {
+                local s_num, e_num = badge:match("^S(%d+)E(%d+)$")
+                raw_list[#raw_list + 1] = {
                     source = "stream",
                     key = k,
                     url = v.url,
                     title = title,
                     badge = badge,
+                    season = tonumber(s_num),
+                    episode = tonumber(e_num),
                     tag = "☁",
                     pos = tonumber(v.position) or 0,
                     dur = tonumber(v.duration) or 0,
@@ -378,12 +381,15 @@ local function load_state()
         for idx, v in ipairs(rf) do
             if type(v) == "table" and type(v.path) == "string" and v.path ~= "" then
                 local title, badge = clean_title(v.title or v.path)
-                list[#list + 1] = {
+                local s_num, e_num = badge:match("^S(%d+)E(%d+)$")
+                raw_list[#raw_list + 1] = {
                     source = "local",
                     idx = idx,
                     path = v.path,
                     title = title,
                     badge = badge,
+                    season = tonumber(s_num),
+                    episode = tonumber(e_num),
                     tag = "▤",
                     pos = tonumber(v.position) or 0,
                     dur = tonumber(v.duration) or 0,
@@ -392,6 +398,53 @@ local function load_state()
                 }
             end
         end
+    end
+
+    -- Group TV series & duplicate movies so each show appears ONCE.
+    -- 5-minute (300s) rule: if an episode (even an older one) was watched for >= 300s or completed,
+    -- it becomes committed, and the most recently watched committed episode wins.
+    local groups = {}
+    local group_order = {}
+    for _, item in ipairs(raw_list) do
+        local norm_name = item.title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or item.title:lower()
+        local is_series = (item.season ~= nil and item.episode ~= nil)
+        local gid = (is_series and "series:" or "movie:") .. norm_name
+        if not groups[gid] then
+            groups[gid] = { is_series = is_series, items = {} }
+            group_order[#group_order + 1] = gid
+        end
+        groups[gid].items[#groups[gid].items + 1] = item
+    end
+
+    local list = {}
+    for _, gid in ipairs(group_order) do
+        local grp = groups[gid]
+        local items = grp.items
+        if #items > 1 then
+            if grp.is_series then
+                table.sort(items, function(a, b)
+                    local a_committed = (a.completed or (a.pos or 0) >= 300) and 1 or 0
+                    local b_committed = (b.completed or (b.pos or 0) >= 300) and 1 or 0
+                    if a_committed ~= b_committed then
+                        return a_committed > b_committed
+                    end
+                    if (a.updated_at or 0) ~= (b.updated_at or 0) then
+                        return (a.updated_at or 0) > (b.updated_at or 0)
+                    end
+                    local a_num = (a.season or 1) * 10000 + (a.episode or 1)
+                    local b_num = (b.season or 1) * 10000 + (b.episode or 1)
+                    return a_num > b_num
+                end)
+            else
+                table.sort(items, function(a, b)
+                    if (a.updated_at or 0) ~= (b.updated_at or 0) then
+                        return (a.updated_at or 0) > (b.updated_at or 0)
+                    end
+                    return (a.pos or 0) > (b.pos or 0)
+                end)
+            end
+        end
+        list[#list + 1] = items[1]
     end
 
     table.sort(list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
@@ -637,13 +690,13 @@ local function render(menu_type_override)
     end
     cy = cy + bar_h + 26 * s
 
-    -- Minimal Recent List (icon badge + title + timecode + ▶ button)
-    if #recent_items > 0 then
+    -- Minimal Recent List (skip index 1 since it is already shown in the Hero card above)
+    if #recent_items > 1 then
         local row_h = 56 * s
         local gap = 8 * s
-        local max_rows = math.min(6, #recent_items, math.floor((wh - cy - 16 * s) / (row_h + gap)))
+        local max_rows = math.min(6, #recent_items - 1, math.floor((wh - cy - 16 * s) / (row_h + gap)))
         for i = 1, max_rows do
-            local it = recent_items[i]
+            local it = recent_items[i + 1]
             local rid = "row_" .. i
             local is_h = (hover_id == rid)
             draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)

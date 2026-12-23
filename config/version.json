@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.6",
-  "version_code": 186,
+  "version": "1.8.7",
+  "version_code": 187,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Auto-purge stale thumbnail files when media changes (zero disk bloat) and add live step-by-step update status (Checking, Downloading, Extracting, Installing).",
+  "changelog": "Fix: Deduplicate TV series on the Home Dashboard using the 5-minute watch rule (one entry per show, no hero duplication in recent list).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
