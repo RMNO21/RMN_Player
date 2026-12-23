@@ -7,9 +7,16 @@ local msg = require("mp.msg")
 local utils = require("mp.utils")
 
 -- ============================================================================
--- Configuration & Paths
+-- Configuration & Paths (Multi-Source Mirrors)
 -- ============================================================================
-local ARCHIVE_URL = "https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js"
+local DEFAULT_DONYAYE_MIRRORS = {
+	"https://dls6.fardadkhodro-host.top/DonyayeSerial/10_thous.js",
+	"https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js",
+}
+local DEFAULT_F2M_MIRRORS = {
+	"https://www.f2medx.top",
+	"https://www.myfilm2mx.top",
+}
 local ARCHIVE_TTL_SEC = 86400 -- 24 hours
 local MAX_RESULTS = 40
 local USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -30,6 +37,67 @@ local config_dir = get_config_dir()
 local archive_dir = config_dir .. "/archive_cache"
 local archive_file = archive_dir .. "/10_thous.js"
 local archive_tmp = archive_dir .. "/10_thous.js.tmp"
+local sources_file = config_dir .. "/archive-sources.json"
+
+local function load_archive_sources()
+	local d_mirrors = {}
+	for _, u in ipairs(DEFAULT_DONYAYE_MIRRORS) do d_mirrors[#d_mirrors + 1] = u end
+	local f_mirrors = {}
+	for _, u in ipairs(DEFAULT_F2M_MIRRORS) do f_mirrors[#f_mirrors + 1] = u end
+
+	local f = io.open(sources_file, "r")
+	if f then
+		local raw = f:read("*a")
+		f:close()
+		local ok, data = pcall(utils.parse_json, raw)
+		if ok and type(data) == "table" then
+			if type(data.donyayeserial_mirrors) == "table" and #data.donyayeserial_mirrors > 0 then
+				d_mirrors = {}
+				for _, u in ipairs(data.donyayeserial_mirrors) do
+					if type(u) == "string" and u:match("^https?://") then d_mirrors[#d_mirrors + 1] = u end
+				end
+			end
+			if type(data.film2media_mirrors) == "table" and #data.film2media_mirrors > 0 then
+				f_mirrors = {}
+				for _, u in ipairs(data.film2media_mirrors) do
+					if type(u) == "string" and u:match("^https?://") then f_mirrors[#f_mirrors + 1] = (u:gsub("/+$", "")) end
+				end
+			end
+		end
+	end
+	if #d_mirrors == 0 then d_mirrors = DEFAULT_DONYAYE_MIRRORS end
+	if #f_mirrors == 0 then f_mirrors = DEFAULT_F2M_MIRRORS end
+	return d_mirrors, f_mirrors
+end
+
+local donyaye_mirrors, f2m_mirrors = load_archive_sources()
+
+local function classify_curl_error(status, stderr_text)
+	local s = (stderr_text or ""):lower()
+	if status == 6 or s:find("could not resolve host", 1, true) then
+		return "DNS failed / domain blocked on this network"
+	elseif status == 28 or s:find("timed out", 1, true) then
+		return "Connection timed out (host may be filtered on this network)"
+	elseif status == 35 or s:find("connection was reset", 1, true) or s:find("ssl", 1, true) then
+		return "TLS connection reset / blocked by network"
+	end
+	return "Archive mirror unreachable"
+end
+
+local function url_encode(str)
+	if not str then return "" end
+	return (tostring(str):gsub("([^%w%-%._~ ])", function(c)
+		return string.format("%%%02X", string.byte(c))
+	end):gsub(" ", "+"))
+end
+
+local function decode_html_entities(s)
+	if not s or s == "" then return "" end
+	s = s:gsub("&#x(%x+);", function(h) return utf8_from_codepoint(tonumber(h, 16) or 32) end)
+	s = s:gsub("&#(%d+);", function(d) return utf8_from_codepoint(tonumber(d, 10) or 32) end)
+	s = s:gsub("&amp;", "&"):gsub("&quot;", '"'):gsub("&#039;", "'"):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&nbsp;", " ")
+	return s
+end
 
 local function is_windows()
 	return mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\"
@@ -61,6 +129,12 @@ local last_query = ""
 local current_entry_idx = nil
 local current_season_data = nil
 local current_episodes = {}
+local f2m_last_query = ""
+local f2m_results = {}
+local f2m_series_groups = {}
+local f2m_active_title = ""
+local open_f2m_search_menu
+local fetch_f2m_search
 
 -- ============================================================================
 -- Text Normalization & Fuzzy Matching Engine
@@ -628,7 +702,7 @@ local function url_decode(str)
 end
 
 -- ============================================================================
--- Archive Downloader
+-- Archive Downloader (Multi-Mirror Failover)
 -- ============================================================================
 local function download_archive(on_done, force)
 	if is_downloading then
@@ -636,6 +710,7 @@ local function download_archive(on_done, force)
 		return
 	end
 
+	donyaye_mirrors, f2m_mirrors = load_archive_sources()
 	ensure_archive_dir()
 	local info = utils.file_info(archive_file)
 	if not force and info and info.is_file and info.size and info.size > 1000000 then
@@ -656,50 +731,68 @@ local function download_archive(on_done, force)
 
 	is_downloading = true
 	if #catalog == 0 then
-		mp.osd_message("Downloading online movie & series archive (~3.7 MB)...", 10)
+		mp.osd_message("Downloading online movie & series archive...", 10)
 	end
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
-	local args = {
-		curl_bin,
-		"-s", "-L", "-k", "--compressed",
-		"--connect-timeout", "10",
-		"--max-time", "60",
-		"-A", USER_AGENT,
-		"-o", archive_tmp,
-		ARCHIVE_URL,
-	}
+	local last_reason = "Archive mirror unreachable"
 
-	mp.command_native_async({
-		name = "subprocess",
-		playback_only = false,
-		capture_stdout = true,
-		capture_stderr = true,
-		args = args,
-	}, function(success, res, err)
-		is_downloading = false
-		local tmp_info = utils.file_info(archive_tmp)
-		if success and res and res.status == 0 and tmp_info and tmp_info.size and tmp_info.size > 1000000 then
-			os.remove(archive_file)
-			local ok_rename = os.rename(archive_tmp, archive_file)
-			if ok_rename then
-				local ok_idx = build_index()
-				if ok_idx then
-					mp.osd_message(string.format("Archive ready: %d titles", #catalog), 2.5)
-					if on_done then on_done(true) end
-					return
+	local function try_mirror(idx)
+		if idx > #donyaye_mirrors then
+			is_downloading = false
+			os.remove(archive_tmp)
+			if #catalog > 0 then
+				msg.warn("All DonyayeSerial mirrors failed (" .. last_reason .. "); keeping cached index")
+				if on_done then on_done(true) end
+			else
+				mp.osd_message("DonyayeSerial: " .. last_reason .. " — opening Film2Media backup", 4)
+				if on_done then on_done(false) end
+				if open_f2m_search_menu then open_f2m_search_menu(last_query) end
+			end
+			return
+		end
+
+		local mirror_url = donyaye_mirrors[idx]
+		local args = {
+			curl_bin,
+			"-sS", "-L", "-k", "--compressed",
+			"--connect-timeout", "8",
+			"--max-time", "50",
+			"-A", USER_AGENT,
+			"-o", archive_tmp,
+			mirror_url,
+		}
+
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = args,
+		}, function(success, res, err)
+			local tmp_info = utils.file_info(archive_tmp)
+			if success and res and res.status == 0 and tmp_info and tmp_info.size and tmp_info.size > 1000000 then
+				os.remove(archive_file)
+				local ok_rename = os.rename(archive_tmp, archive_file)
+				if ok_rename then
+					local ok_idx = build_index()
+					if ok_idx then
+						is_downloading = false
+						mp.osd_message(string.format("Archive ready: %d titles", #catalog), 2.5)
+						if on_done then on_done(true) end
+						return
+					end
 				end
 			end
-		end
 
-		os.remove(archive_tmp)
-		if #catalog > 0 then
-			if on_done then on_done(true) end
-		else
-			mp.osd_message("Failed to download online archive. Check your connection.", 3.5)
-			if on_done then on_done(false) end
-		end
-	end)
+			last_reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
+			msg.warn(string.format("Archive mirror %d/%d failed (%s): %s", idx, #donyaye_mirrors, last_reason, mirror_url))
+			os.remove(archive_tmp)
+			try_mirror(idx + 1)
+		end)
+	end
+
+	try_mirror(1)
 end
 
 -- ============================================================================
@@ -744,14 +837,27 @@ local function build_search_items(query)
 	if #matches == 0 then
 		items[#items + 1] = {
 			title = "No matching movie or series found",
-			hint = "Try fewer words or check spelling",
+			hint = "Try Film2Media backup below",
 			align = "center",
 			muted = true,
 			italic = true,
 			selectable = false,
 		}
+		items[#items + 1] = {
+			title = "Search \"" .. trimmed .. "\" on Film2Media (Backup)",
+			icon = "cloud",
+			value = "script-message archive-search-f2m " .. trimmed,
+		}
 		return items
 	end
+
+	items[#items + 1] = {
+		title = "Search \"" .. trimmed .. "\" on Film2Media (Backup)",
+		hint = "f2medx / myfilm2mx",
+		icon = "cloud",
+		value = "script-message archive-search-f2m " .. trimmed,
+		separator = true,
+	}
 
 	for _, idx in ipairs(matches) do
 		local entry = catalog[idx]
@@ -1109,7 +1215,34 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		args = args,
 	}, function(success, res, err)
 		if not success or not res or res.status ~= 0 or not res.stdout then
-			mp.osd_message("Failed to load episode list from server", 3)
+			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
+			mp.osd_message("DonyayeSerial: " .. reason, 4)
+			local fallback_items = {
+				{
+					title = "← Back to Season " .. season_num .. " Qualities",
+					icon = "arrow_back",
+					value = string.format("script-message archive-select-season %d %d", entry_idx, season_num),
+					separator = true,
+				},
+				{
+					title = "Server unreachable: " .. reason,
+					muted = true,
+					selectable = false,
+				},
+				{
+					title = "Search \"" .. entry.title .. "\" on Film2Media (Backup)",
+					hint = "f2medx / myfilm2mx",
+					icon = "cloud",
+					value = "script-message archive-search-f2m " .. entry.title,
+				},
+			}
+			local ok_f, json_f = pcall(utils.format_json, {
+				type = "online-archive-episodes",
+				title = entry.title .. " — Connection Failed",
+				items = fallback_items,
+				keep_open = false,
+			})
+			if ok_f and json_f then mp.commandv("script-message-to", "uosc", "open-menu", json_f) end
 			return
 		end
 
@@ -1159,10 +1292,322 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 end
 
 -- ============================================================================
+-- Provider 2: Film2Media Live Search & Streaming (f2medx.top / myfilm2mx.top)
+-- ============================================================================
+local function clean_f2m_title(raw)
+	local t = decode_html_entities(raw or "")
+	t = t:gsub("دانلود%s+دوبله%s+فارسی%s+فیلم%s*", "")
+	     :gsub("دانلود%s+دوبله%s+فارسی%s+سریال%s*", "")
+	     :gsub("دانلود%s+فیلم%s*", "")
+	     :gsub("دانلود%s+سریال%s*", "")
+	     :gsub("بدون%s+سانسور.*$", "")
+	     :gsub("با%s+زیرنویس%s+فارسی.*$", "")
+	     :gsub("^%s+", ""):gsub("%s+$", "")
+	return (t ~= "") and t or decode_html_entities(raw or "Untitled")
+end
+
+local function parse_f2m_media_links(html)
+	local seen = {}
+	local links = {}
+	local function add(u)
+		if not u or not u:match("^https?://") then return end
+		local clean = u:gsub("%%20", " "):gsub("%?.*$", "")
+		local ext = (clean:match("%.([a-zA-Z0-9]+)$") or ""):lower()
+		if ext ~= "mkv" and ext ~= "mp4" and ext ~= "webm" then return end
+		if seen[u] then return end
+		seen[u] = true
+		local fname = url_decode(clean:match("([^/]+)$") or clean)
+		local q = fname:match("(%d%d%d%d?p)") or "Video"
+		local codec = fname:lower():find("x265") and "x265" or (fname:lower():find("x264") and "x264" or "")
+		local audio = (u:find("/DUB/") or fname:lower():find("dubbed")) and "DUB" or "SUB"
+		local s_num, e_num = extract_ep_sort_nums(fname)
+		links[#links + 1] = {
+			url = u,
+			filename = fname,
+			quality = q,
+			codec = codec,
+			audio = audio,
+			season = s_num,
+			episode = e_num,
+		}
+	end
+	for href in html:gmatch('href="([^"]+)"') do add(href) end
+	for href in html:gmatch("href='([^']+)'") do add(href) end
+	return links
+end
+
+open_f2m_search_menu = function(initial_query, status_note, results_list)
+	local q = initial_query or f2m_last_query or ""
+	local items = {
+		{
+			title = "← Switch to DonyayeSerial (Cached)",
+			hint = #catalog > 0 and string.format("%d titles", #catalog) or "Offline",
+			icon = "swap_horiz",
+			value = "script-message archive-search",
+			separator = true,
+		}
+	}
+	if results_list and #results_list > 0 then
+		for i, r in ipairs(results_list) do
+			items[#items + 1] = {
+				title = r.display_title,
+				hint = (r.subtype == "series") and "Series • Film2Media" or "Movie • Film2Media",
+				icon = (r.subtype == "series") and "tv" or "movie",
+				value = string.format("script-message archive-f2m-select %d", i),
+			}
+		end
+	elseif q ~= "" then
+		items[#items + 1] = {
+			title = status_note or "Press Enter or type to search Film2Media...",
+			align = "center",
+			muted = true,
+			italic = true,
+			selectable = false,
+		}
+	else
+		items[#items + 1] = {
+			title = "Type movie or series name (Film2Media Live)",
+			hint = "f2medx.top / myfilm2mx.top",
+			align = "center",
+			muted = true,
+			italic = true,
+			selectable = false,
+		}
+	end
+
+	local menu_data = {
+		type = "online-archive-f2m-search",
+		title = "Film2Media Search (Backup)",
+		footnote = status_note or "Independent server • Works when DonyayeSerial is filtered",
+		search_style = "palette",
+		search_debounce = 550,
+		search_suggestion = q ~= "" and q or nil,
+		on_search = {"script-message", "archive-f2m-query"},
+		items = items,
+		keep_open = false,
+	}
+	local ok, json = pcall(utils.format_json, menu_data)
+	if ok and json then
+		local cmd = results_list and "update-menu" or "open-menu"
+		mp.commandv("script-message-to", "uosc", cmd, json)
+	end
+end
+
+fetch_f2m_search = function(query)
+	local trimmed = (query or ""):match("^%s*(.-)%s*$") or ""
+	f2m_last_query = trimmed
+	if #trimmed < 2 then
+		f2m_results = {}
+		open_f2m_search_menu(trimmed, "Type at least 2 characters...", {})
+		return
+	end
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local encoded = url_encode(trimmed)
+	local last_reason = "Film2Media unreachable"
+
+	local function try_f2m(idx)
+		if idx > #f2m_mirrors then
+			f2m_results = {}
+			open_f2m_search_menu(trimmed, last_reason, {})
+			return
+		end
+		local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=15"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, api_url },
+		}, function(success, res, err)
+			if f2m_last_query ~= trimmed then return end
+			if success and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local ok, data = pcall(utils.parse_json, res.stdout)
+				if ok and type(data) == "table" then
+					local out = {}
+					for _, row in ipairs(data) do
+						if type(row) == "table" and row.url and row.title then
+							local sub = (row.subtype == "series") and "series" or "post"
+							out[#out + 1] = {
+								display_title = clean_f2m_title(row.title),
+								url = row.url,
+								subtype = sub,
+							}
+						end
+					end
+					f2m_results = out
+					local note = (#out > 0) and string.format("%d results via %s", #out, f2m_mirrors[idx]:gsub("^https?://", "")) or "No matching title found on Film2Media"
+					open_f2m_search_menu(trimmed, note, out)
+					return
+				end
+			end
+			last_reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
+			try_f2m(idx + 1)
+		end)
+	end
+
+	try_f2m(1)
+end
+
+local function fetch_and_open_f2m_item(idx)
+	local item = f2m_results[idx]
+	if not item or not item.url then return end
+	f2m_active_title = item.display_title
+	mp.osd_message("Loading links from Film2Media: " .. item.display_title .. "...", 4)
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, item.url },
+	}, function(success, res, err)
+		if not success or not res or res.status ~= 0 or not res.stdout then
+			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
+			mp.osd_message("Film2Media: " .. reason, 4)
+			return
+		end
+
+		local links = parse_f2m_media_links(res.stdout)
+		if #links == 0 then
+			mp.osd_message("No direct video links found on this Film2Media page", 3.5)
+			return
+		end
+
+		if item.subtype ~= "series" then
+			local items = {
+				{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+			}
+			for _, l in ipairs(links) do
+				local parts = { l.quality }
+				if l.codec ~= "" then parts[#parts + 1] = l.codec end
+				parts[#parts + 1] = l.audio
+				items[#items + 1] = {
+					title = table.concat(parts, " • "),
+					hint = l.filename,
+					icon = "play_arrow",
+					value = "script-message archive-play-url " .. l.url,
+				}
+			end
+			local ok, json = pcall(utils.format_json, {
+				type = "online-archive-f2m-movie",
+				title = item.display_title,
+				footnote = "Film2Media • Direct stream",
+				items = items,
+				keep_open = false,
+			})
+			if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+			return
+		end
+
+		-- Group series episodes by Season + Quality + Audio
+		local groups = {}
+		local group_map = {}
+		for _, l in ipairs(links) do
+			local sn = l.season or 1
+			local key = string.format("S%02d|%s|%s|%s", sn, l.quality, l.codec, l.audio)
+			if not group_map[key] then
+				local label_parts = { string.format("Season %d", sn), l.quality }
+				if l.codec ~= "" then label_parts[#label_parts + 1] = l.codec end
+				label_parts[#label_parts + 1] = l.audio
+				local g = { season = sn, label = table.concat(label_parts, " • "), eps = {} }
+				group_map[key] = g
+				groups[#groups + 1] = g
+			end
+			local ep_label = (l.season and l.episode) and string.format("S%02dE%02d", l.season, l.episode) or l.filename:gsub("%.%w+$", "")
+			group_map[key].eps[#group_map[key].eps + 1] = {
+				label = ep_label,
+				filename = l.filename,
+				url = l.url,
+			}
+		end
+		table.sort(groups, function(a, b)
+			if a.season ~= b.season then return a.season < b.season end
+			return a.label < b.label
+		end)
+		for _, g in ipairs(groups) do sort_episodes_naturally(g.eps) end
+		f2m_series_groups = groups
+
+		local items = {
+			{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+		}
+		for gi, g in ipairs(groups) do
+			items[#items + 1] = {
+				title = g.label,
+				hint = string.format("%d episodes", #g.eps),
+				icon = "folder",
+				value = string.format("script-message archive-f2m-group %d", gi),
+			}
+		end
+		local ok, json = pcall(utils.format_json, {
+			type = "online-archive-f2m-seasons",
+			title = item.display_title,
+			footnote = "Film2Media • Choose season & quality",
+			items = items,
+			keep_open = false,
+		})
+		if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+	end)
+end
+
+-- ============================================================================
 -- Script Message Registrations
 -- ============================================================================
 mp.register_script_message("archive-search", function()
 	open_search_menu(last_query)
+end)
+
+mp.register_script_message("archive-search-f2m", function(...)
+	local q = table.concat({...}, " ")
+	f2m_last_query = q
+	if q ~= "" then
+		fetch_f2m_search(q)
+	else
+		open_f2m_search_menu("", nil, nil)
+	end
+end)
+
+mp.register_script_message("archive-f2m-query", function(...)
+	local args = {...}
+	local q = args[1] or ""
+	if #args > 1 and (args[#args] == "{root}" or args[#args] == "online-archive-f2m-search") then
+		table.remove(args, #args)
+		q = table.concat(args, " ")
+	end
+	fetch_f2m_search(q)
+end)
+
+mp.register_script_message("archive-f2m-select", function(idx_str)
+	local idx = tonumber(idx_str)
+	if not idx then return end
+	fetch_and_open_f2m_item(idx)
+end)
+
+mp.register_script_message("archive-f2m-group", function(gi_str)
+	local gi = tonumber(gi_str)
+	local g = gi and f2m_series_groups[gi]
+	if not g then return end
+	current_episodes = g.eps
+	local items = {
+		{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+	}
+	for ep_idx, ep in ipairs(g.eps) do
+		items[#items + 1] = {
+			title = ep.label,
+			hint = ep.filename,
+			icon = "play_arrow",
+			value = string.format("script-message archive-play-episode %d", ep_idx),
+		}
+	end
+	local ok, json = pcall(utils.format_json, {
+		type = "online-archive-f2m-episodes",
+		title = f2m_active_title .. " — " .. g.label,
+		footnote = "Click an episode to stream with full season playlist",
+		items = items,
+		keep_open = false,
+	})
+	if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
 end)
 
 mp.register_script_message("archive-search-query", function(...)

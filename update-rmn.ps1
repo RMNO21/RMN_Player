@@ -92,6 +92,9 @@ try {
         if (Test-Path "$srcConfig\mpv.conf") {
             Copy-Item "$srcConfig\mpv.conf" "$ConfigDir\mpv.conf" -Force -ErrorAction SilentlyContinue
         }
+        if (Test-Path "$srcConfig\archive-sources.json") {
+            Copy-Item "$srcConfig\archive-sources.json" "$ConfigDir\archive-sources.json" -Force -ErrorAction SilentlyContinue
+        }
         if (Test-Path "$srcConfig\rmn-icon.png") {
             Copy-Item "$srcConfig\rmn-icon.png" "$ConfigDir\rmn-icon.png" -Force -ErrorAction SilentlyContinue
         }

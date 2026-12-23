@@ -88,6 +88,7 @@ if [ -d "$SRC_CONFIG" ]; then
     [ -d "$SRC_CONFIG/script-opts" ] && cp -rf "$SRC_CONFIG/script-opts" "$CONFIG_DIR/"
     [ -f "$SRC_CONFIG/input.conf" ] && cp -f "$SRC_CONFIG/input.conf" "$CONFIG_DIR/"
     [ -f "$SRC_CONFIG/mpv.conf" ] && cp -f "$SRC_CONFIG/mpv.conf" "$CONFIG_DIR/"
+    [ -f "$SRC_CONFIG/archive-sources.json" ] && cp -f "$SRC_CONFIG/archive-sources.json" "$CONFIG_DIR/"
     if [ -f "$SRC_CONFIG/rmn-icon.png" ]; then
         cp -f "$SRC_CONFIG/rmn-icon.png" "$CONFIG_DIR/rmn-icon.png"
         ICONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"

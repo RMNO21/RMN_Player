@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.9.3",
-  "version_code": 193,
-  "release_date": "2026-12-23",
+  "version": "2.0.0",
+  "version_code": 200,
+  "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Perf: Instant GPU-scaled dashboard thumbnail & logo overlays using overlay-add dw/dh with fixed HiDPI buffers (zero ffmpeg respawns on resize or fullscreen).",
+  "changelog": "Feat: Multi-source online archive with configurable mirrors (archive-sources.json), updated DonyayeSerial mirror (dls6.fardadkhodro-host.top), Film2Media backup provider (f2medx.top / myfilm2mx.top) with live movie & series search/streaming, and accurate DNS/filter error reporting.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
