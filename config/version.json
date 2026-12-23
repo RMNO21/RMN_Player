@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "1.8.0",
-  "version_code": 180,
+  "version": "1.8.1",
+  "version_code": 181,
   "release_date": "2026-12-23",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "UI Redesign: Industrial Minimal theme across uosc player bar, categorized Overlay Menu, and native obsidian idle Home Screen with unified local & online history.",
+  "changelog": "UX: Open directly to the Home Dashboard on startup instead of auto-playing the previous video (resume with one click).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
