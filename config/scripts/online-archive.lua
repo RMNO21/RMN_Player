@@ -14,8 +14,8 @@ local DEFAULT_DONYAYE_MIRRORS = {
 	"https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js",
 }
 local DEFAULT_F2M_MIRRORS = {
-	"https://www.f2medx.top",
 	"https://www.myfilm2mx.top",
+	"https://www.f2medx.top",
 }
 local ARCHIVE_TTL_SEC = 86400 -- 24 hours
 local MAX_RESULTS = 40
@@ -133,8 +133,82 @@ local f2m_last_query = ""
 local f2m_results = {}
 local f2m_series_groups = {}
 local f2m_active_title = ""
+local f2m_active_is_series = false
+local last_play_ctx = nil
 local open_f2m_search_menu
 local fetch_f2m_search
+
+local function parse_quality_num(q)
+	if not q then return 0 end
+	local n = tonumber(tostring(q):match("(%d+)"))
+	return n or 0
+end
+
+local function extract_quality_audio(str)
+	local s = tostring(str or "")
+	local q = s:match("(%d%d%d%d?p)") or "Video"
+	local low = s:lower()
+	local audio = (s:find("/DUB/") or low:find("dubbed") or low:find("farsi.dub")) and "DUB" or "SUB"
+	return q, audio
+end
+
+local function pick_best_matching_link(links, target_q, target_audio, is_series, season, episode)
+	if not links or #links == 0 then return nil, false end
+	local pool = links
+	if is_series and season and episode then
+		local ep_matches = {}
+		for _, l in ipairs(links) do
+			if (l.season or 1) == season and (l.episode or 0) == episode then
+				ep_matches[#ep_matches + 1] = l
+			end
+		end
+		if #ep_matches > 0 then pool = ep_matches end
+	end
+
+	local t_num = parse_quality_num(target_q)
+	local best, best_score = nil, -1e9
+	for _, l in ipairs(pool) do
+		local l_q = l.quality or "Video"
+		local l_a = l.audio or "SUB"
+		local l_num = parse_quality_num(l_q)
+		local score = 0
+		if t_num > 0 and l_num == t_num then
+			score = score + 100
+		elseif t_num > 0 and l_num > 0 then
+			-- Prefer closest resolution (slight bonus for same tier rather than huge jump)
+			score = score + math.max(0, 60 - math.floor(math.abs(l_num - t_num) / 15))
+		end
+		if target_audio and l_a == target_audio then
+			score = score + 40
+		end
+		if score > best_score then
+			best_score = score
+			best = l
+		end
+	end
+	if not best then return nil, false end
+	local exact_q = (t_num > 0 and parse_quality_num(best.quality) == t_num)
+	return best, exact_q
+end
+
+local function record_play_ctx(provider, title, year, is_series, season, episode, url, filename)
+	local q, audio = extract_quality_audio((filename or "") .. " " .. (url or ""))
+	last_play_ctx = {
+		provider = provider,
+		title = title or "",
+		year = tonumber(year) or 0,
+		is_series = is_series == true,
+		season = tonumber(season),
+		episode = tonumber(episode),
+		quality = q,
+		audio = audio,
+		url = url,
+		tried_f2m = (provider == "film2media"),
+		tried_donyaye = (provider == "donyayeserial"),
+	}
+end
+
+local attempt_cross_provider_failover
 
 -- ============================================================================
 -- Text Normalization & Fuzzy Matching Engine
@@ -1453,6 +1527,7 @@ local function fetch_and_open_f2m_item(idx)
 	local item = f2m_results[idx]
 	if not item or not item.url then return end
 	f2m_active_title = item.display_title
+	f2m_active_is_series = (item.subtype == "series")
 	mp.osd_message("Loading links from Film2Media: " .. item.display_title .. "...", 4)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
@@ -1651,6 +1726,15 @@ mp.register_script_message("archive-play-episode", function(idx_str)
 	if not idx or not current_episodes or not current_episodes[idx] then return end
 	mp.commandv("script-message-to", "uosc", "close-menu")
 
+	local ep_sel = current_episodes[idx]
+	local s_num, e_num = extract_ep_sort_nums(ep_sel.filename or ep_sel.label or "")
+	if ep_sel.url and ep_sel.url:find("abrtech%.top") then
+		record_play_ctx("film2media", f2m_active_title, 0, true, s_num, e_num, ep_sel.url, ep_sel.filename)
+	else
+		local entry = current_entry_idx and catalog[current_entry_idx] or nil
+		record_play_ctx("donyayeserial", entry and entry.title or "", entry and entry.year or 0, true, s_num, e_num, ep_sel.url, ep_sel.filename)
+	end
+
 	local urls = {}
 	for i, ep in ipairs(current_episodes) do
 		if ep and ep.url and ep.url ~= "" then
@@ -1676,8 +1760,144 @@ mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
 	mp.commandv("script-message-to", "uosc", "close-menu")
+	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
+		record_play_ctx("film2media", f2m_active_title, 0, f2m_active_is_series, nil, nil, url, "")
+	else
+		local entry = current_entry_idx and catalog[current_entry_idx] or nil
+		record_play_ctx("donyayeserial", entry and entry.title or "", entry and entry.year or 0, false, nil, nil, url, "")
+	end
 	-- Forward to open-url.lua so history, resume, reconnect, and next-episode autoload apply automatically
 	mp.commandv("script-message", "open-url-load", url)
+end)
+
+attempt_cross_provider_failover = function(failed_url)
+	local ctx = last_play_ctx
+	if not ctx or not ctx.url or ctx.url ~= failed_url then return end
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+
+	-- DonyayeSerial -> Film2Media failover (with quality & episode matching)
+	if ctx.provider == "donyayeserial" and not ctx.tried_f2m then
+		ctx.tried_f2m = true
+		local q_text = ctx.title
+		if not ctx.is_series and ctx.year and ctx.year > 0 then
+			q_text = ctx.title .. " " .. tostring(ctx.year)
+		end
+		mp.osd_message("Source failed — trying Film2Media backup for " .. ctx.title .. "...", 4)
+
+		local encoded = url_encode(q_text)
+		local function try_f2m_search(idx)
+			if idx > #f2m_mirrors then
+				mp.osd_message("Backup provider also unreachable on this network", 3.5)
+				return
+			end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+					try_f2m_search(idx + 1)
+					return
+				end
+				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
+				if not parsed_ok or type(data) ~= "table" or #data == 0 then
+					mp.osd_message("No backup found on Film2Media for " .. ctx.title, 3.5)
+					return
+				end
+				-- Prefer matching subtype (series vs movie) and normalized title
+				local target_norm = normalize_text(ctx.title)
+				local chosen = nil
+				local best_s = -1
+				for _, row in ipairs(data) do
+					if type(row) == "table" and row.url and row.title then
+						local is_s = (row.subtype == "series")
+						local rn = normalize_text(decode_html_entities(row.title))
+						local sc = 0
+						if is_s == ctx.is_series then sc = sc + 50 end
+						if target_norm ~= "" and rn:find(target_norm, 1, true) then sc = sc + 50 end
+						if sc > best_s then best_s = sc; chosen = row end
+					end
+				end
+				if not chosen then return end
+
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, chosen.url },
+				}, function(ok2, res2)
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then return end
+					local links = parse_f2m_media_links(res2.stdout)
+					local best, exact_q = pick_best_matching_link(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode)
+					if not best then
+						mp.osd_message("No compatible backup stream found on Film2Media", 3.5)
+						return
+					end
+					ctx.url = best.url
+					ctx.provider = "film2media"
+					if exact_q then
+						mp.osd_message(string.format("Switched to Film2Media (%s • %s)", best.quality, best.audio), 3.5)
+					else
+						mp.osd_message(string.format("Switched to Film2Media (%s unavailable → closest: %s • %s)", ctx.quality, best.quality, best.audio), 4.5)
+					end
+					mp.commandv("script-message", "open-url-load", best.url)
+				end)
+			end)
+		end
+		try_f2m_search(1)
+		return
+	end
+
+	-- Film2Media -> DonyayeSerial failover (local catalog lookup, with quality & episode matching)
+	if ctx.provider == "film2media" and not ctx.tried_donyaye and #catalog > 0 then
+		ctx.tried_donyaye = true
+		local matches = search_catalog(ctx.title, 5)
+		local picked = nil
+		for _, cidx in ipairs(matches) do
+			local e = catalog[cidx]
+			if e and (e.type == "series") == ctx.is_series then
+				picked = cidx; break
+			end
+		end
+		if not picked then return end
+		local entry = catalog[picked]
+		local slice = read_detail_slice(entry.detail_pos)
+		if not slice then return end
+
+		if not ctx.is_series then
+			local mlinks = parse_movie_links(slice)
+			local cand = {}
+			for _, l in ipairs(mlinks) do
+				local q, a = extract_quality_audio((l.label or "") .. " " .. (l.url or ""))
+				cand[#cand + 1] = { url = l.url, quality = q, audio = a }
+			end
+			local best, exact_q = pick_best_matching_link(cand, ctx.quality, ctx.audio, false, nil, nil)
+			if best then
+				ctx.url = best.url
+				ctx.provider = "donyayeserial"
+				if exact_q then
+					mp.osd_message(string.format("Switched to DonyayeSerial (%s • %s)", best.quality, best.audio), 3.5)
+				else
+					mp.osd_message(string.format("Switched to DonyayeSerial (%s unavailable → closest: %s • %s)", ctx.quality, best.quality, best.audio), 4.5)
+				end
+				mp.commandv("script-message", "open-url-load", best.url)
+			end
+		else
+			mp.osd_message("Switched to DonyayeSerial backup — choose season/episode", 3.5)
+			open_series_seasons(picked)
+		end
+	end
+end
+
+mp.register_script_message("archive-stream-failed", function(...)
+	local failed_url = table.concat({...}, " ")
+	if failed_url == "" then return end
+	attempt_cross_provider_failover(failed_url)
 end)
 
 mp.register_script_message("archive-refresh", function()

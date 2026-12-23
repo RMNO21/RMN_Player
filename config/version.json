@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.0.0",
-  "version_code": 200,
+  "version": "2.0.1",
+  "version_code": 201,
   "release_date": "2026-12-24",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Multi-source online archive with configurable mirrors (archive-sources.json), updated DonyayeSerial mirror (dls6.fardadkhodro-host.top), Film2Media backup provider (f2medx.top / myfilm2mx.top) with live movie & series search/streaming, and accurate DNS/filter error reporting.",
+  "changelog": "Feat: Automatic cross-provider stream failover on failed attempts with smart exact/closest quality & audio matching, faster myfilm2mx.top priority, and recorded donyayeserial-new1.top/donyayeserial.com web mirrors.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }

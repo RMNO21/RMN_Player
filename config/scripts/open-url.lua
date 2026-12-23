@@ -1727,6 +1727,10 @@ mp.register_event("end-file", function(event)
 
 		if is_drop then
 			stop_loading_monitor()
+			if event.reason == "error" and (stream_pos or 0) < 5 then
+				-- Give online-archive.lua a chance to switch to a backup provider immediately (with quality matching)
+				mp.commandv("script-message", "archive-stream-failed", stream_url)
+			end
 			trigger_auto_reconnect(stream_url, stream_pos, event.reason)
 			return
 		end
