@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.5",
-  "version_code": 215,
-  "release_date": "2026-12-24",
+  "version": "2.1.6",
+  "version_code": 216,
+  "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Auto-infer failover context from Dashboard/History/URL playback so cross-provider stream switching works everywhere, not just from the Archive menu.",
+  "changelog": "Feat: Bind middle mouse button (MBTN_MID) to toggle fullscreen.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
