@@ -55,7 +55,7 @@
         <img src="https://img.shields.io/badge/Download-Linux%20Package%20(.deb)-E95420?style=for-the-badge&logo=ubuntu" alt="Download Linux .deb" />
       </a>
     </td>
-    <td>Native desktop integration, icon &amp; <code>StartupWMClass</code>, auto-seeds user config on first launch: <code>sudo apt install ./rmn-player_3.0.0_amd64.deb</code></td>
+    <td>Native desktop integration, icon &amp; <code>StartupWMClass</code>, auto-seeds user config on first launch: <code>sudo apt install ./rmn-player_3.1.0_amd64.deb</code></td>
   </tr>
 </table>
 
@@ -89,6 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/RMNO21/RMN_Player/main/install.sh |
 | :--- | :--- |
 | **Industrial Minimal Home Dashboard** | Clean startup screen with your logo, hero last-played thumbnail (zero-bandwidth frame capture), smart **`Next Episode`** button, scrollable history with keyboard navigation (`↑/↓/Enter`), and one-click row deletion. |
 | **Unified Multi-Source Online Archive** | Search movies &amp; TV series (`Ctrl+F`) across cached and live sources simultaneously with typo-tolerant matching, **`All / Movies / Series`** filtering, automatic mirror refresh from GitHub, and silent cross-provider failover. |
+| **Discover &amp; `NEW EP` Badges** | Lightweight **`Discover`** tab on the Home Dashboard with a 5-card GPU-scaled poster carousel (**New Movies**, **Updated Series**, **Top Rated IMDb**), year filter, and automatic **`NEW EP`** badges for your watched series. |
 | **Smart Season Playlists &amp; Deduplication** | Automatically loads clean full-season playlists (one entry per episode matching your chosen quality, codec &amp; audio), persists playlists across restarts, and shows a minimal 15-second **`Next episode`** countdown. |
 | **Smart Progressive Stream Cache** | Saves bandwidth with `curl -C -` progressive caching (**Network Saving** default &amp; **Space Saving** modes), fast `HTTP 404` rejection, instant hot-switching when seeking past downloaded bytes, and cache size/clear controls. |
 | **Smart Subtitles &amp; Persian Downloader** | Auto-attaches matching `.srt`/`.ass`/`.vtt` subtitles from HTTP directories, includes a built-in OpenSubtitles Persian/English downloader, and persists font, size, and position across sessions. |

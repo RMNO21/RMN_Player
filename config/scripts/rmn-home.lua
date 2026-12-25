@@ -59,6 +59,11 @@ local logo_png = config_dir .. "/rmn-icon.png"
 local logo_bgra = thumb_dir .. "/logo_icon.bgra"
 local THUMB_OVERLAY_ID = 50
 local LOGO_OVERLAY_ID = 51
+local POSTER_OVERLAY_BASE = 52 -- IDs 52..56 for up to 5 visible Discover poster cards
+local POSTER_BUF_W = 180       -- 3:4 portrait, ~172 KB each, GPU-scaled via overlay-add dw/dh
+local POSTER_BUF_H = 240
+local MAX_CACHED_POSTERS = 15
+local poster_dir = thumb_dir .. "/posters"
 local THUMB_BUF_W = 624 -- exact 2x HiDPI of 312x163 hero poster slot (GPU-scaled via overlay-add dw/dh)
 local THUMB_BUF_H = 326
 local LOGO_BUF_SIZE = 64 -- crisp fixed square buffer (GPU-scaled via overlay-add dw/dh)
@@ -72,7 +77,13 @@ local pressed_id = nil
 local recent_items = {}
 local scroll_offset = 0
 local selected_row = 0 -- 0 = Hero card, 1..N = Recent History rows
-local app_version = "3.0.0"
+local active_tab = "home"       -- "home" | "discover"
+local discover_cat = "movies"   -- "movies" | "series" | "top"
+local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
+local discover_page = 0
+local discover_cache = { updated_at = 0, movies = {}, series = {}, top = {} }
+local poster_slots = {}
+local app_version = "3.1.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -135,6 +146,189 @@ end
 
 local function remove_logo_overlay()
     pcall(mp.commandv, "overlay-remove", LOGO_OVERLAY_ID)
+end
+
+local function remove_all_poster_overlays()
+    for i = 0, 4 do
+        pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + i)
+    end
+end
+
+local function ensure_poster_dir()
+    local info = utils.file_info(poster_dir)
+    if not info or not info.is_dir then
+        pcall(function()
+            if is_windows() then
+                os.execute('mkdir "' .. poster_dir:gsub("/", "\\") .. '" 2>nul')
+            else
+                os.execute('mkdir -p "' .. poster_dir .. '" 2>/dev/null')
+            end
+        end)
+    end
+end
+
+local function prune_poster_cache()
+    local files = utils.readdir(poster_dir, "files")
+    if not files then return end
+    local bgra_files = {}
+    for _, fn in ipairs(files) do
+        if fn:match("%.bgra$") then
+            local p = poster_dir .. "/" .. fn
+            local info = utils.file_info(p)
+            bgra_files[#bgra_files + 1] = { path = p, mtime = (info and info.mtime) or 0 }
+        end
+    end
+    if #bgra_files <= MAX_CACHED_POSTERS then return end
+    table.sort(bgra_files, function(a, b) return a.mtime < b.mtime end)
+    for i = 1, (#bgra_files - MAX_CACHED_POSTERS) do
+        pcall(os.remove, bgra_files[i].path)
+    end
+end
+
+local function hash_short_url(url)
+    local h1, h2 = 5381, 2166136261
+    for i = 1, #url do
+        local b = url:byte(i)
+        h1 = (h1 * 33 + b) % 4294967296
+        h2 = (h2 * 16777619 + b) % 4294967296
+    end
+    return string.format("%08x%08x", h1, h2)
+end
+
+local function apply_poster_overlay(slot_idx)
+    local st = poster_slots[slot_idx]
+    local oid = POSTER_OVERLAY_BASE + slot_idx - 1
+    if not active or active_tab ~= "discover" or not st or not st.ready or not st.bgra then
+        pcall(mp.commandv, "overlay-remove", oid)
+        return
+    end
+    local menu_open = mp.get_property_native("user-data/uosc/menu/type")
+    if menu_open and menu_open ~= "" then
+        pcall(mp.commandv, "overlay-remove", oid)
+        return
+    end
+    local info = utils.file_info(st.bgra)
+    if not info or not info.is_file or (info.size or 0) < (POSTER_BUF_W * POSTER_BUF_H * 4) then
+        pcall(mp.commandv, "overlay-remove", oid)
+        return
+    end
+    pcall(mp.commandv, "overlay-add", oid,
+        math.floor(st.x), math.floor(st.y),
+        st.bgra, 0, "bgra",
+        POSTER_BUF_W, POSTER_BUF_H, POSTER_BUF_W * 4,
+        math.floor(st.w), math.floor(st.h))
+end
+
+local function request_poster_slot(slot_idx, poster_url, x, y, w, h)
+    local oid = POSTER_OVERLAY_BASE + slot_idx - 1
+    if not poster_url or poster_url == "" or not poster_url:match("^https?://") then
+        poster_slots[slot_idx] = nil
+        pcall(mp.commandv, "overlay-remove", oid)
+        return
+    end
+    local key = hash_short_url(poster_url)
+    local bgra_path = poster_dir .. "/" .. key .. ".bgra"
+    local cur = poster_slots[slot_idx]
+    if cur and cur.key == key then
+        cur.x, cur.y, cur.w, cur.h = x, y, w, h
+        if cur.ready then
+            apply_poster_overlay(slot_idx)
+        end
+        return
+    end
+
+    local st = { key = key, bgra = bgra_path, ready = false, extracting = false, x = x, y = y, w = w, h = h }
+    poster_slots[slot_idx] = st
+
+    local info = utils.file_info(bgra_path)
+    if info and info.is_file and (info.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
+        st.ready = true
+        apply_poster_overlay(slot_idx)
+        return
+    end
+
+    pcall(mp.commandv, "overlay-remove", oid)
+    ensure_poster_dir()
+    st.extracting = true
+    local tmp_img = poster_dir .. "/" .. key .. ".img"
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
+
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stderr = false,
+        args = { curl_bin, "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
+    }, function(ok, res)
+        local img_info = utils.file_info(tmp_img)
+        if not ok or not res or res.status ~= 0 or not img_info or (img_info.size or 0) < 500 then
+            pcall(os.remove, tmp_img)
+            st.extracting = false
+            return
+        end
+
+        local vf = string.format("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", POSTER_BUF_W, POSTER_BUF_H, POSTER_BUF_W, POSTER_BUF_H)
+        mp.command_native_async({
+            name = "subprocess",
+            playback_only = false,
+            capture_stderr = false,
+            args = { ffmpeg_bin, "-y", "-loglevel", "error", "-i", tmp_img, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", bgra_path },
+        }, function(ok2, res2)
+            local binfo = utils.file_info(bgra_path)
+            if ok2 and res2 and res2.status == 0 and binfo and (binfo.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
+                pcall(os.remove, tmp_img)
+                st.extracting = false
+                st.ready = true
+                prune_poster_cache()
+                if poster_slots[slot_idx] == st and active and active_tab == "discover" then
+                    apply_poster_overlay(slot_idx)
+                end
+            elseif is_windows() then
+                local src_win = tmp_img:gsub("/", "\\"):gsub("'", "''")
+                local dst_win = bgra_path:gsub("/", "\\"):gsub("'", "''")
+                local ps = string.format([[
+Add-Type -AssemblyName System.Drawing
+$src = [System.Drawing.Bitmap]::FromFile('%s')
+$tw = %d; $th = %d
+$scale = [Math]::Max($tw / $src.Width, $th / $src.Height)
+$nw = [int][Math]::Ceiling($src.Width * $scale)
+$nh = [int][Math]::Ceiling($src.Height * $scale)
+$ox = [int](($tw - $nw) / 2); $oy = [int](($th - $nh) / 2)
+$dst = New-Object System.Drawing.Bitmap($tw, $th, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$g = [System.Drawing.Graphics]::FromImage($dst)
+$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+$g.DrawImage($src, $ox, $oy, $nw, $nh)
+$g.Dispose(); $src.Dispose()
+$rect = New-Object System.Drawing.Rectangle(0, 0, $tw, $th)
+$data = $dst.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$bytes = New-Object byte[] ($tw * $th * 4)
+[System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+$dst.UnlockBits($data); $dst.Dispose()
+[System.IO.File]::WriteAllBytes('%s', $bytes)
+]], src_win, POSTER_BUF_W, POSTER_BUF_H, dst_win)
+                mp.command_native_async({
+                    name = "subprocess",
+                    playback_only = false,
+                    capture_stderr = false,
+                    args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps },
+                }, function(ok3, res3)
+                    pcall(os.remove, tmp_img)
+                    st.extracting = false
+                    local binfo3 = utils.file_info(bgra_path)
+                    if ok3 and res3 and res3.status == 0 and binfo3 and (binfo3.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
+                        st.ready = true
+                        prune_poster_cache()
+                        if poster_slots[slot_idx] == st and active and active_tab == "discover" then
+                            apply_poster_overlay(slot_idx)
+                        end
+                    end
+                end)
+            else
+                pcall(os.remove, tmp_img)
+                st.extracting = false
+            end
+        end)
+    end)
 end
 
 local function apply_logo_overlay()
@@ -718,6 +912,44 @@ local function load_state()
     local max_idx = math.max(0, #recent_items - 1)
     if selected_row > max_idx then selected_row = max_idx end
     if scroll_offset > math.max(0, max_idx - 1) then scroll_offset = math.max(0, max_idx - 1) end
+
+    -- Load Discover caches (movies, updated series, top rated) and mark watched series with NEW EP
+    local dc = read_json(thumb_dir .. "/discover_cache.json")
+    if dc then
+        discover_cache.updated_at = tonumber(dc.updated_at) or 0
+        discover_cache.movies = (type(dc.movies) == "table") and dc.movies or {}
+        discover_cache.series = (type(dc.series) == "table") and dc.series or {}
+    end
+    local tr = read_json(thumb_dir .. "/top_rated_cache.json")
+    discover_cache.top = (type(tr) == "table") and tr or {}
+
+    if #discover_cache.series > 0 then
+        local upd_map = {}
+        for _, s_item in ipairs(discover_cache.series) do
+            if type(s_item) == "table" and s_item.title and (tonumber(s_item.modified_ts) or 0) > 0 then
+                local nt = s_item.title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
+                if #nt >= 3 then upd_map[nt] = s_item end
+            end
+        end
+        for _, it in ipairs(recent_items) do
+            if it.season and it.episode then
+                local nt = it.title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
+                local match = upd_map[nt]
+                if not match and #nt >= 4 then
+                    for k, v in pairs(upd_map) do
+                        if k:find(nt, 1, true) and math.abs(#k - #nt) <= 2 then
+                            match = v; break
+                        end
+                    end
+                end
+                if match and (tonumber(match.modified_ts) or 0) > (it.updated_at or 0) then
+                    it.has_new_ep = true
+                    it.new_ep_url = match.url
+                    it.new_ep_title = match.title
+                end
+            end
+        end
+    end
 end
 
 local function remove_history_item(item)
@@ -821,6 +1053,7 @@ render = function(menu_type_override)
     if menu_open and menu_open ~= "" then
         remove_thumb_overlay()
         remove_logo_overlay()
+        remove_all_poster_overlays()
         overlay.data = ""
         overlay:update()
         return
@@ -885,10 +1118,23 @@ render = function(menu_type_override)
     -- Minimal icon-first left rail
     local ry = top_h + 24 * s
     local nav_items = {
-        { id = "nav_home",    label = "⌂   Home",    hint = "",   active = true,  fn = function() end },
-        { id = "nav_archive", label = "⌕   Archive", hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
-        { id = "nav_url",     label = "☁   Stream",  hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
-        { id = "nav_file",    label = "▤   Open",    hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
+        { id = "nav_home",     label = "⌂   Home",     hint = "",   active = (active_tab == "home"), fn = function()
+            active_tab = "home"
+            remove_all_poster_overlays()
+            render()
+        end },
+        { id = "nav_discover", label = "✦   Discover", hint = "",   active = (active_tab == "discover"), fn = function()
+            active_tab = "discover"
+            discover_page = 0
+            remove_thumb_overlay()
+            if #discover_cache.movies == 0 and #discover_cache.series == 0 then
+                mp.commandv("script-message", "archive-discover-refresh")
+            end
+            render()
+        end },
+        { id = "nav_archive",  label = "⌕   Archive",  hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
+        { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
+        { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
     }
     for _, n in ipairs(nav_items) do
         local is_h = (hover_id == n.id)
@@ -934,6 +1180,154 @@ render = function(menu_type_override)
     local cw = ww - rail_w - 72 * s
     local cy = top_h + 28 * s
 
+    if active_tab == "discover" then
+        remove_thumb_overlay()
+        -- Top Discover Filter Bar
+        local pill_y = cy
+        local pill_h = 34 * s
+        draw_button(out, s, "disc_cat_movies", cx, pill_y, 128 * s, pill_h, "New Movies", discover_cat == "movies", function()
+            discover_cat = "movies"; discover_page = 0; render()
+        end, 12)
+        draw_button(out, s, "disc_cat_series", cx + 136 * s, pill_y, 142 * s, pill_h, "Updated Series", discover_cat == "series", function()
+            discover_cat = "series"; discover_page = 0; render()
+        end, 12)
+        draw_button(out, s, "disc_cat_top", cx + 286 * s, pill_y, 114 * s, pill_h, "★ Top Rated", discover_cat == "top", function()
+            discover_cat = "top"; discover_page = 0; render()
+        end, 12)
+        local yr_label = (discover_year == "all") and "Year: All" or ("Year: " .. discover_year)
+        draw_button(out, s, "disc_year", cx + 408 * s, pill_y, 98 * s, pill_h, yr_label, discover_year ~= "all", function()
+            if discover_year == "all" then discover_year = "2026"
+            elseif discover_year == "2026" then discover_year = "2025"
+            elseif discover_year == "2025" then discover_year = "2024"
+            else discover_year = "all" end
+            discover_page = 0
+            render()
+        end, 11.5)
+
+        draw_icon_btn(out, s, "disc_prev", cx + cw - 118 * s, pill_y, 34 * s, pill_h, "‹", C.btn_hover, function()
+            discover_page = math.max(0, discover_page - 1); render()
+        end)
+        draw_icon_btn(out, s, "disc_next", cx + cw - 78 * s, pill_y, 34 * s, pill_h, "›", C.btn_hover, function()
+            discover_page = discover_page + 1; render()
+        end)
+        draw_icon_btn(out, s, "disc_refresh", cx + cw - 36 * s, pill_y, 34 * s, pill_h, "↻", C.btn_hover, function()
+            mp.osd_message("Refreshing latest releases...", 2)
+            mp.commandv("script-message", "archive-discover-refresh")
+        end)
+
+        cy = cy + pill_h + 20 * s
+
+        -- Build filtered discover list
+        local src_list = (discover_cat == "series") and discover_cache.series
+            or ((discover_cat == "top") and discover_cache.top or discover_cache.movies)
+        local filtered = {}
+        local yr_num = tonumber(discover_year)
+        for _, it in ipairs(src_list or {}) do
+            if not yr_num or (tonumber(it.year) or 0) == yr_num then
+                filtered[#filtered + 1] = it
+            end
+        end
+
+        local function open_disc_item(it)
+            if not it then return end
+            if discover_cat == "top" and it.idx then
+                mp.commandv("script-message", "archive-select-item", tostring(it.idx))
+            elseif it.url then
+                mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")
+            end
+        end
+
+        if #filtered == 0 then
+            remove_all_poster_overlays()
+            draw_box(out, cx, cy, cw, 220 * s, C.card, C.border, 6 * s, hair)
+            draw_text(out, cx + cw / 2, cy + 110 * s, "Loading latest releases...", 15 * s, C.muted, 5, false)
+        else
+            local card_count = 5
+            local max_page = math.max(0, #filtered - card_count)
+            if discover_page > max_page then discover_page = max_page end
+            local gap = 14 * s
+            local card_w = (cw - gap * (card_count - 1)) / card_count
+            local poster_h = math.min(265 * s, card_w * 4 / 3)
+            local foot_h = 54 * s
+            local card_h = poster_h + foot_h
+
+            for slot = 1, card_count do
+                local item = filtered[discover_page + slot]
+                local card_x = cx + (slot - 1) * (card_w + gap)
+                if item then
+                    local cid = "disc_card_" .. slot
+                    local is_h = (hover_id == cid)
+                    draw_box(out, card_x, cy, card_w, card_h, C.card, is_h and C.accent or C.border, 6 * s, is_h and (1.5 * s) or hair)
+                    draw_box(out, card_x + 1 * s, cy + 1 * s, card_w - 2 * s, poster_h - 1 * s, C.poster, nil, 4 * s)
+
+                    -- Clean fallback typography (covered when poster overlay loads)
+                    local badge_txt = (item.rating and item.rating > 0) and string.format("★ %.1f", item.rating)
+                        or ((item.year and item.year > 0) and tostring(item.year) or (item.subtype == "series" and "TV" or "FILM"))
+                    draw_text(out, card_x + card_w / 2, cy + poster_h / 2, badge_txt, 16 * s, C.dim, 5, true)
+
+                    if item.poster and item.poster ~= "" then
+                        request_poster_slot(slot, item.poster, card_x + 2 * s, cy + 2 * s, card_w - 4 * s, poster_h - 4 * s)
+                    else
+                        poster_slots[slot] = nil
+                        pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + slot - 1)
+                    end
+
+                    local short_title = tostring(item.title or "Untitled")
+                    if #short_title > 20 then
+                        local cut = 18
+                        while cut > 1 and short_title:byte(cut + 1) and short_title:byte(cut + 1) >= 128 and short_title:byte(cut + 1) < 192 do
+                            cut = cut - 1
+                        end
+                        short_title = short_title:sub(1, cut) .. ".."
+                    end
+                    draw_text(out, card_x + 10 * s, cy + poster_h + 19 * s, short_title, 12.5 * s, C.text, 4, true)
+                    local sub_parts = {}
+                    if item.year and item.year > 0 then sub_parts[#sub_parts + 1] = tostring(item.year) end
+                    if item.rating and item.rating > 0 then
+                        sub_parts[#sub_parts + 1] = string.format("★ %.1f", item.rating)
+                    elseif item.date and item.date ~= "" then
+                        sub_parts[#sub_parts + 1] = item.date
+                    end
+                    draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, C.muted, 4, false)
+                    add_hitbox(cid, card_x, cy, card_w, card_h, function() open_disc_item(item) end)
+                else
+                    poster_slots[slot] = nil
+                    pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + slot - 1)
+                end
+            end
+
+            cy = cy + card_h + 22 * s
+
+            -- Secondary sleek list rows below the 5-card carousel
+            local row_h = 46 * s
+            local rgap = 8 * s
+            local list_start = discover_page + card_count + 1
+            local max_rows = math.max(0, math.min(#filtered - list_start + 1, math.floor((wh - cy - 16 * s) / (row_h + rgap))))
+            for r = 1, max_rows do
+                local it = filtered[list_start + r - 1]
+                if not it then break end
+                local rid = "disc_row_" .. r
+                local is_h = (hover_id == rid)
+                draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
+                local tag = (it.subtype == "series") and "TV" or "FILM"
+                draw_box(out, cx + 12 * s, cy + 11 * s, 40 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
+                draw_text(out, cx + 32 * s, cy + 23 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
+                draw_text(out, cx + 64 * s, cy + 23 * s, it.title or "Untitled", 13.5 * s, C.text, 4, true)
+                local rhint = (it.rating and it.rating > 0) and string.format("★ %.1f", it.rating) or (it.date or "")
+                draw_text(out, cx + cw - 52 * s, cy + 23 * s, rhint, 11.5 * s, C.muted, 6, false)
+                draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
+                add_hitbox(rid, cx, cy, cw, row_h, function() open_disc_item(it) end)
+                cy = cy + row_h + rgap
+            end
+        end
+
+        overlay.data = table.concat(out, "\n")
+        overlay:update()
+        return
+    end
+
+    remove_all_poster_overlays()
+
     -- Featured 2-Column Hero Card (zero verbose text)
     local hero = recent_items[1]
     local card_h = 200 * s
@@ -966,6 +1360,13 @@ render = function(menu_type_override)
         local rx = px + pw + 28 * s
         local rw = cx + cw - rx - 24 * s
         draw_text(out, rx, cy + 28 * s, hero.tag .. "  " .. hero.badge, 12 * s, C.accent, 7, true)
+        if hero.has_new_ep then
+            draw_box(out, rx + 96 * s, cy + 19 * s, 58 * s, 20 * s, C.accent_dim, C.accent, 3 * s, hair)
+            draw_text(out, rx + 125 * s, cy + 29 * s, "NEW EP", 9.5 * s, C.accent, 5, true)
+            add_hitbox("hero_new_ep", rx + 96 * s, cy + 19 * s, 58 * s, 20 * s, function()
+                mp.commandv("script-message", "archive-open-f2m-url", "series", hero.new_ep_url, hero.new_ep_title or hero.title)
+            end)
+        end
         draw_text(out, rx + rw, cy + 28 * s, time_label, 12 * s, hero.completed and C.success or C.muted, 9, false)
         draw_text(out, rx, cy + 56 * s, hero.title, 28 * s, C.text, 7, true)
 
@@ -1049,7 +1450,7 @@ render = function(menu_type_override)
                 or (it.dur > 0 and string.format("%s / %s", fmt_time(it.pos), fmt_time(it.dur)) or fmt_time(it.pos))
 
             draw_text(out, cx + 58 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
-            draw_text(out, cx + 58 * s, cy + 39 * s, it.badge, 11 * s, C.muted, 4, false)
+            draw_text(out, cx + 58 * s, cy + 39 * s, it.has_new_ep and (it.badge .. "  •  NEW EP") or it.badge, 11 * s, it.has_new_ep and C.accent or C.muted, 4, it.has_new_ep == true)
             draw_text(out, cx + list_w - 114 * s, cy + 28 * s, t_str, 12 * s, it.completed and C.success or C.muted, 6, false)
             draw_icon_btn(out, s, rid .. "_rm", cx + list_w - 96 * s, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
                 remove_history_item(it)
@@ -1138,6 +1539,11 @@ end
 
 local function on_wheel(delta)
     if not active then return end
+    if active_tab == "discover" then
+        discover_page = math.max(0, discover_page + delta)
+        render()
+        return
+    end
     local total_rows = math.max(0, #recent_items - 1)
     if total_rows <= 0 then return end
     scroll_offset = math.max(0, math.min(total_rows - 1, scroll_offset + delta))
@@ -1208,6 +1614,7 @@ local function set_active(on)
         unbind_keys()
         remove_thumb_overlay()
         remove_logo_overlay()
+        remove_all_poster_overlays()
         overlay.data = ""
         overlay:remove()
         disable_uosc_player_ui(false)
@@ -1232,6 +1639,7 @@ mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
     if menu_type and menu_type ~= "" then
         remove_thumb_overlay()
         remove_logo_overlay()
+        remove_all_poster_overlays()
         overlay.data = ""
         overlay:update()
     else

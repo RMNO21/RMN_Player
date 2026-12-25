@@ -182,6 +182,16 @@ local last_play_ctx = nil
 local unified_f2m_query = ""
 local unified_f2m_items = {}
 local unified_f2m_timer = nil
+local discover_cache_file = archive_dir .. "/discover_cache.json"
+local top_rated_cache_file = archive_dir .. "/top_rated_cache.json"
+local DISCOVER_TTL_SEC = 1800 -- 30 minutes
+local is_fetching_discover = false
+local discover_data = { updated_at = 0, movies = {}, series = {} }
+local fetch_discover_feeds
+local open_discover_menu
+local write_top_rated_cache
+local fetch_and_open_f2m_direct
+
 local open_f2m_search_menu
 local fetch_f2m_search
 local clean_f2m_title
@@ -623,6 +633,7 @@ local function build_index()
 		local year, p5 = read_js_number(raw, p4)
 		local rating, p6 = read_js_number(raw, p5)
 		local votes, p7 = read_js_number(raw, p6)
+		if rating and (rating < 0 or rating > 10) then rating = 0 end
 
 		p7 = skip_ws_and_comma(raw, p7)
 		if imdb and mtype and title and raw:byte(p7) == 123 then -- '{'
@@ -661,6 +672,7 @@ local function build_index()
 
 	msg.info(string.format("Online archive indexed %d titles (%d movies, %d series) in %.2fs",
 		#catalog, movie_count, series_count, mp.get_time() - t0))
+	if write_top_rated_cache then pcall(write_top_rated_cache) end
 	return #catalog > 0
 end
 
@@ -937,6 +949,25 @@ local function build_search_items(query)
 			muted = true,
 			italic = true,
 			selectable = false,
+		}
+		items[#items + 1] = {
+			title = "✦  New Movies",
+			hint = "Latest releases",
+			icon = "movie",
+			value = "script-message archive-discover movies",
+		}
+		items[#items + 1] = {
+			title = "✦  Updated Series",
+			hint = "New episodes",
+			icon = "tv",
+			value = "script-message archive-discover series",
+		}
+		items[#items + 1] = {
+			title = "★  Top Rated (IMDb)",
+			hint = "Instant offline list",
+			icon = "star",
+			value = "script-message archive-discover top",
+			separator = true,
 		}
 		items[#items + 1] = {
 			title = "Refresh Archive Index",
@@ -1682,9 +1713,13 @@ fetch_f2m_search = function(query, force_open)
 	try_f2m(1)
 end
 
-local function fetch_and_open_f2m_item(idx)
-	local item = f2m_results[idx]
-	if not item or not item.url then return end
+fetch_and_open_f2m_direct = function(subtype, url, display_title)
+	if not url or url == "" then return end
+	local item = {
+		display_title = (display_title and display_title ~= "") and display_title or "Online Stream",
+		url = url,
+		subtype = (subtype == "series") and "series" or "post",
+	}
 	f2m_active_title = item.display_title
 	f2m_active_is_series = (item.subtype == "series")
 	mp.osd_message("Loading " .. item.display_title .. "...", 3)
@@ -1712,7 +1747,7 @@ local function fetch_and_open_f2m_item(idx)
 
 		if item.subtype ~= "series" then
 			local items = {
-				{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+				{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
 			}
 			for _, l in ipairs(links) do
 				local parts = { l.quality }
@@ -1728,7 +1763,7 @@ local function fetch_and_open_f2m_item(idx)
 			local ok, json = pcall(utils.format_json, {
 				type = "online-archive-f2m-movie",
 				title = item.display_title,
-				footnote = "Film2Media • Direct stream",
+				footnote = "Direct stream",
 				items = items,
 				keep_open = false,
 			})
@@ -1736,7 +1771,6 @@ local function fetch_and_open_f2m_item(idx)
 			return
 		end
 
-		-- Group series episodes by Season + Quality + Audio
 		local groups = {}
 		local group_map = {}
 		for _, l in ipairs(links) do
@@ -1769,7 +1803,7 @@ local function fetch_and_open_f2m_item(idx)
 		f2m_series_groups = groups
 
 		local items = {
-			{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
 		}
 		for gi, g in ipairs(groups) do
 			items[#items + 1] = {
@@ -1782,12 +1816,18 @@ local function fetch_and_open_f2m_item(idx)
 		local ok, json = pcall(utils.format_json, {
 			type = "online-archive-f2m-seasons",
 			title = item.display_title,
-			footnote = "Film2Media • Choose season & quality",
+			footnote = "Choose season & quality",
 			items = items,
 			keep_open = false,
 		})
 		if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
 	end)
+end
+
+local function fetch_and_open_f2m_item(idx)
+	local item = f2m_results[idx]
+	if not item or not item.url then return end
+	fetch_and_open_f2m_direct(item.subtype, item.url, item.display_title)
 end
 
 -- ============================================================================
@@ -2145,11 +2185,319 @@ mp.register_script_message("archive-refresh", function()
 	end, true)
 end)
 
+-- ============================================================================
+-- Discover Feed Engine (New Movies / Updated Series / Top Rated)
+-- ============================================================================
+local function parse_iso_timestamp(iso)
+	if type(iso) ~= "string" then return 0 end
+	local y, mo, d, h, mi, s = iso:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)")
+	if not y then return 0 end
+	local ok, ts = pcall(os.time, {
+		year = tonumber(y), month = tonumber(mo), day = tonumber(d),
+		hour = tonumber(h), min = tonumber(mi), sec = tonumber(s),
+	})
+	return (ok and ts) or 0
+end
+
+local function load_discover_cache()
+	local f = io.open(discover_cache_file, "r")
+	if not f then return end
+	local raw = f:read("*a")
+	f:close()
+	local ok, data = pcall(utils.parse_json, raw)
+	if ok and type(data) == "table" then
+		discover_data = {
+			updated_at = tonumber(data.updated_at) or 0,
+			movies = (type(data.movies) == "table") and data.movies or {},
+			series = (type(data.series) == "table") and data.series or {},
+		}
+	end
+end
+
+local function save_discover_cache()
+	ensure_archive_dir()
+	local ok, s = pcall(utils.format_json, discover_data)
+	if ok and s then
+		local f = io.open(discover_cache_file, "w")
+		if f then f:write(s); f:close() end
+	end
+end
+
+local function extract_display_title(raw_title)
+	local t = clean_f2m_title(raw_title)
+	local year = tonumber(t:match("(20%d%d)") or t:match("(19%d%d)")) or 0
+	-- Strip Persian/non-ASCII title prefix when an English title follows (improves card fit & NEW EP matching)
+	local first_en = t:find("[A-Za-z]")
+	if first_en and first_en > 1 then
+		local en = t:sub(first_en):gsub("^%s+", ""):gsub("%s+$", "")
+		if #en >= 2 then t = en end
+	end
+	if year > 0 then
+		t = t:gsub("%s*" .. tostring(year) .. "%s*$", ""):gsub("%s+$", "")
+	end
+	return t, year
+end
+
+local function parse_wp_discover_list(json_str, subtype)
+	if not json_str or json_str:sub(1, 1) ~= "[" then return {} end
+	local ok, rows = pcall(utils.parse_json, json_str)
+	if not ok or type(rows) ~= "table" then return {} end
+	local out = {}
+	local seen = {}
+	for _, row in ipairs(rows) do
+		if type(row) == "table" and row.link and type(row.title) == "table" and row.title.rendered then
+			local title, year = extract_display_title(row.title.rendered)
+			local key = subtype .. "|" .. normalize_text(title)
+			if title ~= "" and not seen[key] then
+				seen[key] = true
+				local raw_date = row.modified or row.date or ""
+				local poster = ""
+				local emb = row._embedded
+				local media = emb and emb["wp:featuredmedia"]
+				if type(media) == "table" and type(media[1]) == "table" then
+					local sizes = media[1].media_details and media[1].media_details.sizes
+					if type(sizes) == "table" then
+						for _, sk in ipairs({ "medium", "thumbnail", "full" }) do
+							if type(sizes[sk]) == "table" and type(sizes[sk].source_url) == "string" and sizes[sk].source_url ~= "" then
+								poster = sizes[sk].source_url
+								break
+							end
+						end
+					end
+					if poster == "" and type(media[1].source_url) == "string" then
+						poster = media[1].source_url
+					end
+				end
+				out[#out + 1] = {
+					title = title,
+					year = year,
+					date = raw_date:sub(1, 10),
+					modified_ts = parse_iso_timestamp(raw_date),
+					url = row.link,
+					subtype = subtype,
+					poster = poster,
+				}
+			end
+		end
+	end
+	return out
+end
+
+write_top_rated_cache = function()
+	if #catalog == 0 then return end
+	local pool = {}
+	for idx, entry in ipairs(catalog) do
+		if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.year or 0) >= 2015 then
+			pool[#pool + 1] = {
+				idx = idx,
+				title = entry.title,
+				year = entry.year or 0,
+				rating = entry.rating or 0,
+				subtype = (entry.type == "series") and "series" or "movie",
+			}
+		end
+	end
+	table.sort(pool, function(a, b)
+		if a.rating ~= b.rating then return a.rating > b.rating end
+		return a.year > b.year
+	end)
+	local top = {}
+	for i = 1, math.min(24, #pool) do
+		top[i] = pool[i]
+	end
+	ensure_archive_dir()
+	local ok, s = pcall(utils.format_json, top)
+	if ok and s then
+		local f = io.open(top_rated_cache_file, "w")
+		if f then f:write(s); f:close() end
+	end
+end
+
+fetch_discover_feeds = function(force, on_done)
+	if discover_data.updated_at == 0 then load_discover_cache() end
+	if not force and (os.time() - (discover_data.updated_at or 0)) < DISCOVER_TTL_SEC
+		and (#discover_data.movies > 0 or #discover_data.series > 0) then
+		if on_done then on_done(true) end
+		return
+	end
+	if is_fetching_discover then return end
+	is_fetching_discover = true
+
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local fetched_movies = nil
+	local fetched_series = nil
+
+	local function finish(ok)
+		is_fetching_discover = false
+		if ok then
+			discover_data.updated_at = os.time()
+			if fetched_movies and #fetched_movies > 0 then discover_data.movies = fetched_movies end
+			if fetched_series and #fetched_series > 0 then discover_data.series = fetched_series end
+			save_discover_cache()
+			mp.commandv("script-message", "rmn-home-refresh")
+		end
+		if on_done then on_done(ok) end
+	end
+
+	local function try_series(idx)
+		if idx > #f2m_mirrors then
+			finish(fetched_movies ~= nil and #fetched_movies > 0)
+			return
+		end
+		local url = f2m_mirrors[idx] .. "/wp-json/wp/v2/series?per_page=20&orderby=modified&_embed=wp:featuredmedia&_fields=id,date,modified,link,title,_links,_embedded"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local parsed = parse_wp_discover_list(res.stdout, "series")
+				if #parsed > 0 then
+					fetched_series = parsed
+					finish(true)
+					return
+				end
+			end
+			try_series(idx + 1)
+		end)
+	end
+
+	local function try_movies(idx)
+		if idx > #f2m_mirrors then
+			try_series(1)
+			return
+		end
+		local url = f2m_mirrors[idx] .. "/wp-json/wp/v2/posts?per_page=20&_embed=wp:featuredmedia&_fields=id,date,link,title,_links,_embedded"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local parsed = parse_wp_discover_list(res.stdout, "movie")
+				if #parsed > 0 then
+					fetched_movies = parsed
+					try_series(1)
+					return
+				end
+			end
+			try_movies(idx + 1)
+		end)
+	end
+
+	try_movies(1)
+end
+
+open_discover_menu = function(cat)
+	cat = cat or "movies"
+	local function show()
+		local items = {
+			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true },
+		}
+		local title_str = "Discover — New Movies"
+		if cat == "top" then
+			title_str = "Discover — Top Rated (IMDb)"
+			local top = {}
+			for idx, entry in ipairs(catalog) do
+				if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.year or 0) >= 2015 then
+					top[#top + 1] = { idx = idx, entry = entry }
+				end
+			end
+			table.sort(top, function(a, b)
+				if (a.entry.rating or 0) ~= (b.entry.rating or 0) then
+					return (a.entry.rating or 0) > (b.entry.rating or 0)
+				end
+				return (a.entry.year or 0) > (b.entry.year or 0)
+			end)
+			for i = 1, math.min(24, #top) do
+				local e = top[i].entry
+				local label = (e.year and e.year > 0) and string.format("%s (%d)", e.title, e.year) or e.title
+				items[#items + 1] = {
+					title = label,
+					hint = string.format("%s • ★ %.1f", (e.type == "series") and "Series" or "Movie", e.rating or 0),
+					icon = (e.type == "series") and "tv" or "movie",
+					value = string.format("script-message archive-select-item %d", top[i].idx),
+				}
+			end
+		else
+			local list = (cat == "series") and discover_data.series or discover_data.movies
+			title_str = (cat == "series") and "Discover — Updated Series" or "Discover — New Movies"
+			if #list == 0 then
+				items[#items + 1] = { title = "Loading latest releases...", muted = true, selectable = false }
+			else
+				for _, it in ipairs(list) do
+					local h_parts = { (it.subtype == "series") and "Series" or "Movie" }
+					if it.date and it.date ~= "" then h_parts[#h_parts + 1] = it.date end
+					items[#items + 1] = {
+						title = it.title,
+						hint = table.concat(h_parts, " • "),
+						icon = (it.subtype == "series") and "tv" or "movie",
+						value = string.format("script-message archive-open-f2m-url %s %s %s", it.subtype, it.url, it.title),
+					}
+				end
+			end
+		end
+		local ok, json = pcall(utils.format_json, {
+			type = "online-archive-discover",
+			title = title_str,
+			footnote = "Click any title to stream",
+			items = items,
+			keep_open = false,
+		})
+		if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+	end
+
+	if cat == "top" then
+		show()
+		return
+	end
+	if discover_data.updated_at == 0 then load_discover_cache() end
+	if (#discover_data.movies > 0 or #discover_data.series > 0) then
+		show()
+		if (os.time() - (discover_data.updated_at or 0)) >= DISCOVER_TTL_SEC then
+			fetch_discover_feeds(true, function() end)
+		end
+	else
+		show()
+		fetch_discover_feeds(true, function(ok) if ok then show() end end)
+	end
+end
+
+mp.register_script_message("archive-discover", function(cat)
+	open_discover_menu(cat or "movies")
+end)
+
+mp.register_script_message("archive-discover-refresh", function()
+	fetch_discover_feeds(true, function(ok)
+		if ok then
+			mp.commandv("script-message", "rmn-home-refresh")
+		end
+	end)
+end)
+
+mp.register_script_message("archive-open-f2m-url", function(subtype, url, ...)
+	local title = table.concat({...}, " ")
+	fetch_and_open_f2m_direct(subtype, url, title)
+end)
+
 -- Pre-load cached index silently on startup if present
 mp.add_timeout(0.8, function()
+	load_discover_cache()
 	local info = utils.file_info(archive_file)
 	if info and info.is_file and info.size and info.size > 1000000 then
 		build_index()
+	end
+end)
+
+-- Silently refresh Discover feeds in background if missing or stale (>30 min)
+mp.add_timeout(1.8, function()
+	if (os.time() - (discover_data.updated_at or 0)) >= DISCOVER_TTL_SEC
+		or (#discover_data.movies == 0 and #discover_data.series == 0) then
+		fetch_discover_feeds(false, function() end)
 	end
 end)
 

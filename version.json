@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.0.0",
-  "version_code": 300,
+  "version": "3.1.0",
+  "version_code": 310,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Major v3.0.0: Official Windows Inno Setup (.exe) installer & Linux .deb package, one-line installers, shared rmn_common module, LuaJIT CI tests, smart Hero Next Episode button, dashboard scrolling/keyboard nav & row delete, video/audio presets, Mini-Player/PiP, HTTP external auto-subtitles & built-in Persian subtitle downloader, and refreshed README with privacy-safe screenshots.",
+  "changelog": "Feat: New lightweight Discover tab with 5-card GPU-scaled poster carousel (New Movies, Updated Series, Top Rated), year filter, automatic NEW EP badges on watched series, and quick discovery links inside Ctrl+F search.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
