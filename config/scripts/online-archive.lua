@@ -27,7 +27,14 @@ end
 -- ============================================================================
 local DEFAULT_DONYAYE_MIRRORS = {
 	"https://dls6.fardadkhodro-host.top/DonyayeSerial/10_thous.js",
+	"https://dls6.farsi-servicesapi.icu/DonyayeSerial/10_thous.js",
 	"https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js",
+}
+local DONYAYE_MEDIA_HOSTS = {
+	"farsi-servicesapi.icu",
+	"fardadkhodro-host.top",
+	"aparatchi-dlcenter.top",
+	"digi-kala-center-vip.top",
 }
 local DEFAULT_F2M_MIRRORS = {
 	"https://www.myfilm2mx.top",
@@ -2554,10 +2561,70 @@ attempt_cross_provider_failover = function(failed_url)
 	failover_exhausted("Stream link is broken or unavailable on all sources")
 end
 
+local function get_donyaye_alt_urls(url)
+	local alts = {}
+	if not url then return alts end
+	local sub, host, rest = url:match("^(https?://dls%d*%.?)([^/]+)(/.*)$")
+	if not sub or not host or not rest then return alts end
+	local host_l = host:lower()
+	local is_ds = false
+	for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
+		if host_l == h then is_ds = true break end
+	end
+	if not is_ds then return alts end
+	for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
+		if h ~= host_l and h ~= "digi-kala-center-vip.top" then
+			local cand = sub .. h .. rest
+			if not failover_attempted_urls[cand] then
+				alts[#alts + 1] = cand
+			end
+		end
+	end
+	return alts
+end
+
+-- Check if a DonyayeSerial host-swap mirror works first before full cross-provider search
+local function try_donyaye_host_failover(failed_url, on_exhausted)
+	local alts = get_donyaye_alt_urls(failed_url)
+	if #alts == 0 then
+		on_exhausted()
+		return
+	end
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local function try_alt(i)
+		if i > #alts then
+			on_exhausted()
+			return
+		end
+		local cand = alts[i]
+		failover_attempted_urls[cand] = true
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = false,
+			args = { curl_bin, "-s", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, "-o", is_windows() and "NUL" or "/dev/null", "-w", "%{http_code}", cand },
+		}, function(ok, res)
+			local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
+			if code >= 200 and code < 400 then
+				msg.info("DonyayeSerial host failover succeeded: " .. cand)
+				notify_info("⟳ Switching to backup mirror...")
+				mp.commandv("script-message", "open-url-load", cand)
+				return
+			end
+			try_alt(i + 1)
+		end)
+	end
+	try_alt(1)
+end
+
 mp.register_script_message("archive-stream-failed", function(...)
 	local failed_url = table.concat({...}, " ")
 	if failed_url == "" then return end
-	attempt_cross_provider_failover(failed_url)
+	failover_attempted_urls[failed_url] = true
+	try_donyaye_host_failover(failed_url, function()
+		attempt_cross_provider_failover(failed_url)
+	end)
 end)
 
 mp.register_script_message("archive-refresh", function()
@@ -3085,6 +3152,17 @@ mp.add_timeout(0.8, function()
 	local info = utils.file_info(archive_file)
 	if info and info.is_file and info.size and info.size > 1000000 then
 		build_index()
+	end
+end)
+
+-- Silently refresh archive-sources.json and stale/missing 10_thous.js index in background
+mp.add_timeout(2.5, function()
+	refresh_remote_archive_sources(function() end)
+	local info = utils.file_info(archive_file)
+	local stale = (not info) or (not info.is_file) or (not info.size) or (info.size <= 1000000)
+		or ((os.time() - (info.mtime or 0)) >= ARCHIVE_TTL_SEC)
+	if stale and not is_downloading then
+		download_archive(nil, false)
 	end
 end)
 

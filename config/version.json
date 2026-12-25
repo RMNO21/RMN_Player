@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.4.0",
-  "version_code": 340,
+  "version": "3.4.1",
+  "version_code": 341,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Smart release-token subtitle scoring, Dual Subtitle mode (FA + EN, Alt+D), Watchlist tab with star toggles, Hero Season Progress (X/Y, left), Next-Season S(N+1)E01 auto-detection, Cross-Device Sync (rmn-sync.lua), and fast Delta Script Updater.",
+  "changelog": "Fix: Add farsi-servicesapi.icu DonyayeSerial mirror, auto-refresh stale (>24h) 10_thous.js & archive-sources.json silently on startup, and add instant DonyayeSerial host-swap failover before cross-provider fallback.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
