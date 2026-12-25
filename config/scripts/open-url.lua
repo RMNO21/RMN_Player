@@ -1604,6 +1604,7 @@ local function execute_reconnect_probe()
 	auto_reconnect.attempt = auto_reconnect.attempt + 1
 	if auto_reconnect.attempt > auto_reconnect.max_attempts then
 		msg.warn("Stream auto-reconnect reached max attempts (" .. auto_reconnect.max_attempts .. ")")
+		mp.commandv("script-message", "rmn-home-notice", "error", "Stream link broken or network unreachable")
 		mp.osd_message("❌ Stream reconnect failed (network offline).\nPress 'Ctrl+R' or open Stream menu to retry.", 6)
 		cancel_auto_reconnect(true)
 		return
@@ -1749,6 +1750,7 @@ play_stream_url = function(url, target_pos)
 	url = url:gsub("^%s+", ""):gsub("%s+$", ""):gsub('^["\']', ''):gsub('["\']$', '')
 
 	if not is_web_url(url) then
+		mp.commandv("script-message", "rmn-home-notice", "warn", "Invalid URL — must start with http:// or https://")
 		mp.osd_message("Invalid URL protocol. Must start with http:// or https://", 3)
 		return
 	end
@@ -1843,6 +1845,7 @@ play_stream_url = function(url, target_pos)
 				-- Fast-fail immediately if curl returned HTTP 404/error (zero 3.5s stall!)
 				if active_cache_job.failed then
 					active_cache_job.failed = false
+					stop_loading_monitor()
 					mp.commandv("script-message", "archive-stream-failed", url)
 					return
 				end
@@ -1883,6 +1886,7 @@ mp.register_event("playback-restart", function()
 		cancel_auto_reconnect(true)
 		local title = loading_display_title or mp.get_property("media-title") or mp.get_property("filename") or current_stream.title or "Online Stream"
 		stop_loading_monitor()
+		mp.commandv("script-message", "rmn-home-notice", "")
 		mp.osd_message("▶ Playing: " .. title, 2.5)
 	end
 end)
@@ -1899,6 +1903,7 @@ mp.register_event("file-loaded", function()
 	end
 
 	cancel_auto_reconnect(true)
+	mp.commandv("script-message", "rmn-home-notice", "")
 	current_stream.url = path
 	current_stream.last_active = mp.get_time()
 
@@ -2043,6 +2048,7 @@ mp.register_event("end-file", function(event)
 			stop_loading_monitor()
 			if event.reason == "error" and (stream_pos or 0) < 5 then
 				-- Give online-archive.lua a chance to switch to a backup provider immediately (with quality matching)
+				mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Checking alternate source / reconnecting...")
 				mp.commandv("script-message", "archive-stream-failed", stream_url)
 			end
 			trigger_auto_reconnect(stream_url, stream_pos, event.reason)
@@ -2054,6 +2060,7 @@ mp.register_event("end-file", function(event)
 		stop_loading_monitor()
 		local err = event.file_error or event.error or "Connection error or stream unavailable"
 		msg.error("Stream loading failed: " .. tostring(err))
+		mp.commandv("script-message", "rmn-home-notice", "error", "Failed to open media: " .. tostring(err))
 		mp.osd_message("❌ Stream connection failed: " .. tostring(err), 4.5)
 		pending_resume_pos = nil
 	elseif event.reason == "eof" or event.reason == "stop" then
@@ -2522,8 +2529,14 @@ mp.register_script_message("open-url-play-clip", function()
 	if clip and is_web_url(clip) then
 		play_stream_url(clip)
 	else
+		mp.commandv("script-message", "rmn-home-notice", "warn", "Clipboard does not contain a valid web URL")
 		mp.osd_message("Clipboard does not contain a valid web URL", 2.5)
 	end
+end)
+
+mp.register_script_message("open-url-stop-loading", function()
+	stop_loading_monitor()
+	cancel_auto_reconnect(true)
 end)
 
 local function play_stream_playlist(urls, start_idx)
@@ -2569,6 +2582,7 @@ mp.register_script_message("open-url-load-history", function(...)
 	if entry and entry.url then
 		play_stream_url(entry.url, entry.position)
 	else
+		mp.commandv("script-message", "rmn-home-notice", "warn", "History entry not found")
 		mp.osd_message("History entry not found", 2)
 	end
 end)

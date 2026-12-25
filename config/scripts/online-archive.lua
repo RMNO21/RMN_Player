@@ -6,6 +6,22 @@ local mp = require("mp")
 local msg = require("mp.msg")
 local utils = require("mp.utils")
 
+local function notify_info(text)
+	if not text or text == "" then return end
+	mp.commandv("script-message", "rmn-home-notice", "info", text)
+	mp.osd_message(text, 3)
+end
+
+local function notify_warn(text)
+	if not text or text == "" then return end
+	mp.commandv("script-message", "rmn-home-notice", "warn", text)
+	mp.osd_message("⚠ " .. text, 5)
+end
+
+local function notify_clear()
+	mp.commandv("script-message", "rmn-home-notice", "")
+end
+
 -- ============================================================================
 -- Configuration & Paths (Multi-Source Mirrors)
 -- ============================================================================
@@ -1222,6 +1238,7 @@ local function open_movie_versions(entry_idx)
 	}
 
 	if #links == 0 then
+		notify_warn("No playable links available for " .. (entry.title or "this movie"))
 		items[#items + 1] = {
 			title = "No playable links found for this movie",
 			muted = true,
@@ -1284,6 +1301,7 @@ local function open_series_seasons(entry_idx)
 	}
 
 	if #season_nums == 0 then
+		notify_warn("No seasons or links available for " .. (entry.title or "this series"))
 		items[#items + 1] = {
 			title = "No seasons found for this series",
 			muted = true,
@@ -1340,6 +1358,15 @@ local function open_series_qualities(entry_idx, season_num)
 			separator = true,
 		}
 	}
+
+	if #list == 0 then
+		notify_warn(string.format("No playable qualities for %s S%s", entry.title or "series", tostring(season_num)))
+		items[#items + 1] = {
+			title = "No playable qualities found for this season",
+			muted = true,
+			selectable = false,
+		}
+	end
 
 	for idx, q in ipairs(list) do
 		local ver = q.version or "Stream"
@@ -1487,6 +1514,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		if not success or not res or res.status ~= 0 or not res.stdout then
 			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
 			msg.info("Primary episode list failed (" .. reason .. "); offering secondary source")
+			notify_warn(string.format("Could not load episodes for %s (%s) — try alternate source", entry.title or "series", reason))
 			local fallback_items = {
 				{
 					title = "← Back to Season " .. season_num .. " Qualities",
@@ -1523,6 +1551,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		}
 
 		if #eps == 0 then
+			notify_warn("No playable episode files found in folder for " .. (entry.title or "series"))
 			items[#items + 1] = {
 				title = "No video files found in this folder",
 				muted = true,
@@ -1729,6 +1758,7 @@ fetch_f2m_search = function(query, force_open)
 	local function try_f2m(idx)
 		if idx > #f2m_mirrors then
 			f2m_results = {}
+			notify_warn("Online search servers unreachable (" .. (last_reason or "connection failed") .. ")")
 			open_f2m_search_menu(trimmed, last_reason, {}, force_open)
 			return
 		end
@@ -1784,8 +1814,7 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 	}
 	f2m_active_title = item.display_title
 	f2m_active_is_series = (item.subtype == "series")
-	mp.commandv("script-message", "rmn-home-discover-status", "⟳ Loading " .. item.display_title .. "...")
-	mp.osd_message("Loading " .. item.display_title .. "...", 3)
+	notify_info("⟳ Loading " .. item.display_title .. "...")
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local path_part = item.url:match("^https?://[^/]+(.*)$") or ""
@@ -1813,7 +1842,7 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 			end
 		end
 		if best_idx then
-			mp.commandv("script-message", "rmn-home-discover-status", "")
+			notify_clear()
 			if catalog[best_idx].type == "series" then
 				open_series_seasons(best_idx)
 			else
@@ -1828,12 +1857,11 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 		local links = parse_f2m_media_links(html)
 		if #links == 0 then
 			if try_catalog_fallback() then return end
-			mp.commandv("script-message", "rmn-home-discover-status", "No stream links yet — " .. item.display_title)
-			mp.osd_message("No playable links found", 3)
+			notify_warn("No stream links available yet — " .. item.display_title)
 			return
 		end
 
-		mp.commandv("script-message", "rmn-home-discover-status", "")
+		notify_clear()
 
 		if item.subtype ~= "series" then
 			local items = {
@@ -1916,8 +1944,7 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 	local function attempt(ci)
 		if ci > #candidates then
 			if try_catalog_fallback() then return end
-			mp.commandv("script-message", "rmn-home-discover-status", "Unable to load links — " .. item.display_title)
-			mp.osd_message("Unable to load links", 3)
+			notify_warn("Link unavailable or server unreachable — " .. item.display_title)
 			return
 		end
 		mp.command_native_async({
@@ -2080,11 +2107,13 @@ mp.register_script_message("archive-play-episode", function(idx_str)
 			index = idx,
 		})
 		if ok and json then
+			notify_info("⟳ Loading stream...")
 			mp.commandv("script-message", "open-url-load-playlist", json)
 			return
 		end
 	end
 
+	notify_info("⟳ Loading stream...")
 	mp.commandv("script-message", "open-url-load", current_episodes[idx].url)
 end)
 
@@ -2092,7 +2121,7 @@ mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
 	mp.commandv("script-message-to", "uosc", "close-menu")
-	mp.osd_message("Loading...", 3)
+	notify_info("⟳ Loading stream...")
 	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
 		record_play_ctx("film2media", f2m_active_title, 0, f2m_active_is_series, nil, nil, url, "")
 	else
@@ -2161,13 +2190,27 @@ local function infer_play_ctx_from_url(url)
 end
 
 attempt_cross_provider_failover = function(failed_url)
-	if not failed_url or not failed_url:match("^https?://") then return end
+	local function failover_exhausted(reason_msg)
+		mp.commandv("script-message", "open-url-stop-loading")
+		notify_warn(reason_msg or "Stream link is broken or unavailable on all sources")
+	end
+
+	if not failed_url or not failed_url:match("^https?://") then
+		failover_exhausted("Stream link is invalid or broken")
+		return
+	end
 	local norm_failed = failed_url:gsub("[?#].*$", ""):lower()
 	local ctx = last_play_ctx
 	if not ctx or not ctx.url or ctx.url:gsub("[?#].*$", ""):lower() ~= norm_failed then
-		if failover_attempted_urls[norm_failed] then return end
+		if failover_attempted_urls[norm_failed] then
+			failover_exhausted("Stream link is broken or unavailable")
+			return
+		end
 		ctx = infer_play_ctx_from_url(failed_url)
-		if not ctx then return end
+		if not ctx then
+			failover_exhausted("Stream link is broken or unavailable")
+			return
+		end
 		last_play_ctx = ctx
 	end
 	failover_attempted_urls[norm_failed] = true
@@ -2182,13 +2225,13 @@ attempt_cross_provider_failover = function(failed_url)
 			q_text = ctx.title .. " " .. tostring(ctx.year)
 		end
 		msg.info("Silent failover: trying secondary source for " .. ctx.title)
-		mp.osd_message("Loading...", 3)
+		notify_info("⟳ Trying alternate source for " .. ctx.title .. "...")
 
 		local encoded = url_encode(q_text)
 		local function try_f2m_search(idx)
 			if idx > #f2m_mirrors then
 				msg.warn("Silent failover: all secondary mirrors unreachable")
-				mp.osd_message("Unable to load stream", 3.5)
+				failover_exhausted("Stream link broken — all sources unreachable")
 				return
 			end
 			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
@@ -2206,7 +2249,7 @@ attempt_cross_provider_failover = function(failed_url)
 				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
 				if not parsed_ok or type(data) ~= "table" or #data == 0 then
 					msg.info("Silent failover: no matching entry found on secondary source for " .. ctx.title)
-					mp.osd_message("Stream unavailable on all sources", 4)
+					failover_exhausted("Stream link is broken or unavailable on all sources")
 					return
 				end
 				-- Prefer matching subtype (series vs movie) and normalized title
@@ -2223,7 +2266,10 @@ attempt_cross_provider_failover = function(failed_url)
 						if sc > best_s then best_s = sc; chosen = row end
 					end
 				end
-				if not chosen then return end
+				if not chosen then
+					failover_exhausted("Stream link is broken or unavailable on all sources")
+					return
+				end
 
 				mp.command_native_async({
 					name = "subprocess",
@@ -2232,12 +2278,15 @@ attempt_cross_provider_failover = function(failed_url)
 					capture_stderr = true,
 					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, chosen.url },
 				}, function(ok2, res2)
-					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then return end
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then
+						failover_exhausted("Stream link is broken or unavailable on all sources")
+						return
+					end
 					local links = parse_f2m_media_links(res2.stdout)
 					local best, exact_q = pick_best_matching_link(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode)
 					if not best then
 						msg.info("Silent failover: no compatible stream found on secondary source")
-						mp.osd_message("Stream unavailable on all sources", 4)
+						failover_exhausted("Stream link is broken or unavailable on all sources")
 						return
 					end
 					ctx.url = best.url
@@ -2252,8 +2301,12 @@ attempt_cross_provider_failover = function(failed_url)
 	end
 
 	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching)
-	if ctx.provider == "film2media" and not ctx.tried_donyaye and #catalog > 0 then
+	if ctx.provider == "film2media" and not ctx.tried_donyaye then
 		ctx.tried_donyaye = true
+		if #catalog == 0 then
+			failover_exhausted("Stream link is broken or unavailable on all sources")
+			return
+		end
 		local matches = search_catalog(ctx.title, 5)
 		local picked = nil
 		for _, cidx in ipairs(matches) do
@@ -2262,10 +2315,16 @@ attempt_cross_provider_failover = function(failed_url)
 				picked = cidx; break
 			end
 		end
-		if not picked then return end
+		if not picked then
+			failover_exhausted("Stream link is broken or unavailable on all sources")
+			return
+		end
 		local entry = catalog[picked]
 		local slice = read_detail_slice(entry.detail_pos)
-		if not slice then return end
+		if not slice then
+			failover_exhausted("Stream link is broken or unavailable on all sources")
+			return
+		end
 
 		if not ctx.is_series then
 			local mlinks = parse_movie_links(slice)
@@ -2280,12 +2339,19 @@ attempt_cross_provider_failover = function(failed_url)
 				ctx.provider = "donyayeserial"
 				msg.info(string.format("Silent failover succeeded (catalog): %s (%s • %s, exact=%s)", ctx.title, best.quality, best.audio, tostring(exact_q)))
 				mp.commandv("script-message", "open-url-load", best.url)
+			else
+				failover_exhausted("Stream link is broken or unavailable on all sources")
 			end
 		else
 			msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
+			notify_warn("Primary link failed — pick backup source for " .. ctx.title)
 			open_series_seasons(picked)
 		end
+		return
 	end
+
+	-- Both providers already exhausted
+	failover_exhausted("Stream link is broken or unavailable on all sources")
 end
 
 mp.register_script_message("archive-stream-failed", function(...)

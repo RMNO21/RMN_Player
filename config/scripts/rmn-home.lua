@@ -23,6 +23,10 @@ local C = {
     muted       = "AEA19B", -- #9BA1AE on-surface-variant
     dim         = "7C6E68", -- #686E7C outline
     success     = "A0C7A8", -- #A8C7A0 success
+    warn        = "4DB8F0", -- #F0B84D amber warning
+    warn_bg     = "182A38", -- #382A18 subtle warning surface
+    err         = "6E6EF0", -- #F06E6E coral-red error
+    err_bg      = "1D1D3A", -- #3A1D1D subtle error surface
 }
 
 local function get_config_dir()
@@ -82,10 +86,11 @@ local discover_cat = "featured" -- "featured" | "movies" | "series" | "top"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
 local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, top = {} }
-local discover_status_text = nil
-local discover_status_timer = nil
+local notice_level = nil        -- "info" | "warn" | "error" | nil
+local notice_text = nil
+local notice_timer = nil
 local poster_slots = {}
-local app_version = "3.1.1"
+local app_version = "3.1.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -995,11 +1000,48 @@ local function remove_history_item(item)
     render()
 end
 
+local function set_notice(level, text, auto_clear_sec)
+    if notice_timer then
+        pcall(function() notice_timer:kill() end)
+        notice_timer = nil
+    end
+    if not text or text == "" then
+        notice_level = nil
+        notice_text = nil
+        if active then render() end
+        return
+    end
+    notice_level = (level == "error" or level == "warn") and level or "info"
+    notice_text = tostring(text)
+    local ttl = auto_clear_sec
+    if not ttl then
+        ttl = (notice_level == "info") and 15.0 or 5.5
+    end
+    if ttl > 0 then
+        notice_timer = mp.add_timeout(ttl, function()
+            notice_level = nil
+            notice_text = nil
+            notice_timer = nil
+            if active then render() end
+        end)
+    end
+    if active then render() end
+end
+
 local function play_item(item)
     if not item then return end
     if item.source == "stream" then
+        set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
         mp.commandv("script-message", "open-url-load-history", item.key)
     else
+        local info = item.path and utils.file_info(item.path) or nil
+        if not info or not info.is_file then
+            local name = tostring(item.title or item.path or "file")
+            set_notice("warn", "File not found: " .. name, 5.5)
+            mp.osd_message("⚠ File not found: " .. name, 4.5)
+            return
+        end
+        set_notice("info", "⟳ Opening " .. tostring(item.title or "file") .. "...", 10)
         mp.commandv("script-message", "play-recent-file", tostring(item.idx))
     end
 end
@@ -1196,6 +1238,28 @@ render = function(menu_type_override)
     local cw = ww - rail_w - 72 * s
     local cy = top_h + 28 * s
 
+    -- Global visible notice/warning/error banner (visible on both Home & Discover)
+    if notice_text and notice_text ~= "" then
+        local bh_n = 32 * s
+        local bg_c = C.accent_dim
+        local br_c = C.accent
+        local fg_c = C.accent
+        local disp_txt = notice_text
+        if notice_level == "error" then
+            bg_c = C.err_bg; br_c = C.err; fg_c = C.err
+            if not disp_txt:find("⚠", 1, true) then disp_txt = "⚠  " .. disp_txt end
+        elseif notice_level == "warn" then
+            bg_c = C.warn_bg; br_c = C.warn; fg_c = C.warn
+            if not disp_txt:find("⚠", 1, true) then disp_txt = "⚠  " .. disp_txt end
+        end
+        draw_box(out, cx, cy, cw, bh_n, bg_c, br_c, 4 * s, hair)
+        draw_text(out, cx + 14 * s, cy + bh_n / 2, disp_txt, 12 * s, fg_c, 4, true)
+        draw_icon_btn(out, s, "notice_close", cx + cw - 34 * s, cy + 2 * s, 28 * s, bh_n - 4 * s, "✕", C.btn_hover, function()
+            set_notice(nil, nil)
+        end)
+        cy = cy + bh_n + 10 * s
+    end
+
     if active_tab == "discover" then
         remove_thumb_overlay()
         -- Top Discover Filter Bar
@@ -1250,27 +1314,18 @@ render = function(menu_type_override)
             discover_page = math.min(max_page, discover_page + card_count); render()
         end)
         draw_icon_btn(out, s, "disc_refresh", cx + cw - 36 * s, pill_y, 34 * s, pill_h, "↻", C.btn_hover, function()
-            discover_status_text = "⟳ Refreshing latest releases..."
-            render()
+            set_notice("info", "⟳ Refreshing latest releases...", 15)
             mp.commandv("script-message", "archive-discover-refresh")
         end)
 
-        cy = cy + pill_h + 10 * s
-        if discover_status_text and discover_status_text ~= "" then
-            draw_box(out, cx, cy, cw, 28 * s, C.accent_dim, C.accent, 4 * s, hair)
-            draw_text(out, cx + 14 * s, cy + 14 * s, discover_status_text, 11.5 * s, C.accent, 4, true)
-            cy = cy + 36 * s
-        else
-            cy = cy + 10 * s
-        end
+        cy = cy + pill_h + 20 * s
 
         local function open_disc_item(it)
             if not it then return end
             if discover_cat == "top" and it.idx then
                 mp.commandv("script-message", "archive-select-item", tostring(it.idx))
             elseif it.url then
-                discover_status_text = "⟳ Loading " .. tostring(it.title or "stream") .. "..."
-                render()
+                set_notice("info", "⟳ Loading " .. tostring(it.title or "stream") .. "...", 15)
                 mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")
             end
         end
@@ -1662,6 +1717,9 @@ local function set_active(on)
     else
         active = false
         hover_id = nil
+        if notice_level == "info" then
+            set_notice(nil, nil)
+        end
         unbind_keys()
         remove_thumb_overlay()
         remove_logo_overlay()
@@ -1712,8 +1770,8 @@ mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
 end)
 
 mp.register_script_message("rmn-home-refresh", function()
-    if discover_status_text and discover_status_text:find("Refreshing", 1, true) then
-        discover_status_text = nil
+    if notice_text and notice_text:find("Refreshing", 1, true) then
+        set_notice(nil, nil)
     end
     if active then
         load_state()
@@ -1721,21 +1779,32 @@ mp.register_script_message("rmn-home-refresh", function()
     end
 end)
 
+mp.register_script_message("rmn-home-notice", function(level, ...)
+    if not level or level == "" then
+        set_notice(nil, nil)
+        return
+    end
+    local txt = table.concat({...}, " ")
+    if txt == "" then
+        set_notice(nil, nil)
+        return
+    end
+    set_notice(level, txt)
+end)
+
 mp.register_script_message("rmn-home-discover-status", function(...)
     local txt = table.concat({...}, " ")
-    if discover_status_timer then
-        pcall(function() discover_status_timer:kill() end)
-        discover_status_timer = nil
+    if txt == "" then
+        set_notice(nil, nil)
+        return
     end
-    discover_status_text = (txt ~= "") and txt or nil
-    if discover_status_text and not discover_status_text:find("Loading", 1, true) then
-        discover_status_timer = mp.add_timeout(4.0, function()
-            discover_status_text = nil
-            discover_status_timer = nil
-            if active and active_tab == "discover" then render() end
-        end)
+    local lower = txt:lower()
+    local lvl = "info"
+    if lower:find("no ", 1, true) or lower:find("unable", 1, true) or lower:find("failed", 1, true)
+        or lower:find("error", 1, true) or lower:find("broken", 1, true) or lower:find("unavailable", 1, true) then
+        lvl = "warn"
     end
-    if active and active_tab == "discover" then render() end
+    set_notice(lvl, txt)
 end)
 
 mp.register_script_message("rmn-update-status", function(...)
