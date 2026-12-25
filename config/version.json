@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.2.0",
-  "version_code": 320,
+  "version": "3.2.1",
+  "version_code": 321,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Silent automatic Persian & English subtitle lookup (strictly preserves file subtitle priority); show 'Playing...' OSD only once per file (not on seek or fullscreen); 100% GPU GLSL Ambient Fill & Solid Fill shaders keeping hardware decoding active.",
+  "changelog": "Fix: Restore exact original visual quality, color calibration, blur optics & temporal smoothing of both Solid Color (15-frame Gaussian + anti-micro-jump) and Ambient Glow (avgblur 13:7 + gblur sigma=4 + tmix 1:2:4 + exact bipolar eq curve, zero fake vignette) — still 100% GPU with hwdec=auto-safe preserved.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

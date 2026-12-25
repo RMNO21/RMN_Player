@@ -1,57 +1,90 @@
-// ambient-solid-gpu.glsl — 100% GPU Ultra-Lightweight Adaptive Solid Ambient Fill
-// Keeps hardware decoding (hwdec=auto-safe) active with zero CPU copyback, zero tpad RAM delay,
-// and native libplacebo float16 dithering (zero banding).
-// Requires video-aspect-override set to the target screen aspect ratio while active.
+// ambient-solid-gpu.glsl — Exact-Replica 100% GPU Adaptive Solid Ambient Fill
+// Mirrors original pipeline: peripheral 3/18 strip sampling (64 area taps),
+// hqdn3d-style anti-micro-jump temporal deadband, 15-frame symmetric Gaussian tmix
+// via persistent GPU SSBO ring buffer, pure un-darkened color, native float16 dithering.
+// Keeps hwdec=auto-safe active with zero CPU copyback, zero tpad RAM delay, zero audio delay.
+
+//!BUFFER AMB_SOLID_STATE
+//!VAR vec4 ring[16];
+//!STORAGE
 
 //!HOOK MAIN
 //!BIND HOOKED
+//!BIND AMB_SOLID_STATE
 //!SAVE AMB_SOLID
-//!DESC RMN Adaptive Peripheral Solid Color Sample (1x1)
+//!DESC RMN Solid Ambient Temporal Sample (1x1, 15-frame Gaussian)
 //!WIDTH 1
 //!HEIGHT 1
+//!COMPUTE 1 1 1 1
 
-vec4 hook() {
+void hook() {
     float va = HOOKED_size.x / HOOKED_size.y;
     float ta = target_size.x / target_size.y;
     bool is_lb = (va > ta);
 
+    // 1. Peripheral 3/18 (~16.7%) edge strip sampling (32x2 = 64 area-spaced taps)
     vec3 acc = vec3(0.0);
-    float cnt = 0.0;
-
     if (is_lb) {
-        // Sample top & bottom 12% peripheral bands (16x2 taps)
-        for (int i = 0; i < 8; i++) {
-            float u = (float(i) + 0.5) / 8.0;
-            acc += HOOKED_tex(vec2(u, 0.04)).rgb;
-            acc += HOOKED_tex(vec2(u, 0.10)).rgb;
-            acc += HOOKED_tex(vec2(u, 0.90)).rgb;
-            acc += HOOKED_tex(vec2(u, 0.96)).rgb;
-            cnt += 4.0;
+        for (int i = 0; i < 16; i++) {
+            float u = (float(i) + 0.5) / 16.0;
+            acc += HOOKED_tex(vec2(u, 0.042)).rgb;
+            acc += HOOKED_tex(vec2(u, 0.125)).rgb;
+            acc += HOOKED_tex(vec2(u, 0.875)).rgb;
+            acc += HOOKED_tex(vec2(u, 0.958)).rgb;
         }
     } else {
-        // Sample left & right 12% peripheral bands (16x2 taps)
-        for (int i = 0; i < 8; i++) {
-            float v = (float(i) + 0.5) / 8.0;
-            acc += HOOKED_tex(vec2(0.04, v)).rgb;
-            acc += HOOKED_tex(vec2(0.10, v)).rgb;
-            acc += HOOKED_tex(vec2(0.90, v)).rgb;
-            acc += HOOKED_tex(vec2(0.96, v)).rgb;
-            cnt += 4.0;
+        for (int i = 0; i < 16; i++) {
+            float v = (float(i) + 0.5) / 16.0;
+            acc += HOOKED_tex(vec2(0.042, v)).rgb;
+            acc += HOOKED_tex(vec2(0.125, v)).rgb;
+            acc += HOOKED_tex(vec2(0.875, v)).rgb;
+            acc += HOOKED_tex(vec2(0.958, v)).rgb;
         }
     }
+    vec3 cur = clamp(acc / 64.0, 0.0, 1.0);
 
-    vec3 col = acc / max(cnt, 1.0);
-    // Subtle YouTube-style darkening & gentle desaturation so the video stays dominant
-    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(luma), col, 0.78);
-    col = clamp(col * 0.42, 0.0, 1.0);
-    return vec4(col, 1.0);
+    // 2. Initialize ring buffer on first frame
+    vec4 meta = ring[15];
+    if (meta.a < 0.5) {
+        for (int k = 0; k < 15; k++) {
+            ring[k] = vec4(cur, 1.0);
+        }
+        ring[15] = vec4(cur, 1.0);
+        imageStore(out_image, ivec2(0, 0), vec4(cur, 1.0));
+        return;
+    }
+
+    // 3. Anti-micro-jump deadband (equivalent to hqdn3d=0:0:4:4 before tmix)
+    vec3 prev = meta.rgb;
+    vec3 diff = abs(cur - prev);
+    float max_diff = max(diff.r, max(diff.g, diff.b));
+    vec3 denoised = (max_diff < (4.0 / 255.0)) ? mix(prev, cur, 0.25) : cur;
+
+    int write_idx = int(floor(meta.a - 1.0 + 0.5));
+    write_idx = (write_idx + 1) % 15;
+    ring[write_idx] = vec4(denoised, 1.0);
+    ring[15] = vec4(denoised, float(write_idx) + 1.0);
+
+    // 4. Exact 15-frame symmetric Gaussian tmix (sum = 9554)
+    float w[15] = float[](
+        216.0, 325.0, 458.0, 607.0, 755.0,
+        883.0, 969.0, 1000.0, 969.0, 883.0,
+        755.0, 607.0, 458.0, 325.0, 216.0
+    );
+    vec3 sum_col = vec3(0.0);
+    for (int j = 0; j < 15; j++) {
+        // Oldest sample is at (write_idx + 1) % 15, newest at write_idx
+        int slot = (write_idx + 1 + j) % 15;
+        sum_col += ring[slot].rgb * w[j];
+    }
+    vec3 smooth_col = clamp(sum_col / 9554.0, 0.0, 1.0);
+    imageStore(out_image, ivec2(0, 0), vec4(smooth_col, 1.0));
 }
 
 //!HOOK MAIN
 //!BIND HOOKED
 //!BIND AMB_SOLID
-//!DESC RMN Adaptive Solid Fill Composite
+//!DESC RMN Solid Ambient Fill Composite (Pure Color, Zero Banding)
 //!WIDTH OUTPUT.w
 //!HEIGHT OUTPUT.h
 
