@@ -71,6 +71,39 @@ local function load_archive_sources()
 end
 
 local donyaye_mirrors, f2m_mirrors = load_archive_sources()
+local REMOTE_SOURCES_URL = "https://raw.githubusercontent.com/RMNO21/RMN_Player/main/config/archive-sources.json"
+local last_remote_sources_fetch = 0
+local search_type_filter = "all" -- "all" | "movie" | "series"
+
+local function refresh_remote_archive_sources(on_done)
+	local now = os.time()
+	if (now - last_remote_sources_fetch) < 21600 then
+		if on_done then on_done(false) end
+		return
+	end
+	last_remote_sources_fetch = now
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = false,
+		args = { curl_bin, "-s", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", REMOTE_SOURCES_URL },
+	}, function(ok, res)
+		if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+			local pok, data = pcall(utils.parse_json, res.stdout)
+			if pok and type(data) == "table" and (type(data.donyayeserial_mirrors) == "table" or type(data.film2media_mirrors) == "table") then
+				local f = io.open(sources_file, "w")
+				if f then f:write(res.stdout); f:close() end
+				donyaye_mirrors, f2m_mirrors = load_archive_sources()
+				msg.info("Updated archive-sources.json from GitHub")
+				if on_done then on_done(true) end
+				return
+			end
+		end
+		if on_done then on_done(false) end
+	end)
+end
 
 local function classify_curl_error(status, stderr_text)
 	local s = (stderr_text or ""):lower()
@@ -819,7 +852,9 @@ local function download_archive(on_done, force)
 		if idx > #donyaye_mirrors then
 			is_downloading = false
 			os.remove(archive_tmp)
-		if #catalog > 0 then
+			-- Silently refresh archive-sources.json from GitHub so domain rotations auto-heal
+			refresh_remote_archive_sources(function() end)
+			if #catalog > 0 then
 				msg.info("DonyayeSerial mirrors unavailable (" .. last_reason .. "); silently using cached index")
 				if on_done then on_done(true) end
 			else
@@ -930,6 +965,12 @@ local function build_search_items(query)
 	end
 
 	items[#items + 1] = {
+		title = "Filter: " .. (search_type_filter == "all" and "All" or (search_type_filter == "movie" and "Movies" or "Series")),
+		hint = "click to switch",
+		icon = "filter_list",
+		value = "script-message archive-cycle-filter",
+	}
+	items[#items + 1] = {
 		title = "More results for \"" .. trimmed .. "\"",
 		icon = "cloud",
 		value = "script-message archive-search-f2m " .. trimmed,
@@ -938,6 +979,7 @@ local function build_search_items(query)
 
 	for _, idx in ipairs(matches) do
 		local entry = catalog[idx]
+		if search_type_filter == "all" or entry.type == search_type_filter then
 		local type_label = (entry.type == "series") and "Series" or "Movie"
 		local title_str = (entry.year and entry.year > 0)
 			and string.format("%s (%d)", entry.title, entry.year)
@@ -957,6 +999,7 @@ local function build_search_items(query)
 			icon = (entry.type == "series") and "tv" or "movie",
 			value = string.format("script-message archive-select-item %d", idx),
 		}
+		end
 	end
 
 	return items
@@ -1007,6 +1050,10 @@ local function update_search_menu(query)
 				end
 			end
 			for _, r in ipairs(extra_items) do
+				local r_type = (r.subtype == "series") and "series" or "movie"
+				if search_type_filter ~= "all" and r_type ~= search_type_filter then
+					-- skip items outside active filter
+				else
 				local norm_r = normalize_text(r.display_title)
 				local dup = false
 				for sk in pairs(seen) do
@@ -1023,6 +1070,7 @@ local function update_search_menu(query)
 						icon = (r.subtype == "series") and "tv" or "movie",
 						value = string.format("script-message archive-f2m-select %d", r.orig_idx),
 					}
+				end
 				end
 			end
 		end
@@ -1746,6 +1794,17 @@ end
 -- ============================================================================
 mp.register_script_message("archive-search", function()
 	open_search_menu(last_query)
+end)
+
+mp.register_script_message("archive-cycle-filter", function()
+	if search_type_filter == "all" then
+		search_type_filter = "movie"
+	elseif search_type_filter == "movie" then
+		search_type_filter = "series"
+	else
+		search_type_filter = "all"
+	end
+	update_search_menu(last_query)
 end)
 
 mp.register_script_message("archive-search-f2m", function(...)

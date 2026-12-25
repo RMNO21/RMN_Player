@@ -94,6 +94,7 @@ local function apply_low_battery_mode(enable, show_osd, run_hook)
 
         -- Disable background effects and heavy post-processing without hurting smoothness
         mp.commandv("script-message", "set-ambient-fill-mode", "off")
+        mp.commandv("script-message-to", "thumbfast", "clear")
         mp.set_property("deband", "no")
         mp.set_property_native("glsl-shaders", {})
         mp.set_property("scale", "bilinear")
@@ -104,6 +105,7 @@ local function apply_low_battery_mode(enable, show_osd, run_hook)
         mp.set_property("interpolation", "no")
         mp.set_property("video-sync", "audio")
         mp.set_property("hwdec", "auto-safe")
+        mp.set_property("vd-lavc-skiploopfilter", "nonref")
 
         if run_hook then run_local_hook("on") end
         if show_osd then mp.osd_message("Low Battery Mode: ON", 2) end
@@ -117,6 +119,7 @@ local function apply_low_battery_mode(enable, show_osd, run_hook)
         mp.set_property("correct-downscaling", s.correct_down or "yes")
         mp.set_property("interpolation", s.interpolation or "no")
         mp.set_property("video-sync", s.video_sync or "audio")
+        mp.set_property("vd-lavc-skiploopfilter", "default")
         if s.shaders then
             mp.set_property_native("glsl-shaders", s.shaders)
         else

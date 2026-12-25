@@ -764,10 +764,10 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 	local curl_bin = is_win and "curl.exe" or "curl"
 	local args = {
 		curl_bin,
-		"-s", "-L", "-k",
+		"-s", "-f", "-L", "-k",
 		"-C", "-",
-		"--retry", "3",
-		"--retry-delay", "2",
+		"--retry", "2",
+		"--retry-delay", "1",
 		"--connect-timeout", "8",
 		"-A", user_agent,
 		"-o", data_path,
@@ -777,6 +777,7 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 	active_cache_job.key = key
 	active_cache_job.url = url
 	active_cache_job.path = data_path
+	active_cache_job.failed = false
 
 	local handle = mp.command_native_async({
 		name = "subprocess",
@@ -785,7 +786,8 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 		capture_stderr = false,
 		args = args,
 	}, function(success, res)
-		if active_cache_job.key == key then
+		local was_active = (active_cache_job.key == key)
+		if was_active then
 			active_cache_job.handle = nil
 			active_cache_job.key = nil
 			active_cache_job.url = nil
@@ -800,6 +802,14 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 			write_cache_meta(meta_path, m)
 			msg.info(string.format("Cached stream complete: %s (%d MB)", fn or key, math.floor(info.size / (1024 * 1024))))
 			prune_cache(false)
+		else
+			-- HTTP 404 / error page guard: purge tiny corrupt files so they never break playback
+			if was_active then active_cache_job.failed = true end
+			if info and info.is_file and (info.size or 0) < (64 * 1024) then
+				pcall(os.remove, data_path)
+				pcall(os.remove, meta_path)
+				msg.info(string.format("Removed corrupt/404 cache stub (%d bytes): %s", info.size or 0, fn or key))
+			end
 		end
 	end)
 
@@ -1759,6 +1769,12 @@ play_stream_url = function(url, target_pos)
 			local wait_start = mp.get_time()
 			local function poll_initial_buffer()
 				if current_stream.url ~= url or is_shutting_down then return end
+				-- Fast-fail immediately if curl returned HTTP 404/error (zero 3.5s stall!)
+				if active_cache_job.failed then
+					active_cache_job.failed = false
+					mp.commandv("script-message", "archive-stream-failed", url)
+					return
+				end
 				local cur_info = utils.file_info(data_path)
 				local cur_size = (cur_info and cur_info.size) or 0
 				if cur_size >= PROGRESSIVE_START_BYTES or (cur_size > 0 and active_cache_job.key ~= cache_key) then
@@ -1994,6 +2010,41 @@ mp.register_event("seek", function()
 			mp.commandv("loadfile", target_url, "replace")
 		end
 	end)
+end)
+
+mp.register_script_message("open-url-cache-status", function()
+	local mb = get_cache_size_mb()
+	local files = utils.readdir(cache_dir, "files") or {}
+	local count = 0
+	for _, fn in ipairs(files) do
+		if not fn:match("%.meta%.json$") then count = count + 1 end
+	end
+	mp.osd_message(string.format("Stream Cache: %d MB (%d files)", math.floor(mb + 0.5), count), 3.0)
+end)
+
+-- Minimal Next Episode countdown OSD (last 15s of a playlist item)
+local last_next_ep_sec = -1
+mp.add_periodic_timer(1.0, function()
+	if mp.get_property_bool("idle-active", false) or mp.get_property_bool("pause", false) then
+		last_next_ep_sec = -1
+		return
+	end
+	local pl_pos = mp.get_property_number("playlist-pos", -1)
+	local pl_cnt = mp.get_property_number("playlist-count", 0)
+	if pl_pos < 0 or pl_cnt <= 1 or pl_pos >= (pl_cnt - 1) then
+		last_next_ep_sec = -1
+		return
+	end
+	local dur = mp.get_property_number("duration", 0)
+	local pos = mp.get_property_number("time-pos", 0)
+	if dur <= 60 or pos <= 0 then return end
+	local rem = math.ceil(dur - pos)
+	if rem >= 1 and rem <= 15 and rem ~= last_next_ep_sec then
+		last_next_ep_sec = rem
+		mp.osd_message(string.format("Next episode in %ds  •  Ctrl+→", rem), 1.1)
+	elseif rem > 15 then
+		last_next_ep_sec = -1
+	end
 end)
 
 mp.register_event("pause", record_current_position)

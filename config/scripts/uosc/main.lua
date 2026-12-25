@@ -1059,6 +1059,7 @@ function create_default_menu_items()
 						{title = t('Space Saving'), hint = t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving'},
 					},
 				},
+				{title = t('Stream Cache Size'), icon = 'storage', value = 'script-message open-url-cache-status'},
 				{title = t('Clear Stream Disk Cache'), value = 'script-message open-url-purge-cache'},
 			},
 		},

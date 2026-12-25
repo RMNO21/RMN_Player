@@ -18,3 +18,30 @@ jobs:
       - name: Test Windows installer paths and exit codes
         shell: powershell
         run: .\tests\windows-installer.ps1
+
+  lint-scripts:
+    name: LuaJIT, JSON & Shell Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install LuaJIT
+        run: sudo apt-get update && sudo apt-get install -y luajit
+      - name: Validate JSON files
+        run: |
+          python3 -m json.tool version.json > /dev/null
+          python3 -m json.tool config/version.json > /dev/null
+          python3 -m json.tool config/archive-sources.json > /dev/null
+      - name: Validate Bash scripts
+        run: |
+          bash -n install.sh
+          bash -n uninstall.sh
+          bash -n update-rmn.sh
+          bash -n config/update-rmn.sh
+      - name: Validate LuaJIT syntax across RMN scripts
+        run: |
+          for f in config/scripts/*.lua; do
+            echo "Checking $f"
+            luajit -bl "$f" > /dev/null
+          done
+          luajit -bl config/scripts/uosc/main.lua > /dev/null

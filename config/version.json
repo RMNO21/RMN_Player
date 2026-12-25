@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.1.6",
-  "version_code": 216,
+  "version": "2.2.0",
+  "version_code": 220,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Bind middle mouse button (MBTN_MID) to toggle fullscreen.",
+  "changelog": "Feat & Fix: Auto-refresh archive-sources.json from GitHub, All/Movie/Series search filter, Next Episode 15s countdown OSD, fast HTTP 404 cache guard, anti-judder nil fix, Low Battery thumbfast/skiploopfilter hooks, Stream Cache Size menu item, quick subtitle size/position/reload shortcuts, and Linux LuaJIT/JSON/Bash CI checks.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
 }
