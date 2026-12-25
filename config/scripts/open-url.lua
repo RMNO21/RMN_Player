@@ -117,6 +117,9 @@ local is_internal_reconnect_load = false
 local cache_stall_start = nil
 local playback_started_this_load = false
 local last_history_resume_pos = nil
+local failover_grace_timer = nil
+local health_probe_gen = 0
+local health_probe_failed_url = nil
 
 -- Ensure temp cache directory exists
 local function ensure_cache_dir()
@@ -1535,19 +1538,74 @@ local save_timer = mp.add_periodic_timer(5, record_current_position)
 -- Live Stream Connection & Buffering Monitor
 -- ============================================================================
 local function stop_loading_monitor()
+	health_probe_gen = health_probe_gen + 1
 	if buffer_feedback_timer then
 		buffer_feedback_timer:kill()
 		buffer_feedback_timer = nil
+	end
+	if failover_grace_timer then
+		failover_grace_timer:kill()
+		failover_grace_timer = nil
 	end
 	is_loading_stream = false
 	loading_stream_url = nil
 	loading_display_title = nil
 end
 
+local function start_loading_health_probe(url)
+	if not url or not is_web_url(url) then return end
+	health_probe_gen = health_probe_gen + 1
+	local my_gen = health_probe_gen
+	health_probe_failed_url = nil
+	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
+	local curl_bin = is_win and "curl.exe" or "curl"
+	local null_dev = is_win and "NUL" or "/dev/null"
+	local ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = {
+			curl_bin, "-sS", "-I", "-L",
+			"--connect-timeout", "4",
+			"--max-time", "7",
+			"-A", ua,
+			"-o", null_dev,
+			"-w", "%{http_code}",
+			url,
+		},
+	}, function(ok, res)
+		if my_gen ~= health_probe_gen or is_shutting_down or playback_started_this_load then return end
+		if current_stream.url ~= url then return end
+		local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
+		local hard_fail = (not ok) or (not res) or (res.status ~= 0) or (code >= 400) or (code == 0)
+		if hard_fail then
+			local detail = (code >= 400) and ("HTTP " .. tostring(code)) or ((res and res.stderr and res.stderr:match("^[^\r\n]+")) or "Connection reset / timeout")
+			-- Avoid interrupting a slow-but-healthy 200 OK stream that just timed out on TLS while curl hit 7s:
+			-- Only fast-fail on explicit HTTP >=400, DNS/connection reset/SSL errors, or if playback still hasn't buffered a byte!
+			local buf_pct = mp.get_property_number("buffering-progress", 0)
+			if buf_pct > 0 then return end
+			health_probe_failed_url = url
+			msg.warn(string.format("Fast health probe failed for %s (%s) — triggering instant mirror failover!", url, detail))
+			mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Mirror unreachable (" .. detail .. ") — switching source...")
+			local save_pos = pending_resume_pos or current_stream.pos
+			if save_pos and save_pos >= 5 then
+				last_history_resume_pos = save_pos
+			end
+			mp.commandv("script-message", "archive-stream-failed", url)
+		end
+	end)
+end
+
 local function start_loading_monitor(display_title, url)
 	if buffer_feedback_timer then
 		buffer_feedback_timer:kill()
 		buffer_feedback_timer = nil
+	end
+	if failover_grace_timer then
+		failover_grace_timer:kill()
+		failover_grace_timer = nil
 	end
 
 	is_loading_stream = true
@@ -1558,6 +1616,10 @@ local function start_loading_monitor(display_title, url)
 
 	-- Instant initial OSD indicator
 	mp.osd_message("⚡ Connecting to stream...\n" .. display_title, 2.0)
+
+	-- Parallel non-blocking health probe so dead/reset CDNs (e.g. pebblecdn.ir)
+	-- trigger failover in ~5s instead of hanging inside ffmpeg reconnect=1 for 35s+
+	start_loading_health_probe(url)
 
 	buffer_feedback_timer = mp.add_periodic_timer(0.35, function()
 		if not is_loading_stream then
@@ -1667,6 +1729,15 @@ local function execute_reconnect_probe()
 			is_internal_reconnect_load = true
 			play_stream_url(rec_url, rec_pos)
 		else
+			-- After 3 failed reconnect probes mid-movie, escalate to backup mirror / alternate provider
+			-- while preserving the exact saved playback timestamp.
+			if auto_reconnect.attempt == 3 and not is_shutting_down then
+				msg.warn("Reconnect attempt 3 failed mid-playback; escalating to backup mirror/provider for: " .. tostring(auto_reconnect.url))
+				if auto_reconnect.pos and auto_reconnect.pos >= 5 then
+					last_history_resume_pos = auto_reconnect.pos
+				end
+				mp.commandv("script-message", "archive-stream-failed", auto_reconnect.url)
+			end
 			-- Still offline: retry after 2.5 seconds
 			if auto_reconnect.active and not is_shutting_down then
 				auto_reconnect.timer = mp.add_timeout(2.5, execute_reconnect_probe)
@@ -2065,6 +2136,15 @@ mp.register_event("end-file", function(event)
 					last_history_resume_pos = stream_pos
 				end
 				mp.commandv("script-message", "archive-stream-failed", stream_url)
+				-- Give mirror failover a 3.0s grace window before auto-reconnecting the broken URL
+				if failover_grace_timer then failover_grace_timer:kill() end
+				failover_grace_timer = mp.add_timeout(3.0, function()
+					failover_grace_timer = nil
+					if not is_shutting_down and not playback_started_this_load and current_stream.url == stream_url then
+						trigger_auto_reconnect(stream_url, stream_pos, event.reason)
+					end
+				end)
+				return
 			end
 			trigger_auto_reconnect(stream_url, stream_pos, event.reason)
 			return

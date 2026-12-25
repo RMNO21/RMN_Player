@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.4.3",
-  "version_code": 343,
+  "version": "3.5.0",
+  "version_code": 350,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Add Home Dashboard button in uosc controls/menu and Home / Shift+H shortcuts to return from video playback. Fix: Enable cross-provider failover for resumed history items when the saved link fails or times out before playback starts.",
+  "changelog": "Feat: Full stream resilience engine — parallel 7s health probe fast-fails dead/reset CDNs (e.g. pebblecdn.ir) in ~5s instead of 35s+, mid-playback reconnect escalates to backup mirror/provider after 3 failed probes keeping exact timestamp, 3s failover grace window avoids reconnect loops, and reset failover history on fresh selections.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

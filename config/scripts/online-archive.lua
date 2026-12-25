@@ -2260,6 +2260,7 @@ end)
 mp.register_script_message("archive-play-episode", function(idx_str)
 	local idx = tonumber(idx_str)
 	if not idx or not current_episodes or not current_episodes[idx] then return end
+	failover_attempted_urls = {}
 	mp.commandv("script-message-to", "uosc", "close-menu")
 
 	local ep_sel = current_episodes[idx]
@@ -2297,6 +2298,7 @@ end)
 mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
+	failover_attempted_urls = {}
 	mp.commandv("script-message-to", "uosc", "close-menu")
 	notify_info("⟳ Loading stream...")
 	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
@@ -2537,18 +2539,58 @@ attempt_cross_provider_failover = function(failed_url)
 			local mlinks = parse_movie_links(slice)
 			local cand = {}
 			for _, l in ipairs(mlinks) do
-				local q, a = extract_quality_audio((l.label or "") .. " " .. (l.url or ""))
-				cand[#cand + 1] = { url = l.url, quality = q, audio = a }
+				local u = l.file or l.url
+				if u and u ~= "" and not failover_attempted_urls[u] then
+					local q, a = extract_quality_audio((l.label or "") .. " " .. (l.quality or "") .. " " .. (l.version or "") .. " " .. u)
+					cand[#cand + 1] = { url = u, quality = q, audio = a }
+				end
 			end
-			local best, exact_q = pick_best_matching_link(cand, ctx.quality, ctx.audio, false, nil, nil)
-			if best then
-				ctx.url = best.url
-				ctx.provider = "donyayeserial"
-				msg.info(string.format("Silent failover succeeded (catalog): %s (%s • %s, exact=%s)", ctx.title, best.quality, best.audio, tostring(exact_q)))
-				mp.commandv("script-message", "open-url-load", best.url)
-			else
+			-- Sort candidates with best quality/audio match first, then verify live HTTP 200-399
+			local ordered = {}
+			local temp = {}
+			for _, c in ipairs(cand) do temp[#temp + 1] = c end
+			while #temp > 0 and #ordered < 6 do
+				local best, exact_q = pick_best_matching_link(temp, ctx.quality, ctx.audio, false, nil, nil)
+				if not best then break end
+				ordered[#ordered + 1] = { item = best, exact_q = exact_q }
+				for i = #temp, 1, -1 do
+					if temp[i].url == best.url then table.remove(temp, i) break end
+				end
+			end
+			if #ordered == 0 then
 				failover_exhausted("Stream link is broken or unavailable on all sources")
+				return
 			end
+			local curl_bin = is_windows() and "curl.exe" or "curl"
+			local null_dev = is_windows() and "NUL" or "/dev/null"
+			local function probe_cand(i)
+				if i > #ordered then
+					failover_exhausted("Stream link is broken or unavailable on all sources")
+					return
+				end
+				local entry_c = ordered[i]
+				local best = entry_c.item
+				failover_attempted_urls[best.url] = true
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = false,
+					args = { curl_bin, "-s", "-I", "-L", "--connect-timeout", "3", "--max-time", "4", "-A", USER_AGENT, "-o", null_dev, "-w", "%{http_code}", best.url },
+				}, function(ok, res)
+					local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
+					if code >= 200 and code < 400 then
+						ctx.url = best.url
+						ctx.provider = "donyayeserial"
+						msg.info(string.format("Silent failover succeeded (catalog verified HTTP %d): %s (%s • %s, exact=%s)", code, ctx.title, best.quality, best.audio, tostring(entry_c.exact_q)))
+						mp.commandv("script-message", "open-url-load", best.url)
+						return
+					end
+					msg.warn(string.format("Catalog failover candidate HTTP %d, trying next: %s", code, best.url))
+					probe_cand(i + 1)
+				end)
+			end
+			probe_cand(1)
 		else
 			msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
 			notify_warn("Primary link failed — pick backup source for " .. ctx.title)
