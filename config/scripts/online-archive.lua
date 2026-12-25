@@ -1142,7 +1142,7 @@ local function build_search_items(query, extra_online)
 							title = title_str,
 							hint = table.concat(h_parts, " • "),
 							icon = (r_type == "series") and "tv" or "movie",
-							value = string.format("script-message archive-f2m-select %d", r.orig_idx),
+							value = string.format("script-message archive-open-f2m-url %s %s %s", r_type, r.url or "", title_str),
 						},
 					}
 				end
@@ -1216,7 +1216,7 @@ local function update_search_menu(query)
 		local items = build_search_items(last_query, extra_items)
 		local result_count = 0
 		for _, it in ipairs(items) do
-			if it.selectable ~= false and it.value and (it.value:find("archive-select-item", 1, true) or it.value:find("archive-f2m-select", 1, true)) then
+			if it.selectable ~= false and it.value and (it.value:find("archive-select-item", 1, true) or it.value:find("archive-open-f2m-url", 1, true)) then
 				result_count = result_count + 1
 			end
 		end
@@ -1845,11 +1845,12 @@ open_f2m_search_menu = function(initial_query, status_note, results_list, force_
 	}
 	if results_list and #results_list > 0 then
 		for i, r in ipairs(results_list) do
+			local r_type = (r.subtype == "series") and "series" or "movie"
 			items[#items + 1] = {
 				title = r.display_title,
 				hint = (r.subtype == "series") and "Series" or "Movie",
 				icon = (r.subtype == "series") and "tv" or "movie",
-				value = string.format("script-message archive-f2m-select %d", i),
+				value = string.format("script-message archive-open-f2m-url %s %s %s", r_type, r.url or "", r.display_title or ""),
 			}
 		end
 	elseif q ~= "" then
@@ -2357,6 +2358,34 @@ local function infer_play_ctx_from_url(url)
 	}
 end
 
+local function canonicalize_spelling(norm_s)
+	if not norm_s then return "" end
+	return (norm_s:gsub("colour", "color")
+	              :gsub("favour", "favor")
+	              :gsub("honour", "honor")
+	              :gsub("humour", "humor")
+	              :gsub("theatre", "theater")
+	              :gsub("centre", "center")
+	              :gsub("^the%s+", ""))
+end
+
+local function is_strict_title_match(target_title, cand_title, target_year, cand_year)
+	local nt = canonicalize_spelling(normalize_text(target_title or ""))
+	local nc = canonicalize_spelling(normalize_text(cand_title or ""))
+	if nt == "" or nc == "" then return false end
+	-- Reject clear year mismatches when both years are known
+	local ty = tonumber(target_year) or 0
+	local cy = tonumber(cand_year) or 0
+	if ty > 1900 and cy > 1900 and math.abs(ty - cy) > 1 then
+		return false
+	end
+	if nt == nc then return true end
+	local ct = nt:gsub("%s+", "")
+	local cc = nc:gsub("%s+", "")
+	if ct == cc and #ct >= 3 then return true end
+	return false
+end
+
 attempt_cross_provider_failover = function(failed_url)
 	local function failover_exhausted(reason_msg)
 		mp.commandv("script-message", "open-url-stop-loading")
@@ -2420,22 +2449,23 @@ attempt_cross_provider_failover = function(failed_url)
 					failover_exhausted("Stream link is broken or unavailable on all sources")
 					return
 				end
-				-- Prefer matching subtype (series vs movie) and normalized title
-				local target_norm = normalize_text(ctx.title)
+				-- STRICT match required: NEVER fall back to a random movie/series!
 				local chosen = nil
-				local best_s = -1
 				for _, row in ipairs(data) do
 					if type(row) == "table" and row.url and row.title then
 						local is_s = (row.subtype == "series")
-						local rn = normalize_text(decode_html_entities(row.title))
-						local sc = 0
-						if is_s == ctx.is_series then sc = sc + 50 end
-						if target_norm ~= "" and rn:find(target_norm, 1, true) then sc = sc + 50 end
-						if sc > best_s then best_s = sc; chosen = row end
+						if is_s == ctx.is_series then
+							local ct, cy = extract_display_title(row.title)
+							if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
+								chosen = row
+								break
+							end
+						end
 					end
 				end
 				if not chosen then
-					failover_exhausted("Stream link is broken or unavailable on all sources")
+					msg.info("Silent failover: no strict title match on secondary source for " .. tostring(ctx.title))
+					failover_exhausted("Stream link unavailable for " .. tostring(ctx.title))
 					return
 				end
 
@@ -2475,16 +2505,17 @@ attempt_cross_provider_failover = function(failed_url)
 			failover_exhausted("Stream link is broken or unavailable on all sources")
 			return
 		end
-		local matches = search_catalog(ctx.title, 5)
+		local matches = search_catalog(ctx.title, 8)
 		local picked = nil
 		for _, cidx in ipairs(matches) do
 			local e = catalog[cidx]
-			if e and (e.type == "series") == ctx.is_series then
+			if e and (e.type == "series") == ctx.is_series and is_strict_title_match(ctx.title, e.title, ctx.year, e.year) then
 				picked = cidx; break
 			end
 		end
 		if not picked then
-			failover_exhausted("Stream link is broken or unavailable on all sources")
+			msg.info("Silent failover: no strict catalog match for " .. tostring(ctx.title))
+			failover_exhausted("Stream link unavailable for " .. tostring(ctx.title))
 			return
 		end
 		local entry = catalog[picked]
