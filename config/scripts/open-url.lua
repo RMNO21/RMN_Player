@@ -115,6 +115,8 @@ local auto_reconnect = {
 local is_shutting_down = false
 local is_internal_reconnect_load = false
 local cache_stall_start = nil
+local playback_started_this_load = false
+local last_history_resume_pos = nil
 
 -- Ensure temp cache directory exists
 local function ensure_cache_dir()
@@ -1549,6 +1551,7 @@ local function start_loading_monitor(display_title, url)
 	end
 
 	is_loading_stream = true
+	playback_started_this_load = false
 	loading_stream_url = url
 	loading_display_title = display_title
 	loading_start_time = mp.get_time()
@@ -1887,6 +1890,7 @@ mp.register_event("playback-restart", function()
 	local raw_path = mp.get_property("path") or ""
 	local path = resolve_effective_url(raw_path)
 	if is_loading_stream or is_web_url(path) then
+		playback_started_this_load = true
 		cancel_auto_reconnect(true)
 		stop_loading_monitor()
 		mp.commandv("script-message", "rmn-home-notice", "")
@@ -2053,9 +2057,13 @@ mp.register_event("end-file", function(event)
 
 		if is_drop then
 			stop_loading_monitor()
-			if event.reason == "error" and (stream_pos or 0) < 5 then
-				-- Give online-archive.lua a chance to switch to a backup provider immediately (with quality matching)
+			-- Always allow cross-provider failover if the stream failed BEFORE any frame played
+			-- (including resumed history items whose saved position is >= 5s!)
+			if event.reason == "error" and (not playback_started_this_load or (stream_pos or 0) < 5) then
 				mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Checking alternate source / reconnecting...")
+				if (stream_pos or 0) >= 5 then
+					last_history_resume_pos = stream_pos
+				end
 				mp.commandv("script-message", "archive-stream-failed", stream_url)
 			end
 			trigger_auto_reconnect(stream_url, stream_pos, event.reason)
@@ -2560,7 +2568,9 @@ mp.register_script_message("open-url-load", function(...)
 	end
 
 	if url and url ~= "" then
-		play_stream_url(url)
+		local resume_pos = last_history_resume_pos
+		last_history_resume_pos = nil
+		play_stream_url(url, resume_pos)
 	end
 end)
 
@@ -2621,6 +2631,7 @@ mp.register_script_message("open-url-load-history", function(...)
 		entry = stream_history[args[1]]
 	end
 	if entry and entry.url then
+		last_history_resume_pos = entry.position
 		play_stream_url(entry.url, entry.position)
 	else
 		mp.commandv("script-message", "rmn-home-notice", "warn", "History entry not found")
