@@ -1005,6 +1005,7 @@ function create_default_menu_items()
 			items = {
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
 				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
+				{title = t('Dual Subtitle (FA + EN)'), hint = 'Alt+D', icon = 'translate', value = 'script-message toggle-dual-subtitles'},
 				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
 				{title = t('Toggle Subtitle Visibility'), hint = 'V', value = 'cycle sub-visibility'},
 				{title = t('Subtitle Delay (-0.1s)'), hint = 'Z', value = 'add sub-delay -0.1'},
@@ -1106,6 +1107,15 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Check for Updates'), hint = 'Shift+U', icon = 'update', value = 'script-message check-rmn-update', separator = true},
+				{
+					title = t('Cross-Device Sync'),
+					icon = 'sync',
+					items = {
+						{title = t('Sync Now (Merge)'), icon = 'sync', value = 'script-message rmn-sync-now'},
+						{title = t('Export History & Watchlist'), icon = 'upload', value = 'script-message rmn-sync-export'},
+						{title = t('Import & Merge Bundle'), icon = 'download', value = 'script-message rmn-sync-import'},
+					},
+				},
 				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
 				{title = t('Key Bindings'), value = 'script-binding uosc/keybinds'},
 				{title = t('Show in Directory'), value = 'script-binding uosc/show-in-directory'},

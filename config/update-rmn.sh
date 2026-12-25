@@ -49,7 +49,64 @@ if ! version_gt "$REMOTE_VERSION" "$LOCAL_VERSION"; then
     exit 0
 fi
 
-# Download and apply update
+# Fast Delta Update: when only config/ files changed, fetch just those files (~1s, minimal data)
+delta_update() {
+    local cmp_url="https://api.github.com/repos/$REPO/compare/v$LOCAL_VERSION...v$REMOTE_VERSION"
+    local cmp_json
+    cmp_json=$(curl -fsSL --connect-timeout 6 --max-time 10 -H "Accept: application/vnd.github+json" -A "RMN-Player" "$cmp_url" 2>/dev/null || true)
+    [ -z "$cmp_json" ] && return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    local changed
+    changed=$(printf '%s' "$cmp_json" | python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    files = d.get("files", [])
+    if not files or len(files) > 25:
+        sys.exit(1)
+    out = []
+    for f in files:
+        fn = f.get("filename", "")
+        st = f.get("status", "")
+        if st in ("added", "modified") and fn.startswith("config/") and ".." not in fn:
+            out.append(fn)
+    if not out:
+        sys.exit(1)
+    print("\n".join(out))
+except Exception:
+    sys.exit(1)
+' 2>/dev/null || true)
+    [ -z "$changed" ] && return 1
+
+    set_status "Delta update v$REMOTE_VERSION..."
+    local ok_all=1
+    while IFS= read -r rel; do
+        [ -z "$rel" ] && continue
+        local dest="$CONFIG_DIR/${rel#config/}"
+        mkdir -p "$(dirname "$dest")"
+        if ! curl -fsSL --connect-timeout 6 --max-time 15 -A "RMN-Player" \
+            "https://raw.githubusercontent.com/$REPO/v$REMOTE_VERSION/$rel" -o "$dest.tmp" 2>/dev/null; then
+            rm -f "$dest.tmp"
+            ok_all=0
+            break
+        fi
+        mv -f "$dest.tmp" "$dest"
+    done <<< "$changed"
+    if [ "$ok_all" = "1" ]; then
+        curl -fsSL --connect-timeout 6 -A "RMN-Player" \
+            "https://raw.githubusercontent.com/$REPO/v$REMOTE_VERSION/config/version.json" -o "$LOCAL_VERSION_FILE" 2>/dev/null || true
+        [ -f "$CONFIG_DIR/scripts/uosc/bin/ziggy-linux" ] && chmod +x "$CONFIG_DIR/scripts/uosc/bin/ziggy-linux" 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+if delta_update; then
+    echo "UPDATED:$REMOTE_VERSION"
+    exit 0
+fi
+
+# Fallback: Full ZIP update
 TEMP_DIR=$(mktemp -d -t rmn_update_XXXXXX)
 cleanup() {
     rm -rf "$TEMP_DIR"

@@ -190,6 +190,54 @@ local function open_results_menu(title, season, episode, results, lang_note)
     end
 end
 
+local RELEASE_TOKENS = {
+    "web-dl", "webdl", "webrip", "bluray", "bdrip", "brrip", "hdrip", "hdtv",
+    "psa", "flux", "ntb", "yts", "yify", "rarbg", "evo", "cmrg", "sparks",
+    "amzn", "nf", "netflix", "atvp", "dsnp", "hmax", "hulu", "max", "pcok",
+    "x264", "x265", "hevc", "av1", "10bit", "hdr", "dv",
+    "2160p", "4k", "1080p", "720p", "480p", "remux", "extended", "unrated", "directors",
+}
+
+local function get_active_release_text()
+    local parts = {
+        mp.get_property("media-title") or "",
+        mp.get_property("filename") or "",
+        mp.get_property("path") or "",
+    }
+    return table.concat(parts, " "):lower():gsub("[%._]+", " ")
+end
+
+local function score_subtitle_candidate(sub, active_rel)
+    local dl = tonumber(sub.SubDownloadsCnt) or 0
+    local rel_score = 0
+    local cand_name = ((sub.SubFileName or "") .. " " .. (sub.MovieReleaseName or "")):lower():gsub("[%._]+", " ")
+    if active_rel ~= "" and cand_name ~= "" then
+        for _, tok in ipairs(RELEASE_TOKENS) do
+            local pat = tok:gsub("%-", "%%-")
+            if active_rel:find(pat, 1, false) and cand_name:find(pat, 1, false) then
+                -- Release group & source matches weigh heavily for frame-accurate sync
+                if tok == "psa" or tok == "flux" or tok == "ntb" or tok == "yts" or tok == "yify" or tok == "rarbg" then
+                    rel_score = rel_score + 40
+                elseif tok == "web-dl" or tok == "webdl" or tok == "bluray" or tok == "webrip" or tok == "hdtv" then
+                    rel_score = rel_score + 25
+                else
+                    rel_score = rel_score + 10
+                end
+            end
+        end
+    end
+    -- Logarithmic download count tiebreaker so a popular mismatch doesn't beat a synced release
+    local pop_score = math.log(dl + 1) * 3.0
+    return rel_score + pop_score
+end
+
+local function sort_subtitles_smart(data)
+    local active_rel = get_active_release_text()
+    table.sort(data, function(a, b)
+        return score_subtitle_candidate(a, active_rel) > score_subtitle_candidate(b, active_rel)
+    end)
+end
+
 local function search_subtitles(custom_query)
     local title, season, episode = parse_media_query()
     if custom_query and custom_query ~= "" then
@@ -216,9 +264,7 @@ local function search_subtitles(custom_query)
             if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
                 local pok, data = pcall(utils.parse_json, res.stdout)
                 if pok and type(data) == "table" and #data > 0 then
-                    table.sort(data, function(a, b)
-                        return (tonumber(a.SubDownloadsCnt) or 0) > (tonumber(b.SubDownloadsCnt) or 0)
-                    end)
+                    sort_subtitles_smart(data)
                     local top = {}
                     for i = 1, math.min(12, #data) do
                         local r = data[i]
@@ -396,9 +442,7 @@ local function fetch_auto_sub_silent(gen, title, season, episode, os_lang, iso_l
         end
         local pok, data = pcall(utils.parse_json, res.stdout)
         if not pok or type(data) ~= "table" or #data == 0 then return end
-        table.sort(data, function(a, b)
-            return (tonumber(a.SubDownloadsCnt) or 0) > (tonumber(b.SubDownloadsCnt) or 0)
-        end)
+        sort_subtitles_smart(data)
         local best = nil
         for _, r in ipairs(data) do
             if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
@@ -511,5 +555,50 @@ mp.register_event("end-file", function()
         auto_timer = nil
     end
 end)
+
+-- ============================================================================
+-- Dual Subtitle Mode (Persian primary + English secondary at top margin)
+-- ============================================================================
+local dual_sub_enabled = false
+
+local function toggle_dual_subtitles()
+    dual_sub_enabled = not dual_sub_enabled
+    if not dual_sub_enabled then
+        pcall(mp.set_property, "secondary-sid", "no")
+        mp.osd_message("Dual Subtitle: OFF", 2)
+        return
+    end
+    local tracks = mp.get_property_native("track-list") or {}
+    local fa_id, en_id = nil, nil
+    for _, tr in ipairs(tracks) do
+        if tr.type == "sub" then
+            local lg = (tr.lang or ""):lower()
+            local ti = (tr.title or ""):lower()
+            if not fa_id and (lg == "fa" or lg == "fas" or lg == "per" or ti:find("persian", 1, true) or ti:find("farsi", 1, true)) then
+                fa_id = tr.id
+            elseif not en_id and (lg == "en" or lg == "eng" or ti:find("english", 1, true)) then
+                en_id = tr.id
+            end
+        end
+    end
+    if fa_id and en_id then
+        pcall(mp.set_property_number, "sid", fa_id)
+        pcall(mp.set_property_number, "secondary-sid", en_id)
+        pcall(mp.set_property_number, "secondary-sub-pos", 5)
+        pcall(mp.set_property, "secondary-sub-ass-override", "strip")
+        mp.osd_message("Dual Subtitle: FA + EN", 2.5)
+    elseif en_id then
+        dual_sub_enabled = false
+        mp.osd_message("Persian subtitle not available yet for dual mode", 2.5)
+    elseif fa_id then
+        dual_sub_enabled = false
+        mp.osd_message("English subtitle not available yet for dual mode", 2.5)
+    else
+        dual_sub_enabled = false
+        mp.osd_message("Need both Persian & English subtitles for dual mode", 2.5)
+    end
+end
+
+mp.register_script_message("toggle-dual-subtitles", toggle_dual_subtitles)
 
 msg.info("sub-downloader.lua loaded")

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.3.2",
-  "version_code": 332,
+  "version": "3.4.0",
+  "version_code": 340,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Chore: Add verified free direct-stream mirror https://www.novigrad.top alongside myfilm2mx.top (primary, fastest) and f2medx.top with automatic failover.",
+  "changelog": "Feat: Smart release-token subtitle scoring, Dual Subtitle mode (FA + EN, Alt+D), Watchlist tab with star toggles, Hero Season Progress (X/Y, left), Next-Season S(N+1)E01 auto-detection, Cross-Device Sync (rmn-sync.lua), and fast Delta Script Updater.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

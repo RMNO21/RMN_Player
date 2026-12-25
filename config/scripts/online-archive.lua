@@ -3096,4 +3096,95 @@ mp.add_timeout(1.8, function()
 	end
 end)
 
+mp.register_script_message("archive-find-next-season", function(cur_url, next_s_str)
+	local next_s = tonumber(next_s_str)
+	if not cur_url or not next_s or next_s < 2 then return end
+	local ctx = infer_play_ctx_from_url(cur_url)
+	if not ctx or not ctx.is_series or not ctx.title or ctx.title == "" then return end
+
+	local cur_s = next_s - 1
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local cand_url = cur_url:gsub(string.format("/[sS]%02d([/%.])", cur_s), string.format("/S%02d%%1", next_s))
+	                        :gsub(string.format("[sS]%02d[eE]%02d", cur_s, ctx.episode or 1), string.format("S%02dE01", next_s))
+
+	local function append_next_ep(ep_url)
+		if not ep_url or ep_url == "" then return end
+		local pl = mp.get_property_native("playlist") or {}
+		local norm_new = ep_url:gsub("[?#].*$", ""):lower()
+		for _, item in ipairs(pl) do
+			if item.filename and item.filename:gsub("[?#].*$", ""):lower() == norm_new then
+				return
+			end
+		end
+		mp.commandv("loadfile", ep_url, "append")
+		mp.osd_message(string.format("Next season queued: S%02dE01", next_s), 3)
+		msg.info(string.format("Next season auto-detected: %s S%02dE01", ctx.title, next_s))
+	end
+
+	-- 1) Fast direct URL pattern probe (0 overhead if same server layout)
+	local function probe_f2m()
+		local encoded = url_encode(ctx.title)
+		local function try_m(idx)
+			if idx > #f2m_mirrors then return end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+					try_m(idx + 1); return
+				end
+				local pok, data = pcall(utils.parse_json, res.stdout)
+				if not pok or type(data) ~= "table" then return end
+				local chosen = nil
+				for _, row in ipairs(data) do
+					if type(row) == "table" and row.url and row.title and row.subtype == "series" then
+						local ct, cy = extract_display_title(row.title)
+						if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
+							chosen = row; break
+						end
+					end
+				end
+				if not chosen then return end
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, chosen.url },
+				}, function(ok2, res2)
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then return end
+					local links = parse_f2m_media_links(res2.stdout)
+					local best = pick_best_matching_link(links, ctx.quality, ctx.audio, true, next_s, 1)
+					if best and best.season == next_s and best.episode == 1 then
+						append_next_ep(best.url)
+					end
+				end)
+			end)
+		end
+		try_m(1)
+	end
+
+	if cand_url ~= cur_url then
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-I", "-L", "-k", "--connect-timeout", "5", "--max-time", "8", "-A", USER_AGENT, "-o", is_windows() and "NUL" or "/dev/null", "-w", "%{http_code}", cand_url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and (res.stdout or ""):match("^20[06]") then
+				append_next_ep(cand_url)
+			else
+				probe_f2m()
+			end
+		end)
+	else
+		probe_f2m()
+	end
+end)
+
 msg.info("online-archive.lua loaded successfully")
