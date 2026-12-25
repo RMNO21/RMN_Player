@@ -198,6 +198,13 @@ local last_play_ctx = nil
 local unified_f2m_query = ""
 local unified_f2m_items = {}
 local unified_f2m_timer = nil
+local search_prefs_file = archive_dir .. "/search_prefs.json"
+local search_source = "auto" -- "auto" | "archive" | "online" (persisted)
+local archive_failed_session = false
+local online_failed_session = false
+local online_search_cache = {} -- [norm_query] = { ts = os.time(), items = {...} }
+local ONLINE_CACHE_TTL_SEC = 900 -- 15 minutes
+local extract_display_title
 local discover_cache_file = archive_dir .. "/discover_cache.json"
 local top_rated_cache_file = archive_dir .. "/top_rated_cache.json"
 local DISCOVER_TTL_SEC = 1800 -- 30 minutes
@@ -880,6 +887,7 @@ local function download_archive(on_done, force)
 	local function try_mirror(idx)
 		if idx > #donyaye_mirrors then
 			is_downloading = false
+			archive_failed_session = true
 			os.remove(archive_tmp)
 			-- Silently refresh archive-sources.json from GitHub so domain rotations auto-heal
 			refresh_remote_archive_sources(function() end)
@@ -887,9 +895,8 @@ local function download_archive(on_done, force)
 				msg.info("DonyayeSerial mirrors unavailable (" .. last_reason .. "); silently using cached index")
 				if on_done then on_done(true) end
 			else
-				msg.info("DonyayeSerial unavailable (" .. last_reason .. "); silently switching to secondary source")
+				msg.info("DonyayeSerial unavailable (" .. last_reason .. "); silently falling back to online search")
 				if on_done then on_done(false) end
-				if open_f2m_search_menu then open_f2m_search_menu(last_query) end
 			end
 			return
 		end
@@ -942,6 +949,31 @@ end
 -- ============================================================================
 local open_search_menu
 
+local function load_search_prefs()
+	local f = io.open(search_prefs_file, "r")
+	if not f then return end
+	local raw = f:read("*a")
+	f:close()
+	local ok, data = pcall(utils.parse_json, raw)
+	if ok and type(data) == "table" then
+		local src = data.search_source
+		if src == "auto" or src == "archive" or src == "online" then
+			search_source = src
+		end
+	end
+end
+
+local function save_search_prefs()
+	ensure_archive_dir()
+	local ok, s = pcall(utils.format_json, { search_source = search_source })
+	if ok and s then
+		local f = io.open(search_prefs_file, "w")
+		if f then f:write(s); f:close() end
+	end
+end
+
+load_search_prefs()
+
 local function format_age_hint()
 	if catalog_mtime <= 0 then return "" end
 	local age = math.max(0, os.time() - catalog_mtime)
@@ -953,18 +985,54 @@ local function format_age_hint()
 	return string.format("%dd ago", math.floor(age / 86400))
 end
 
-local function build_search_items(query)
+local function search_source_label()
+	if search_source == "archive" then return "Archive (0ms)"
+	elseif search_source == "online" then return "Online"
+	else return "Auto" end
+end
+
+local function score_online_title(query, clean_title)
+	local nq = normalize_text(query)
+	local nt = normalize_text(clean_title)
+	if nq == "" or nt == "" then return 0 end
+	if nt == nq then return 1000 end
+	if nt:sub(1, #nq) == nq then return 880 - math.min(120, #nt - #nq) end
+	local pos = nt:find(nq, 1, true)
+	if pos then return 720 - math.min(150, pos * 4 + (#nt - #nq)) end
+	local hits, total = 0, 0
+	for tok in nq:gmatch("%S+") do
+		total = total + 1
+		if nt:find(tok, 1, true) then hits = hits + 1 end
+	end
+	if total > 0 and hits > 0 then
+		return 300 + math.floor((hits / total) * 300)
+	end
+	return 100
+end
+
+local function build_search_items(query, extra_online)
 	local items = {}
 	local trimmed = query and query:match("^%s*(.-)%s*$") or ""
+	local use_archive = (search_source == "archive") or (search_source == "auto" and #catalog > 0)
 
 	if trimmed == "" then
+		local src_hint = (search_source == "online" or (search_source == "auto" and #catalog == 0))
+			and "Live online search"
+			or string.format("%d titles • instant", #catalog)
 		items[#items + 1] = {
 			title = "Type a movie or series title above...",
-			hint = string.format("%d titles", #catalog),
+			hint = src_hint,
 			align = "center",
 			muted = true,
 			italic = true,
 			selectable = false,
+		}
+		items[#items + 1] = {
+			title = "Source: " .. search_source_label(),
+			hint = "Auto / Archive / Online",
+			icon = "tune",
+			value = "script-message archive-cycle-source",
+			separator = true,
 		}
 		items[#items + 1] = {
 			title = "✦  Featured",
@@ -993,87 +1061,138 @@ local function build_search_items(query)
 		}
 		items[#items + 1] = {
 			title = "Refresh Archive Index",
-			hint = string.format("%d Movies • %d Series (%s)", movie_count, series_count, format_age_hint()),
+			hint = (#catalog > 0) and string.format("%d Movies • %d Series (%s)", movie_count, series_count, format_age_hint()) or "Not downloaded yet",
 			icon = "refresh",
 			value = "script-message archive-refresh",
 		}
 		return items
 	end
 
-	local matches = search_catalog(trimmed, MAX_RESULTS)
-	if #matches == 0 then
-		items[#items + 1] = {
-			title = "No matching movie or series found",
-			hint = "Try searching online",
-			align = "center",
-			muted = true,
-			italic = true,
-			selectable = false,
-		}
-		items[#items + 1] = {
-			title = "Search \"" .. trimmed .. "\" in Online Sources",
-			icon = "cloud",
-			value = "script-message archive-search-f2m " .. trimmed,
-		}
-		return items
-	end
-
+	-- Compact source & type toggles at the top of active search
+	items[#items + 1] = {
+		title = "Source: " .. search_source_label(),
+		hint = "click to switch",
+		icon = "tune",
+		value = "script-message archive-cycle-source",
+	}
 	items[#items + 1] = {
 		title = "Filter: " .. (search_type_filter == "all" and "All" or (search_type_filter == "movie" and "Movies" or "Series")),
 		hint = "click to switch",
 		icon = "filter_list",
 		value = "script-message archive-cycle-filter",
-	}
-	items[#items + 1] = {
-		title = "More results for \"" .. trimmed .. "\"",
-		icon = "cloud",
-		value = "script-message archive-search-f2m " .. trimmed,
 		separator = true,
 	}
 
-	for _, idx in ipairs(matches) do
-		local entry = catalog[idx]
-		if search_type_filter == "all" or entry.type == search_type_filter then
-		local type_label = (entry.type == "series") and "Series" or "Movie"
-		local title_str = (entry.year and entry.year > 0)
-			and string.format("%s (%d)", entry.title, entry.year)
-			or entry.title
+	local ranked = {}
+	local seen = {}
 
-		local hint_parts = {type_label}
-		if entry.rating and entry.rating > 0 then
-			hint_parts[#hint_parts + 1] = string.format("★ %.1f", entry.rating)
+	-- 1) Local Archive candidates (0ms)
+	if use_archive and #catalog > 0 then
+		local matches = search_catalog(trimmed, MAX_RESULTS)
+		for rank_pos, idx in ipairs(matches) do
+			local entry = catalog[idx]
+			if entry and (search_type_filter == "all" or entry.type == search_type_filter) then
+				local type_label = (entry.type == "series") and "Series" or "Movie"
+				local title_str = (entry.year and entry.year > 0)
+					and string.format("%s (%d)", entry.title, entry.year)
+					or entry.title
+				local hint_parts = { type_label }
+				if entry.rating and entry.rating > 0 then
+					hint_parts[#hint_parts + 1] = string.format("★ %.1f", entry.rating)
+				end
+				if entry.fa_title and entry.fa_title ~= "" and entry.fa_title ~= entry.title then
+					hint_parts[#hint_parts + 1] = entry.fa_title
+				end
+				local nk = entry.type .. "|" .. normalize_text(entry.title)
+				seen[nk] = true
+				-- Compute comparable relevance score (preserves local search ranking order)
+				local base_score = score_online_title(trimmed, entry.title)
+				if entry.rating and entry.rating > 0 then base_score = base_score + math.min(20, entry.rating * 2) end
+				ranked[#ranked + 1] = {
+					score = base_score + math.max(0, 40 - rank_pos),
+					item = {
+						title = title_str,
+						hint = table.concat(hint_parts, " • "),
+						icon = (entry.type == "series") and "tv" or "movie",
+						value = string.format("script-message archive-select-item %d", idx),
+					},
+				}
+			end
 		end
-		if entry.fa_title and entry.fa_title ~= "" and entry.fa_title ~= entry.title then
-			hint_parts[#hint_parts + 1] = entry.fa_title
-		end
+	end
 
-		items[#items + 1] = {
-			title = title_str,
-			hint = table.concat(hint_parts, " • "),
-			icon = (entry.type == "series") and "tv" or "movie",
-			value = string.format("script-message archive-select-item %d", idx),
-		}
+	-- 2) Online candidates (clean titles, unified relevance ranking, zero duplicates)
+	local use_online = (search_source == "online") or (search_source == "auto")
+	if use_online and extra_online and #extra_online > 0 then
+		for _, r in ipairs(extra_online) do
+			local r_type = (r.subtype == "series") and "series" or "movie"
+			if search_type_filter == "all" or r_type == search_type_filter then
+				local clean_t = r.clean_title or r.display_title or ""
+				local yr = tonumber(r.year) or 0
+				local norm_r = normalize_text(clean_t)
+				local dk = r_type .. "|" .. norm_r
+				if norm_r ~= "" and not seen[dk] then
+					seen[dk] = true
+					local title_str = (yr > 0) and string.format("%s (%d)", clean_t, yr) or clean_t
+					local h_parts = { (r_type == "series") and "Series" or "Movie" }
+					if search_source == "auto" then h_parts[#h_parts + 1] = "Online" end
+					ranked[#ranked + 1] = {
+						score = score_online_title(trimmed, clean_t),
+						item = {
+							title = title_str,
+							hint = table.concat(h_parts, " • "),
+							icon = (r_type == "series") and "tv" or "movie",
+							value = string.format("script-message archive-f2m-select %d", r.orig_idx),
+						},
+					}
+				end
+			end
 		end
+	end
+
+	table.sort(ranked, function(a, b) return a.score > b.score end)
+	local limit = math.min(MAX_RESULTS, #ranked)
+	for i = 1, limit do
+		items[#items + 1] = ranked[i].item
 	end
 
 	return items
 end
 
 open_search_menu = function(initial_query)
-	if #catalog == 0 then
+	local q = initial_query or last_query or ""
+	last_query = q
+
+	-- Never block the user if Archive is missing/blocked: open immediately!
+	if #catalog == 0 and search_source == "auto" and not archive_failed_session then
 		download_archive(function(ok)
-			if ok then open_search_menu(initial_query) end
+			if ok and (last_query == q) then
+				open_search_menu(last_query)
+			end
 		end, false)
-		return
 	end
 
-	local q = initial_query or last_query or ""
-	local items = build_search_items(q)
+	local cached = online_search_cache[normalize_text(q)]
+	local extra = nil
+	if cached and (os.time() - cached.ts) < ONLINE_CACHE_TTL_SEC then
+		extra = cached.items
+		f2m_results = cached.f2m_list or f2m_results
+	elseif unified_f2m_query == q and #unified_f2m_items > 0 then
+		extra = unified_f2m_items
+	end
+
+	local items = build_search_items(q, extra)
+	local fn_note = "Movies & Series • " .. search_source_label()
+	if search_source == "online" or (search_source == "auto" and #catalog == 0) then
+		fn_note = archive_failed_session and "Online mode • Archive unavailable" or "Online mode"
+	elseif search_source == "archive" then
+		fn_note = "Archive only • 0ms offline"
+	end
 
 	local menu_data = {
 		type = "online-archive-search",
 		title = "Online Archive Search",
-		footnote = "Movies & Series • Year & type shown • Typo-tolerant search",
+		footnote = fn_note,
 		search_style = "palette",
 		search_debounce = 200,
 		search_suggestion = q ~= "" and q or nil,
@@ -1091,48 +1210,41 @@ end
 local function update_search_menu(query)
 	last_query = query or ""
 	local trimmed = last_query:match("^%s*(.-)%s*$") or ""
+	local cache_key = normalize_text(trimmed)
 
-	local function push_menu(extra_items)
-		local items = build_search_items(last_query)
-		if extra_items and #extra_items > 0 then
-			-- Deduplicate live online results against local catalog results already shown
-			local seen = {}
-			for _, it in ipairs(items) do
-				if it.title then
-					local k = normalize_text(it.title:gsub("%s*%(%d%d%d%d%)%s*$", ""))
-					if k ~= "" then seen[k] = true end
-				end
+	local function push_menu(extra_items, status_note)
+		local items = build_search_items(last_query, extra_items)
+		local result_count = 0
+		for _, it in ipairs(items) do
+			if it.selectable ~= false and it.value and (it.value:find("archive-select-item", 1, true) or it.value:find("archive-f2m-select", 1, true)) then
+				result_count = result_count + 1
 			end
-			for _, r in ipairs(extra_items) do
-				local r_type = (r.subtype == "series") and "series" or "movie"
-				if search_type_filter ~= "all" and r_type ~= search_type_filter then
-					-- skip items outside active filter
-				else
-				local norm_r = normalize_text(r.display_title)
-				local dup = false
-				for sk in pairs(seen) do
-					if sk ~= "" and (norm_r == sk or norm_r:find(sk, 1, true)) then
-						-- Allow distinct subtitles/spin-offs like "Dexter Resurrection" vs "Dexter"
-						if math.abs(#norm_r - #sk) <= 2 then dup = true; break end
-					end
-				end
-				if not dup then
-					seen[norm_r] = true
-					items[#items + 1] = {
-						title = r.display_title,
-						hint = (r.subtype == "series") and "Series" or "Movie",
-						icon = (r.subtype == "series") and "tv" or "movie",
-						value = string.format("script-message archive-f2m-select %d", r.orig_idx),
-					}
-				end
-				end
+		end
+		if trimmed ~= "" and result_count == 0 then
+			items[#items + 1] = {
+				title = status_note or "No matching movie or series found",
+				align = "center",
+				muted = true,
+				italic = true,
+				selectable = false,
+			}
+		end
+
+		local fn_note = status_note
+		if not fn_note or fn_note == "" then
+			if search_source == "archive" then
+				fn_note = string.format("%d results • Archive (0ms)", result_count)
+			elseif search_source == "online" or (search_source == "auto" and #catalog == 0) then
+				fn_note = string.format("%d results • Online", result_count)
+			else
+				fn_note = string.format("%d results • Archive + Online", result_count)
 			end
 		end
 
 		local menu_data = {
 			type = "online-archive-search",
 			title = "Online Archive Search",
-			footnote = "Movies & Series • Unified search",
+			footnote = fn_note,
 			search_style = "palette",
 			search_debounce = 200,
 			on_search = {"script-message", "archive-search-query"},
@@ -1145,34 +1257,61 @@ local function update_search_menu(query)
 		end
 	end
 
-	-- 1. Instant local results (0ms)
-	if unified_f2m_query == trimmed and #unified_f2m_items > 0 then
-		push_menu(unified_f2m_items)
-	else
-		push_menu(nil)
-	end
-
-	-- 2. Parallel background live search (silently merges newer series/seasons like Dexter Resurrection!)
+	-- 1. Cancel pending online query timer
 	if unified_f2m_timer then
 		unified_f2m_timer:kill()
 		unified_f2m_timer = nil
 	end
-	if #trimmed < 3 then
+
+	if trimmed == "" then
 		unified_f2m_query = ""
 		unified_f2m_items = {}
+		push_menu(nil, nil)
 		return
 	end
-	if unified_f2m_query == trimmed then return end
 
-	unified_f2m_timer = mp.add_timeout(0.45, function()
+	-- 2. Archive-only mode: pure 0ms offline, zero HTTP calls
+	if search_source == "archive" then
+		push_menu(nil, nil)
+		return
+	end
+
+	-- 3. Check 15-minute in-memory online cache for instant 0ms hits
+	local cached = online_search_cache[cache_key]
+	if cached and (os.time() - cached.ts) < ONLINE_CACHE_TTL_SEC then
+		f2m_results = cached.f2m_list or {}
+		unified_f2m_query = trimmed
+		unified_f2m_items = cached.items
+		push_menu(cached.items, nil)
+		return
+	end
+
+	-- 4. Auto mode with healthy catalog: show local results instantly while checking online
+	local need_len = (search_source == "online") and 2 or 3
+	if #trimmed < need_len then
+		push_menu(nil, (search_source == "online") and "Type at least 2 characters..." or nil)
+		return
+	end
+	if search_source == "auto" and online_failed_session then
+		push_menu(nil, "Archive only (online unavailable)")
+		return
+	end
+
+	push_menu(nil, (#catalog > 0 and search_source == "auto") and "Checking online..." or "Searching online...")
+
+	unified_f2m_timer = mp.add_timeout(0.35, function()
 		unified_f2m_timer = nil
 		if (last_query:match("^%s*(.-)%s*$") or "") ~= trimmed then return end
 		unified_f2m_query = trimmed
 		local curl_bin = is_windows() and "curl.exe" or "curl"
 		local encoded = url_encode(trimmed)
 		local function try_bg(idx)
-			if idx > #f2m_mirrors then return end
-			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=10"
+			if idx > #f2m_mirrors then
+				online_failed_session = true
+				push_menu(nil, (search_source == "online") and "Online servers unreachable" or "Archive only (online unavailable)")
+				return
+			end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=15"
 			mp.command_native_async({
 				name = "subprocess",
 				playback_only = false,
@@ -1184,33 +1323,40 @@ local function update_search_menu(query)
 				if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
 					local pok, data = pcall(utils.parse_json, res.stdout)
 					if pok and type(data) == "table" then
+						online_failed_session = false
 						local out = {}
+						local f2m_list = {}
 						local seen_t = {}
-						f2m_results = {}
 						for _, row in ipairs(data) do
 							if type(row) == "table" and row.url and row.title then
 								local sub = (row.subtype == "series") and "series" or "post"
-								local ct = clean_f2m_title(row.title)
+								local ct, yr = extract_display_title(row.title)
 								local dk = sub .. "|" .. normalize_text(ct)
-								if not seen_t[dk] then
+								if ct ~= "" and not seen_t[dk] then
 									seen_t[dk] = true
-									f2m_results[#f2m_results + 1] = {
-										display_title = ct,
+									f2m_list[#f2m_list + 1] = {
+										display_title = (yr > 0) and string.format("%s (%d)", ct, yr) or ct,
+										clean_title = ct,
+										year = yr,
 										url = row.url,
 										subtype = sub,
 									}
 									out[#out + 1] = {
-										display_title = ct,
+										display_title = f2m_list[#f2m_list].display_title,
+										clean_title = ct,
+										year = yr,
 										url = row.url,
 										subtype = sub,
-										orig_idx = #f2m_results,
+										orig_idx = #f2m_list,
 									}
 								end
 							end
 						end
+						f2m_results = f2m_list
 						unified_f2m_items = out
 						f2m_last_query = trimmed
-						if #out > 0 then push_menu(out) end
+						online_search_cache[cache_key] = { ts = os.time(), items = out, f2m_list = f2m_list }
+						push_menu(out, nil)
 						return
 					end
 				end
@@ -1864,6 +2010,12 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 		notify_clear()
 
 		if item.subtype ~= "series" then
+			table.sort(links, function(a, b)
+				if a.audio ~= b.audio then return a.audio == "SUB" end
+				local qa, qb = parse_quality_num(a.quality), parse_quality_num(b.quality)
+				if qa ~= qb then return qa > qb end
+				return (a.codec or "") < (b.codec or "")
+			end)
 			local items = {
 				{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
 			}
@@ -1980,6 +2132,24 @@ mp.register_script_message("archive-search", function()
 	open_search_menu(last_query)
 end)
 
+mp.register_script_message("archive-cycle-source", function()
+	if search_source == "auto" then
+		search_source = "archive"
+	elseif search_source == "archive" then
+		search_source = "online"
+		online_failed_session = false
+	else
+		search_source = "auto"
+		online_failed_session = false
+	end
+	save_search_prefs()
+	if (last_query or "") == "" then
+		open_search_menu("")
+	else
+		update_search_menu(last_query)
+	end
+end)
+
 mp.register_script_message("archive-cycle-filter", function()
 	if search_type_filter == "all" then
 		search_type_filter = "movie"
@@ -1993,13 +2163,11 @@ end)
 
 mp.register_script_message("archive-search-f2m", function(...)
 	local q = table.concat({...}, " ")
-	f2m_last_query = q
-	if q ~= "" then
-		open_f2m_search_menu(q, "Searching...", nil, true)
-		fetch_f2m_search(q, true)
-	else
-		open_f2m_search_menu("", nil, nil, true)
-	end
+	search_source = "online"
+	online_failed_session = false
+	save_search_prefs()
+	open_search_menu(q)
+	if q ~= "" then update_search_menu(q) end
 end)
 
 mp.register_script_message("archive-f2m-query", function(...)
@@ -2024,7 +2192,7 @@ mp.register_script_message("archive-f2m-group", function(gi_str)
 	if not g then return end
 	current_episodes = g.eps
 	local items = {
-		{ title = "← Back to Film2Media Search", icon = "arrow_back", value = "script-message archive-search-f2m " .. f2m_last_query, separator = true }
+		{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
 	}
 	for ep_idx, ep in ipairs(g.eps) do
 		items[#items + 1] = {
@@ -2406,7 +2574,7 @@ local function save_discover_cache()
 	end
 end
 
-local function extract_display_title(raw_title)
+extract_display_title = function(raw_title)
 	local t = clean_f2m_title(raw_title)
 	local year = tonumber(t:match("(20%d%d)") or t:match("(19%d%d)")) or 0
 	-- Strip Persian/non-ASCII title prefix when an English title follows (improves card fit & NEW EP matching)

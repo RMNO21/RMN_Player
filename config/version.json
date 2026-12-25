@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.2.2",
-  "version_code": 322,
+  "version": "3.3.0",
+  "version_code": 330,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Eliminate vertical Mach-band stripes in GPU Ambient Glow by replacing smoothstep UV warping with C2-continuous 4-tap cubic B-Spline bicubic interpolation and subtle IGN debanding dither (keeping pure black/white exact and hwdec active).",
+  "changelog": "Feat: Unified resilient search with persisted Source toggle (Auto / Archive / Online), session health auto-fallback when either source is blocked, clean English/year formatting, relevance-ranked merging without duplicates, 15m online RAM cache, and sorted movie qualities (4K->480p, SUB/DUB).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
