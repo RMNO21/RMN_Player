@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.1.2",
-  "version_code": 312,
+  "version": "3.2.0",
+  "version_code": 320,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Show clear visible warning/error banner and OSD notice for every missing, empty, broken, or unreachable link across Discover, Archive Search, Film2Media, DonyayeSerial, cross-provider failover, direct URLs, and local history files.",
+  "changelog": "Feat: Silent automatic Persian & English subtitle lookup (strictly preserves file subtitle priority); show 'Playing...' OSD only once per file (not on seek or fullscreen); 100% GPU GLSL Ambient Fill & Solid Fill shaders keeping hardware decoding active.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

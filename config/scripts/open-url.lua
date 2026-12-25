@@ -87,6 +87,7 @@ local loading_stream_url = nil
 local loading_display_title = nil
 local loading_start_time = 0
 local buffer_feedback_timer = nil
+local announced_play_path = nil
 
 -- Real-time active stream & resilient auto-reconnect state
 local current_stream = {
@@ -1762,6 +1763,9 @@ play_stream_url = function(url, target_pos)
 		cancel_auto_reconnect(true)
 	end
 	is_internal_reconnect_load = false
+	if url ~= announced_play_path then
+		announced_play_path = nil
+	end
 
 	-- Set modern clean browser User-Agent
 	local user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -1884,10 +1888,13 @@ mp.register_event("playback-restart", function()
 	local path = resolve_effective_url(raw_path)
 	if is_loading_stream or is_web_url(path) then
 		cancel_auto_reconnect(true)
-		local title = loading_display_title or mp.get_property("media-title") or mp.get_property("filename") or current_stream.title or "Online Stream"
 		stop_loading_monitor()
 		mp.commandv("script-message", "rmn-home-notice", "")
-		mp.osd_message("▶ Playing: " .. title, 2.5)
+		if path ~= "" and announced_play_path ~= path then
+			announced_play_path = path
+			local title = loading_display_title or mp.get_property("media-title") or mp.get_property("filename") or current_stream.title or "Online Stream"
+			mp.osd_message("▶ Playing: " .. title, 2.5)
+		end
 	end
 end)
 
@@ -2066,6 +2073,7 @@ mp.register_event("end-file", function(event)
 	elseif event.reason == "eof" or event.reason == "stop" then
 		stop_loading_monitor()
 		pending_resume_pos = nil
+		announced_play_path = nil
 	end
 end)
 

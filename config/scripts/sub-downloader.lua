@@ -33,19 +33,45 @@ local function is_windows()
 end
 
 local subs_dir = config_dir .. "/subtitles"
+local auto_subs_dir = subs_dir .. "/auto"
+local MAX_AUTO_SUBS = 20
 local OS_UA = "TemporaryUserAgent"
 local last_results = {}
+local auto_gen = 0
+local auto_timer = nil
 
-local function ensure_subs_dir()
-    local info = utils.file_info(subs_dir)
+local function ensure_dir(dir_path)
+    local info = utils.file_info(dir_path)
     if not info or not info.is_dir then
         pcall(function()
             if is_windows() then
-                os.execute('mkdir "' .. subs_dir:gsub("/", "\\") .. '" 2>nul')
+                os.execute('mkdir "' .. dir_path:gsub("/", "\\") .. '" 2>nul')
             else
-                os.execute('mkdir -p "' .. subs_dir .. '" 2>/dev/null')
+                os.execute('mkdir -p "' .. dir_path .. '" 2>/dev/null')
             end
         end)
+    end
+end
+
+local function ensure_subs_dir()
+    ensure_dir(subs_dir)
+end
+
+local function prune_auto_subs()
+    local files = utils.readdir(auto_subs_dir, "files")
+    if not files or #files <= MAX_AUTO_SUBS then return end
+    local items = {}
+    for _, fn in ipairs(files) do
+        local p = auto_subs_dir .. "/" .. fn
+        local info = utils.file_info(p)
+        if info and info.is_file then
+            items[#items + 1] = { path = p, mtime = info.mtime or 0 }
+        end
+    end
+    if #items <= MAX_AUTO_SUBS then return end
+    table.sort(items, function(a, b) return a.mtime < b.mtime end)
+    for i = 1, #items - MAX_AUTO_SUBS do
+        pcall(os.remove, items[i].path)
     end
 end
 
@@ -57,43 +83,56 @@ local function url_encode(str)
 end
 
 local function parse_media_query()
-    local raw = mp.get_property("media-title") or mp.get_property("filename") or mp.get_property("path") or ""
-    raw = raw:gsub("[?#].*$", "")
-    raw = raw:match("([^/\\]+)$") or raw
-    raw = raw:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
-    local base = raw:gsub("%.%w%w%w?%w?$", ""):gsub("[%._]+", " ")
+    local raw_title = mp.get_property("media-title") or ""
+    local raw_fn = mp.get_property("filename") or mp.get_property("path") or ""
+    local raw = (raw_title ~= "" and raw_title) or raw_fn
+    local function extract_from(src)
+        local r = (src or ""):gsub("[?#].*$", "")
+        r = r:match("([^/\\]+)$") or r
+        r = r:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+        local base = r:gsub("%.%w%w%w?%w?$", ""):gsub("[%._]+", " ")
 
-    local season, episode
-    if has_rmn_common and rmn_common.extract_ep_nums then
-        season, episode = rmn_common.extract_ep_nums(raw)
-    else
-        local s, e = raw:match("[sS](%d+)[eE][pP]?(%d+)")
-        season, episode = tonumber(s), tonumber(e)
+        local season, episode
+        if has_rmn_common and rmn_common.extract_ep_nums then
+            season, episode = rmn_common.extract_ep_nums(r)
+        else
+            local s, e = r:match("[sS](%d+)[eE][pP]?(%d+)")
+            season, episode = tonumber(s), tonumber(e)
+        end
+
+        local title = base
+        if season and episode then
+            local t = base:match("^(.-)%s+[sS]%d+[%s%-]*[eE][pP]?%d+")
+            if not t then t = base:match("^(.-)%s+%d+[xX]%d+") end
+            if t and t ~= "" then title = t end
+        else
+            local t = base:match("^(.-)%s+19%d%d") or base:match("^(.-)%s+20%d%d")
+            if t and t ~= "" then title = t end
+        end
+
+        local cut_patterns = {
+            "%s+%d%d%d%d?[pP].*$", "%s+4[kK].*$", "%s+[bB][lL][uU][rR][aA][yY].*$",
+            "%s+[wW][eE][bB][%s%-]?[dD][lL].*$", "%s+[wW][eE][bB][rR][iI][pP].*$",
+            "%s+[bB][rR][rR][iI][pP].*$", "%s+[xX]26[45].*$", "%s+[hH][eE][vV][cC].*$",
+            "%s+10[bB][iI][tT].*$", "%s+[sS][oO][fF][tT][sS][uU][bB].*$",
+            "%s+[dD][uU][bB][bB][eE][dD].*$", "%s+[fF][aA][rR][sS][iI].*$",
+            "%s+[dD][oO][nN][yY][aA][yY][eE][sS][eE][rR][iI][aA][lL].*$",
+            "%s+[fF][iI][lL][mM]2[mM][eE][dD][iI][aA].*$", "%s+—.*$",
+        }
+        for _, pat in ipairs(cut_patterns) do
+            title = title:gsub(pat, "")
+        end
+        title = title:gsub("[%(%)]", " "):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+        return title, season, episode
     end
 
-    local title = base
-    if season and episode then
-        local t = base:match("^(.-)%s+[sS]%d+[%s%-]*[eE][pP]?%d+")
-        if not t then t = base:match("^(.-)%s+%d+[xX]%d+") end
-        if t and t ~= "" then title = t end
-    else
-        local t = base:match("^(.-)%s+19%d%d") or base:match("^(.-)%s+20%d%d")
-        if t and t ~= "" then title = t end
+    local title, season, episode = extract_from(raw)
+    if (not season or not episode) and raw_fn ~= "" and raw_fn ~= raw then
+        local t2, s2, e2 = extract_from(raw_fn)
+        if s2 and e2 then
+            return (t2 ~= "" and t2 or title), s2, e2
+        end
     end
-
-    local cut_patterns = {
-        "%s+%d%d%d%d?[pP].*$", "%s+4[kK].*$", "%s+[bB][lL][uU][rR][aA][yY].*$",
-        "%s+[wW][eE][bB][%s%-]?[dD][lL].*$", "%s+[wW][eE][bB][rR][iI][pP].*$",
-        "%s+[bB][rR][rR][iI][pP].*$", "%s+[xX]26[45].*$", "%s+[hH][eE][vV][cC].*$",
-        "%s+10[bB][iI][tT].*$", "%s+[sS][oO][fF][tT][sS][uU][bB].*$",
-        "%s+[dD][uU][bB][bB][eE][dD].*$", "%s+[fF][aA][rR][sS][iI].*$",
-        "%s+[dD][oO][nN][yY][aA][yY][eE][sS][eE][rR][iI][aA][lL].*$",
-        "%s+[fF][iI][lL][mM]2[mM][eE][dD][iI][aA].*$", "%s+—.*$",
-    }
-    for _, pat in ipairs(cut_patterns) do
-        title = title:gsub(pat, "")
-    end
-    title = title:gsub("[%(%)]", " "):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
     return title, season, episode
 end
 
@@ -276,6 +315,201 @@ end)
 mp.register_script_message("sub-dl-pick", function(idx_str)
     local idx = tonumber(idx_str)
     if idx then download_and_load(idx) end
+end)
+
+-- ============================================================================
+-- Silent Automatic Persian & English Subtitle Attachment (File Priority)
+-- Zero OSD, zero warnings, zero errors — quietly adds tracks to subtitle list.
+-- Existing embedded or external file subtitles ALWAYS retain priority.
+-- ============================================================================
+local function attach_sub_preserving_priority(path, lang_code, label, prefer_auto_if_empty)
+    local tracks = mp.get_property_native("track-list") or {}
+    local has_file_sub = false
+    local has_any_sub = false
+    local norm_new = path:gsub("\\", "/"):lower()
+    local auto_prefix = auto_subs_dir:gsub("\\", "/"):lower() .. "/"
+    for _, tr in ipairs(tracks) do
+        if tr.type == "sub" then
+            has_any_sub = true
+            local ext = (tr["external-filename"] or ""):gsub("\\", "/"):lower()
+            if ext ~= "" and ext == norm_new then
+                return -- already attached
+            end
+            if not tr.external or ext == "" or ext:sub(1, #auto_prefix) ~= auto_prefix then
+                has_file_sub = true
+            end
+        end
+    end
+    local sid = mp.get_property_native("sid")
+    local has_selected_sub = (type(sid) == "number") or (sid ~= nil and sid ~= false and sid ~= "no" and sid ~= "")
+
+    local flag = "auto"
+    if has_file_sub or not prefer_auto_if_empty then
+        flag = "cached"
+    end
+    pcall(mp.commandv, "sub-add", path, flag, label, lang_code)
+    -- mpv v0.41+ may still switch sid on sub-add cached; strictly preserve file/existing priority
+    if has_file_sub and has_selected_sub then
+        pcall(mp.set_property_native, "sid", sid)
+    elseif not has_file_sub then
+        if prefer_auto_if_empty then
+            -- No file sub exists: prefer auto Persian over auto English
+            local cur_tracks = mp.get_property_native("track-list") or {}
+            for _, tr in ipairs(cur_tracks) do
+                if tr.type == "sub" and tr.external and (tr["external-filename"] or ""):gsub("\\", "/"):lower() == norm_new then
+                    pcall(mp.set_property_number, "sid", tr.id)
+                    break
+                end
+            end
+        elseif has_selected_sub then
+            pcall(mp.set_property_native, "sid", sid)
+        elseif not has_any_sub then
+            pcall(mp.set_property, "sid", "no")
+        end
+    else
+        pcall(mp.set_property, "sid", "no")
+    end
+end
+
+local function fetch_auto_sub_silent(gen, title, season, episode, os_lang, iso_lang, label, cache_path, prefer_auto)
+    -- Cache hit: attach immediately with 0 HTTP calls
+    local cinfo = utils.file_info(cache_path)
+    if cinfo and cinfo.is_file and (cinfo.size or 0) > 50 then
+        if gen == auto_gen then
+            attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_auto)
+        end
+        return
+    end
+
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local api_url = build_search_url(title, season, episode, os_lang)
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "12", "-A", OS_UA, api_url },
+    }, function(ok, res)
+        if gen ~= auto_gen then return end
+        if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+            return
+        end
+        local pok, data = pcall(utils.parse_json, res.stdout)
+        if not pok or type(data) ~= "table" or #data == 0 then return end
+        table.sort(data, function(a, b)
+            return (tonumber(a.SubDownloadsCnt) or 0) > (tonumber(b.SubDownloadsCnt) or 0)
+        end)
+        local best = nil
+        for _, r in ipairs(data) do
+            if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
+                best = r; break
+            end
+        end
+        if not best then return end
+
+        ensure_dir(auto_subs_dir)
+        local gz_path = cache_path .. ".gz"
+        mp.command_native_async({
+            name = "subprocess",
+            playback_only = false,
+            capture_stderr = true,
+            args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "15", "-A", OS_UA, "-o", gz_path, best.SubDownloadLink },
+        }, function(ok2, res2)
+            if gen ~= auto_gen then
+                pcall(os.remove, gz_path)
+                return
+            end
+            local ginfo = utils.file_info(gz_path)
+            if not ok2 or not res2 or res2.status ~= 0 or not ginfo or (ginfo.size or 0) < 20 then
+                pcall(os.remove, gz_path)
+                return
+            end
+
+            local decomp_args
+            if is_windows() then
+                local g_win = gz_path:gsub("/", "\\"):gsub("'", "''")
+                local o_win = cache_path:gsub("/", "\\"):gsub("'", "''")
+                local ps = string.format([[
+$in = [System.IO.File]::OpenRead('%s')
+$gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+$out = [System.IO.File]::Create('%s')
+$gz.CopyTo($out)
+$out.Dispose(); $gz.Dispose(); $in.Dispose()
+]], g_win, o_win)
+                decomp_args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
+            else
+                decomp_args = { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", gz_path, cache_path }
+            end
+
+            mp.command_native_async({
+                name = "subprocess",
+                playback_only = false,
+                capture_stderr = true,
+                args = decomp_args,
+            }, function(ok3, res3)
+                pcall(os.remove, gz_path)
+                if gen ~= auto_gen then return end
+                local oinfo = utils.file_info(cache_path)
+                if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
+                    prune_auto_subs()
+                    attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_auto)
+                else
+                    pcall(os.remove, cache_path)
+                end
+            end)
+        end)
+    end)
+end
+
+local function start_auto_sub_search(gen)
+    if gen ~= auto_gen then return end
+    if mp.get_property_bool("idle-active", true) then return end
+    if (mp.get_property_number("video-params/w", 0) or 0) <= 0 then return end
+
+    local title, season, episode = parse_media_query()
+    if not title or #title < 2 then return end
+    -- Skip hex hash temporary names
+    if title:match("^[0-9a-fA-F]+$") and #title >= 8 then return end
+
+    ensure_dir(auto_subs_dir)
+    local safe = title:gsub("[^%w%-%._]+", "_"):gsub("^_+", ""):gsub("_+$", ""):lower()
+    if safe == "" then return end
+    if season and episode then
+        safe = string.format("%s_s%02de%02d", safe, season, episode)
+    end
+
+    local fa_path = auto_subs_dir .. "/" .. safe .. "_fa.srt"
+    local en_path = auto_subs_dir .. "/" .. safe .. "_en.srt"
+
+    -- Fetch Persian first (auto-select ONLY if file has zero subtitle tracks of its own)
+    fetch_auto_sub_silent(gen, title, season, episode, "per", "fa", "Persian (Auto)", fa_path, true)
+    -- Slight stagger so OpenSubtitles isn't hit with simultaneous identical bursts
+    mp.add_timeout(0.35, function()
+        if gen == auto_gen then
+            fetch_auto_sub_silent(gen, title, season, episode, "eng", "en", "English (Auto)", en_path, false)
+        end
+    end)
+end
+
+mp.register_event("file-loaded", function()
+    auto_gen = auto_gen + 1
+    if auto_timer then
+        pcall(function() auto_timer:kill() end)
+        auto_timer = nil
+    end
+    local my_gen = auto_gen
+    auto_timer = mp.add_timeout(1.5, function()
+        auto_timer = nil
+        start_auto_sub_search(my_gen)
+    end)
+end)
+
+mp.register_event("end-file", function()
+    auto_gen = auto_gen + 1
+    if auto_timer then
+        pcall(function() auto_timer:kill() end)
+        auto_timer = nil
+    end
 end)
 
 msg.info("sub-downloader.lua loaded")
