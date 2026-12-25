@@ -78,12 +78,14 @@ local recent_items = {}
 local scroll_offset = 0
 local selected_row = 0 -- 0 = Hero card, 1..N = Recent History rows
 local active_tab = "home"       -- "home" | "discover"
-local discover_cat = "movies"   -- "movies" | "series" | "top"
+local discover_cat = "featured" -- "featured" | "movies" | "series" | "top"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
-local discover_cache = { updated_at = 0, movies = {}, series = {}, top = {} }
+local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, top = {} }
+local discover_status_text = nil
+local discover_status_timer = nil
 local poster_slots = {}
-local app_version = "3.1.0"
+local app_version = "3.1.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -913,24 +915,27 @@ local function load_state()
     if selected_row > max_idx then selected_row = max_idx end
     if scroll_offset > math.max(0, max_idx - 1) then scroll_offset = math.max(0, max_idx - 1) end
 
-    -- Load Discover caches (movies, updated series, top rated) and mark watched series with NEW EP
+    -- Load Discover caches (featured, movies, series, top rated) and mark watched series with NEW EP
     local dc = read_json(thumb_dir .. "/discover_cache.json")
     if dc then
         discover_cache.updated_at = tonumber(dc.updated_at) or 0
+        discover_cache.featured = (type(dc.featured) == "table") and dc.featured or {}
         discover_cache.movies = (type(dc.movies) == "table") and dc.movies or {}
         discover_cache.series = (type(dc.series) == "table") and dc.series or {}
     end
     local tr = read_json(thumb_dir .. "/top_rated_cache.json")
     discover_cache.top = (type(tr) == "table") and tr or {}
 
-    if #discover_cache.series > 0 then
-        local upd_map = {}
-        for _, s_item in ipairs(discover_cache.series) do
-            if type(s_item) == "table" and s_item.title and (tonumber(s_item.modified_ts) or 0) > 0 then
+    local upd_map = {}
+    for _, src_tbl in ipairs({ discover_cache.series, discover_cache.featured }) do
+        for _, s_item in ipairs(src_tbl) do
+            if type(s_item) == "table" and s_item.title and s_item.subtype == "series" then
                 local nt = s_item.title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
-                if #nt >= 3 then upd_map[nt] = s_item end
+                if #nt >= 3 and not upd_map[nt] then upd_map[nt] = s_item end
             end
         end
+    end
+    if next(upd_map) ~= nil then
         for _, it in ipairs(recent_items) do
             if it.season and it.episode then
                 local nt = it.title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
@@ -942,10 +947,21 @@ local function load_state()
                         end
                     end
                 end
-                if match and (tonumber(match.modified_ts) or 0) > (it.updated_at or 0) then
-                    it.has_new_ep = true
-                    it.new_ep_url = match.url
-                    it.new_ep_title = match.title
+                if match then
+                    local is_newer = false
+                    local ms, me = tonumber(match.ep_season), tonumber(match.ep_num)
+                    if ms and me then
+                        if ms > it.season or (ms == it.season and me > it.episode) then
+                            is_newer = true
+                        end
+                    elseif (tonumber(match.modified_ts) or 0) > (it.updated_at or 0) then
+                        is_newer = true
+                    end
+                    if is_newer then
+                        it.has_new_ep = true
+                        it.new_ep_url = match.url
+                        it.new_ep_title = match.title
+                    end
                 end
             end
         end
@@ -1127,7 +1143,7 @@ render = function(menu_type_override)
             active_tab = "discover"
             discover_page = 0
             remove_thumb_overlay()
-            if #discover_cache.movies == 0 and #discover_cache.series == 0 then
+            if #discover_cache.featured == 0 and #discover_cache.movies == 0 and #discover_cache.series == 0 then
                 mp.commandv("script-message", "archive-discover-refresh")
             end
             render()
@@ -1185,17 +1201,20 @@ render = function(menu_type_override)
         -- Top Discover Filter Bar
         local pill_y = cy
         local pill_h = 34 * s
-        draw_button(out, s, "disc_cat_movies", cx, pill_y, 128 * s, pill_h, "New Movies", discover_cat == "movies", function()
+        draw_button(out, s, "disc_cat_featured", cx, pill_y, 112 * s, pill_h, "✦ Featured", discover_cat == "featured", function()
+            discover_cat = "featured"; discover_page = 0; render()
+        end, 12)
+        draw_button(out, s, "disc_cat_movies", cx + 120 * s, pill_y, 114 * s, pill_h, "New Movies", discover_cat == "movies", function()
             discover_cat = "movies"; discover_page = 0; render()
         end, 12)
-        draw_button(out, s, "disc_cat_series", cx + 136 * s, pill_y, 142 * s, pill_h, "Updated Series", discover_cat == "series", function()
+        draw_button(out, s, "disc_cat_series", cx + 242 * s, pill_y, 88 * s, pill_h, "Series", discover_cat == "series", function()
             discover_cat = "series"; discover_page = 0; render()
         end, 12)
-        draw_button(out, s, "disc_cat_top", cx + 286 * s, pill_y, 114 * s, pill_h, "★ Top Rated", discover_cat == "top", function()
+        draw_button(out, s, "disc_cat_top", cx + 338 * s, pill_y, 108 * s, pill_h, "★ Top Rated", discover_cat == "top", function()
             discover_cat = "top"; discover_page = 0; render()
         end, 12)
         local yr_label = (discover_year == "all") and "Year: All" or ("Year: " .. discover_year)
-        draw_button(out, s, "disc_year", cx + 408 * s, pill_y, 98 * s, pill_h, yr_label, discover_year ~= "all", function()
+        draw_button(out, s, "disc_year", cx + 454 * s, pill_y, 92 * s, pill_h, yr_label, discover_year ~= "all", function()
             if discover_year == "all" then discover_year = "2026"
             elseif discover_year == "2026" then discover_year = "2025"
             elseif discover_year == "2025" then discover_year = "2024"
@@ -1204,22 +1223,10 @@ render = function(menu_type_override)
             render()
         end, 11.5)
 
-        draw_icon_btn(out, s, "disc_prev", cx + cw - 118 * s, pill_y, 34 * s, pill_h, "‹", C.btn_hover, function()
-            discover_page = math.max(0, discover_page - 1); render()
-        end)
-        draw_icon_btn(out, s, "disc_next", cx + cw - 78 * s, pill_y, 34 * s, pill_h, "›", C.btn_hover, function()
-            discover_page = discover_page + 1; render()
-        end)
-        draw_icon_btn(out, s, "disc_refresh", cx + cw - 36 * s, pill_y, 34 * s, pill_h, "↻", C.btn_hover, function()
-            mp.osd_message("Refreshing latest releases...", 2)
-            mp.commandv("script-message", "archive-discover-refresh")
-        end)
-
-        cy = cy + pill_h + 20 * s
-
         -- Build filtered discover list
         local src_list = (discover_cat == "series") and discover_cache.series
-            or ((discover_cat == "top") and discover_cache.top or discover_cache.movies)
+            or ((discover_cat == "top") and discover_cache.top
+            or ((discover_cat == "featured") and discover_cache.featured or discover_cache.movies))
         local filtered = {}
         local yr_num = tonumber(discover_year)
         for _, it in ipairs(src_list or {}) do
@@ -1228,11 +1235,42 @@ render = function(menu_type_override)
             end
         end
 
+        local card_count = 5
+        local max_page = math.max(0, #filtered - card_count)
+        if discover_page > max_page then discover_page = max_page end
+
+        if #filtered > 0 then
+            local range_txt = string.format("%d–%d / %d", discover_page + 1, math.min(#filtered, discover_page + card_count), #filtered)
+            draw_text(out, cx + cw - 128 * s, pill_y + pill_h / 2, range_txt, 11 * s, C.muted, 6, false)
+        end
+        draw_icon_btn(out, s, "disc_prev", cx + cw - 118 * s, pill_y, 34 * s, pill_h, "‹", C.btn_hover, function()
+            discover_page = math.max(0, discover_page - card_count); render()
+        end)
+        draw_icon_btn(out, s, "disc_next", cx + cw - 78 * s, pill_y, 34 * s, pill_h, "›", C.btn_hover, function()
+            discover_page = math.min(max_page, discover_page + card_count); render()
+        end)
+        draw_icon_btn(out, s, "disc_refresh", cx + cw - 36 * s, pill_y, 34 * s, pill_h, "↻", C.btn_hover, function()
+            discover_status_text = "⟳ Refreshing latest releases..."
+            render()
+            mp.commandv("script-message", "archive-discover-refresh")
+        end)
+
+        cy = cy + pill_h + 10 * s
+        if discover_status_text and discover_status_text ~= "" then
+            draw_box(out, cx, cy, cw, 28 * s, C.accent_dim, C.accent, 4 * s, hair)
+            draw_text(out, cx + 14 * s, cy + 14 * s, discover_status_text, 11.5 * s, C.accent, 4, true)
+            cy = cy + 36 * s
+        else
+            cy = cy + 10 * s
+        end
+
         local function open_disc_item(it)
             if not it then return end
             if discover_cat == "top" and it.idx then
                 mp.commandv("script-message", "archive-select-item", tostring(it.idx))
             elseif it.url then
+                discover_status_text = "⟳ Loading " .. tostring(it.title or "stream") .. "..."
+                render()
                 mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")
             end
         end
@@ -1242,9 +1280,6 @@ render = function(menu_type_override)
             draw_box(out, cx, cy, cw, 220 * s, C.card, C.border, 6 * s, hair)
             draw_text(out, cx + cw / 2, cy + 110 * s, "Loading latest releases...", 15 * s, C.muted, 5, false)
         else
-            local card_count = 5
-            local max_page = math.max(0, #filtered - card_count)
-            if discover_page > max_page then discover_page = max_page end
             local gap = 14 * s
             local card_w = (cw - gap * (card_count - 1)) / card_count
             local poster_h = math.min(265 * s, card_w * 4 / 3)
@@ -1282,7 +1317,11 @@ render = function(menu_type_override)
                     end
                     draw_text(out, card_x + 10 * s, cy + poster_h + 19 * s, short_title, 12.5 * s, C.text, 4, true)
                     local sub_parts = {}
-                    if item.year and item.year > 0 then sub_parts[#sub_parts + 1] = tostring(item.year) end
+                    if item.ep_label and item.ep_label ~= "" then
+                        sub_parts[#sub_parts + 1] = item.ep_label
+                    elseif item.year and item.year > 0 then
+                        sub_parts[#sub_parts + 1] = tostring(item.year)
+                    end
                     if item.rating and item.rating > 0 then
                         sub_parts[#sub_parts + 1] = string.format("★ %.1f", item.rating)
                     elseif item.date and item.date ~= "" then
@@ -1304,17 +1343,29 @@ render = function(menu_type_override)
             local list_start = discover_page + card_count + 1
             local max_rows = math.max(0, math.min(#filtered - list_start + 1, math.floor((wh - cy - 16 * s) / (row_h + rgap))))
             for r = 1, max_rows do
-                local it = filtered[list_start + r - 1]
+                local rank_idx = list_start + r - 1
+                local it = filtered[rank_idx]
                 if not it then break end
                 local rid = "disc_row_" .. r
                 local is_h = (hover_id == rid)
                 draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
+                draw_text(out, cx + 22 * s, cy + 23 * s, "#" .. tostring(rank_idx), 11 * s, C.dim, 5, true)
                 local tag = (it.subtype == "series") and "TV" or "FILM"
-                draw_box(out, cx + 12 * s, cy + 11 * s, 40 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
-                draw_text(out, cx + 32 * s, cy + 23 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
-                draw_text(out, cx + 64 * s, cy + 23 * s, it.title or "Untitled", 13.5 * s, C.text, 4, true)
-                local rhint = (it.rating and it.rating > 0) and string.format("★ %.1f", it.rating) or (it.date or "")
-                draw_text(out, cx + cw - 52 * s, cy + 23 * s, rhint, 11.5 * s, C.muted, 6, false)
+                draw_box(out, cx + 44 * s, cy + 11 * s, 40 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
+                draw_text(out, cx + 64 * s, cy + 23 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
+                draw_text(out, cx + 96 * s, cy + 23 * s, it.title or "Untitled", 13.5 * s, C.text, 4, true)
+                local rh_parts = {}
+                if it.ep_label and it.ep_label ~= "" then
+                    rh_parts[#rh_parts + 1] = it.ep_label
+                elseif it.year and it.year > 0 then
+                    rh_parts[#rh_parts + 1] = tostring(it.year)
+                end
+                if it.rating and it.rating > 0 then
+                    rh_parts[#rh_parts + 1] = string.format("★ %.1f", it.rating)
+                elseif it.date and it.date ~= "" then
+                    rh_parts[#rh_parts + 1] = it.date
+                end
+                draw_text(out, cx + cw - 52 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
                 draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
                 add_hitbox(rid, cx, cy, cw, row_h, function() open_disc_item(it) end)
                 cy = cy + row_h + rgap
@@ -1637,18 +1688,21 @@ end)
 mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
     if not active then return end
     if menu_type and menu_type ~= "" then
+        unbind_keys()
         remove_thumb_overlay()
         remove_logo_overlay()
         remove_all_poster_overlays()
         overlay.data = ""
         overlay:update()
     else
+        bind_keys()
         disable_uosc_player_ui(true)
         render("")
         mp.add_timeout(0.2, function()
             if active then
                 local cur_menu = mp.get_property_native("user-data/uosc/menu/type")
                 if not cur_menu or cur_menu == "" then
+                    bind_keys()
                     disable_uosc_player_ui(true)
                     render("")
                 end
@@ -1658,10 +1712,30 @@ mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
 end)
 
 mp.register_script_message("rmn-home-refresh", function()
+    if discover_status_text and discover_status_text:find("Refreshing", 1, true) then
+        discover_status_text = nil
+    end
     if active then
         load_state()
         render()
     end
+end)
+
+mp.register_script_message("rmn-home-discover-status", function(...)
+    local txt = table.concat({...}, " ")
+    if discover_status_timer then
+        pcall(function() discover_status_timer:kill() end)
+        discover_status_timer = nil
+    end
+    discover_status_text = (txt ~= "") and txt or nil
+    if discover_status_text and not discover_status_text:find("Loading", 1, true) then
+        discover_status_timer = mp.add_timeout(4.0, function()
+            discover_status_text = nil
+            discover_status_timer = nil
+            if active and active_tab == "discover" then render() end
+        end)
+    end
+    if active and active_tab == "discover" then render() end
 end)
 
 mp.register_script_message("rmn-update-status", function(...)

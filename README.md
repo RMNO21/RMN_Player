@@ -55,7 +55,7 @@
         <img src="https://img.shields.io/badge/Download-Linux%20Package%20(.deb)-E95420?style=for-the-badge&logo=ubuntu" alt="Download Linux .deb" />
       </a>
     </td>
-    <td>Native desktop integration, icon &amp; <code>StartupWMClass</code>, auto-seeds user config on first launch: <code>sudo apt install ./rmn-player_3.1.0_amd64.deb</code></td>
+    <td>Native desktop integration, icon &amp; <code>StartupWMClass</code>, auto-seeds user config on first launch: <code>sudo apt install ./rmn-player_3.1.1_amd64.deb</code></td>
   </tr>
 </table>
 

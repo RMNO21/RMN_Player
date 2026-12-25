@@ -186,7 +186,7 @@ local discover_cache_file = archive_dir .. "/discover_cache.json"
 local top_rated_cache_file = archive_dir .. "/top_rated_cache.json"
 local DISCOVER_TTL_SEC = 1800 -- 30 minutes
 local is_fetching_discover = false
-local discover_data = { updated_at = 0, movies = {}, series = {} }
+local discover_data = { updated_at = 0, featured = {}, movies = {}, series = {} }
 local fetch_discover_feeds
 local open_discover_menu
 local write_top_rated_cache
@@ -951,6 +951,12 @@ local function build_search_items(query)
 			selectable = false,
 		}
 		items[#items + 1] = {
+			title = "✦  Featured",
+			hint = "Homepage picks",
+			icon = "auto_awesome",
+			value = "script-message archive-discover featured",
+		}
+		items[#items + 1] = {
 			title = "✦  New Movies",
 			hint = "Latest releases",
 			icon = "movie",
@@ -1567,7 +1573,7 @@ end
 local function parse_f2m_media_links(html)
 	local seen = {}
 	local links = {}
-	local function add(u)
+	local function add(u, fallback_s, fallback_e, fallback_q, fallback_spec, fallback_audio)
 		if not u or not u:match("^https?://") then return end
 		local clean = u:gsub("%%20", " "):gsub("%?.*$", "")
 		local ext = (clean:match("%.([a-zA-Z0-9]+)$") or ""):lower()
@@ -1577,10 +1583,29 @@ local function parse_f2m_media_links(html)
 		local dedup_key = fname:lower()
 		if seen[dedup_key] then return end
 		seen[dedup_key] = true
-		local q = fname:match("(%d%d%d%d?p)") or "Video"
-		local codec = fname:lower():find("x265") and "x265" or (fname:lower():find("x264") and "x264" or "")
-		local audio = (u:find("/DUB/") or fname:lower():find("dubbed")) and "DUB" or "SUB"
+		local q = fname:match("(%d%d%d%d?p)")
+		if not q or q == "" then
+			if fallback_q and fallback_q ~= "" then
+				q = (fallback_q == "4K") and "2160p" or fallback_q
+			else
+				q = "Video"
+			end
+		end
+		local spec_lc = (fallback_spec or ""):lower()
+		local fname_lc = fname:lower()
+		local codec = fname_lc:find("x265") and "x265" or (fname_lc:find("x264") and "x264" or "")
+		if codec == "" then
+			if spec_lc:find("x265") or spec_lc:find("hevc") then codec = "x265"
+			elseif spec_lc:find("x264") or spec_lc:find("avc") then codec = "x264"
+			elseif spec_lc:find("av1") then codec = "AV1" end
+		end
+		local audio = fallback_audio
+		if not audio or audio == "" then
+			audio = (u:find("/DUB/") or fname_lc:find("dubbed")) and "DUB" or "SUB"
+		end
 		local s_num, e_num = extract_ep_sort_nums(fname)
+		if not s_num and fallback_s then s_num = fallback_s end
+		if not e_num and fallback_e then e_num = fallback_e end
 		links[#links + 1] = {
 			url = u,
 			filename = fname,
@@ -1591,6 +1616,43 @@ local function parse_f2m_media_links(html)
 			episode = e_num,
 		}
 	end
+
+	-- 1) Modern Film2Media .fdl embedded JSON download box (used on series pages)
+	for json_blob in html:gmatch('<script[^>]-type=[\'"]application/json[\'"][^>]->(.-)</script>') do
+		local trimmed = json_blob:match("^%s*(.-)%s*$")
+		if trimmed and trimmed:sub(1, 1) == "{" and trimmed:find('"seasons"', 1, true) then
+			local ok, d = pcall(utils.parse_json, trimmed)
+			if ok and type(d) == "table" and type(d.base) == "table" and type(d.seasons) == "table" then
+				for season_idx, s_obj in ipairs(d.seasons) do
+					if type(s_obj) == "table" and type(s_obj.types) == "table" then
+						for t_key, q_list in pairs(s_obj.types) do
+							if type(q_list) == "table" then
+								local audio_tag = (t_key == "dub") and "DUB" or "SUB"
+								for _, q_obj in ipairs(q_list) do
+									if type(q_obj) == "table" and type(q_obj.eps) == "table" then
+										local q_str = tostring(q_obj.q or "")
+										local spec_str = tostring(q_obj.spec or "")
+										for _, ep in ipairs(q_obj.eps) do
+											if type(ep) == "table" then
+												local srv = tostring(ep[6] or "")
+												local rel = tostring(ep[7] or "")
+												local base_url = d.base[srv]
+												if type(base_url) == "string" and base_url ~= "" and rel ~= "" then
+													add(base_url .. rel, season_idx, tonumber(ep[1]), q_str, spec_str, audio_tag)
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 2) Direct href links (movie pages and legacy series pages)
 	for href in html:gmatch('href="([^"]+)"') do add(href) end
 	for href in html:gmatch("href='([^']+)'") do add(href) end
 	return links
@@ -1722,28 +1784,56 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 	}
 	f2m_active_title = item.display_title
 	f2m_active_is_series = (item.subtype == "series")
+	mp.commandv("script-message", "rmn-home-discover-status", "⟳ Loading " .. item.display_title .. "...")
 	mp.osd_message("Loading " .. item.display_title .. "...", 3)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
-	mp.command_native_async({
-		name = "subprocess",
-		playback_only = false,
-		capture_stdout = true,
-		capture_stderr = true,
-		args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, item.url },
-	}, function(success, res, err)
-		if not success or not res or res.status ~= 0 or not res.stdout then
-			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
-			msg.info("Secondary item fetch failed: " .. reason)
-			mp.osd_message("Unable to load links", 3)
-			return
+	local path_part = item.url:match("^https?://[^/]+(.*)$") or ""
+	local candidates = { item.url }
+	local seen_c = { [item.url] = true }
+	if path_part ~= "" then
+		for _, m in ipairs(f2m_mirrors) do
+			local alt = m .. path_part
+			if not seen_c[alt] then
+				seen_c[alt] = true
+				candidates[#candidates + 1] = alt
+			end
 		end
+	end
 
-		local links = parse_f2m_media_links(res.stdout)
+	local function try_catalog_fallback()
+		local norm_t = normalize_text(item.display_title:gsub("%s*%(%d%d%d%d%)%s*$", ""))
+		if #norm_t < 2 or #catalog == 0 then return false end
+		local want_type = (item.subtype == "series") and "series" or "movie"
+		local best_idx, best_score = nil, -1
+		for idx, entry in ipairs(catalog) do
+			if entry.norm_title == norm_t then
+				local sc = (entry.type == want_type) and 100 or 50
+				if sc > best_score then best_score = sc; best_idx = idx end
+			end
+		end
+		if best_idx then
+			mp.commandv("script-message", "rmn-home-discover-status", "")
+			if catalog[best_idx].type == "series" then
+				open_series_seasons(best_idx)
+			else
+				open_movie_versions(best_idx)
+			end
+			return true
+		end
+		return false
+	end
+
+	local function handle_html(html)
+		local links = parse_f2m_media_links(html)
 		if #links == 0 then
+			if try_catalog_fallback() then return end
+			mp.commandv("script-message", "rmn-home-discover-status", "No stream links yet — " .. item.display_title)
 			mp.osd_message("No playable links found", 3)
 			return
 		end
+
+		mp.commandv("script-message", "rmn-home-discover-status", "")
 
 		if item.subtype ~= "series" then
 			local items = {
@@ -1821,7 +1911,33 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 			keep_open = false,
 		})
 		if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
-	end)
+	end
+
+	local function attempt(ci)
+		if ci > #candidates then
+			if try_catalog_fallback() then return end
+			mp.commandv("script-message", "rmn-home-discover-status", "Unable to load links — " .. item.display_title)
+			mp.osd_message("Unable to load links", 3)
+			return
+		end
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, candidates[ci] },
+		}, function(success, res, err)
+			if not success or not res or res.status ~= 0 or not res.stdout or res.stdout == "" then
+				local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
+				msg.info("Secondary item fetch failed (" .. candidates[ci] .. "): " .. reason)
+				attempt(ci + 1)
+				return
+			end
+			handle_html(res.stdout)
+		end)
+	end
+
+	attempt(1)
 end
 
 local function fetch_and_open_f2m_item(idx)
@@ -2208,6 +2324,7 @@ local function load_discover_cache()
 	if ok and type(data) == "table" then
 		discover_data = {
 			updated_at = tonumber(data.updated_at) or 0,
+			featured = (type(data.featured) == "table") and data.featured or {},
 			movies = (type(data.movies) == "table") and data.movies or {},
 			series = (type(data.series) == "table") and data.series or {},
 		}
@@ -2283,11 +2400,190 @@ local function parse_wp_discover_list(json_str, subtype)
 	return out
 end
 
+local function fa_digits_to_ascii(s)
+	if not s then return "" end
+	local map = {
+		["۰"]="0", ["۱"]="1", ["۲"]="2", ["۳"]="3", ["۴"]="4",
+		["۵"]="5", ["۶"]="6", ["۷"]="7", ["۸"]="8", ["۹"]="9",
+		["٠"]="0", ["١"]="1", ["٢"]="2", ["٣"]="3", ["٤"]="4",
+		["٥"]="5", ["٦"]="6", ["٧"]="7", ["٨"]="8", ["٩"]="9",
+	}
+	return (s:gsub("[\216-\219][\128-\191]", function(c) return map[c] or c end))
+end
+
+local function parse_ep_badge_fa(ep_raw)
+	if not ep_raw or ep_raw == "" then return "", nil, nil end
+	local s = fa_digits_to_ascii(ep_raw)
+	local ep_num = tonumber(s:match("قسمت%s*(%d+)"))
+	local sn_num = tonumber(s:match("فصل%s*(%d+)"))
+	if sn_num and ep_num then
+		return string.format("S%02dE%02d", sn_num, ep_num), sn_num, ep_num
+	elseif ep_num then
+		return string.format("E%02d", ep_num), nil, ep_num
+	end
+	return "", nil, nil
+end
+
+local function parse_homepage_articles(sec_html, default_subtype)
+	local out = {}
+	for art in sec_html:gmatch("<article[^>]->(.-)</article>") do
+		local url = art:match('<a[^>]-href="([^"]+)"[^>]-class="stretched%-link"')
+			or art:match('<a[^>]-class="stretched%-link"[^>]-href="([^"]+)"')
+			or art:match('<a[^>]-href="(https?://[^"]+)"[^>]*>.-<h2[^>]-entry%-title')
+		local raw_t = art:match('<h2[^>]-class="entry%-title"[^>]*>(.-)</h2>')
+		if url and raw_t then
+			local title = decode_html_entities(raw_t:gsub("<[^>]+>", "")):gsub("^%s+", ""):gsub("%s+$", "")
+			local year = tonumber(art:match('#icon%-calendar"[^>]*></svg>%s*(%d%d%d%d)'))
+				or tonumber(title:match("(20%d%d)"))
+				or tonumber(title:match("(19%d%d)")) or 0
+			if year > 0 then
+				title = title:gsub("%s*" .. tostring(year) .. "%s*$", ""):gsub("%s+$", "")
+			end
+			local poster = art:match('<img[^>]-src="([^"]+)"') or ""
+			local rating = tonumber(art:match('<strong[^>]*>([%d%.]+)</strong>%s*/10')) or 0
+			if rating < 0 or rating > 10 then rating = 0 end
+			local ep_raw = art:match("<p[^>]*>([^<]*قسمت[^<]*)</p>") or ""
+			local ep_label, ep_season, ep_num = parse_ep_badge_fa(ep_raw)
+			local subtype = url:find("/series/", 1, true) and "series" or default_subtype
+			out[#out + 1] = {
+				title = title,
+				year = year,
+				rating = rating,
+				date = "",
+				modified_ts = 0,
+				ep_label = ep_label,
+				ep_season = ep_season,
+				ep_num = ep_num,
+				url = url,
+				subtype = subtype,
+				poster = poster,
+			}
+		end
+	end
+	return out
+end
+
+local function append_unique_by_url(dst, src, seen)
+	for _, it in ipairs(src or {}) do
+		local k = it.url or ""
+		if k ~= "" and not seen[k] then
+			seen[k] = true
+			dst[#dst + 1] = it
+		end
+	end
+end
+
+local function parse_f2m_homepage(html)
+	if not html or #html < 5000 then return nil, nil, nil end
+	local sections = {}
+	for sec in html:gmatch("<section[^>]*>(.-)</section>") do
+		sections[#sections + 1] = sec
+	end
+	if #sections == 0 then return nil, nil, nil end
+
+	-- 1) Featured hero slider (#cover-suggested-movies)
+	local featured = {}
+	local sec0 = sections[1]
+	local slides = {}
+	for slide_block in sec0:gmatch('<div class="splide__slide">(.-)</div>%s*</div>') do
+		local href = slide_block:match('<a href="(https?://[^"]+)" class="stretched%-link"')
+		local raw_t = slide_block:match('<h2[^>]*>(.-)</h2>')
+		local y_num = tonumber(slide_block:match('#icon%-calendar"[^>]*></svg>%s*(%d%d%d%d)')) or 0
+		if href and raw_t then
+			local title = decode_html_entities(raw_t:gsub("<[^>]+>", "")):gsub("^%s+", ""):gsub("%s+$", "")
+			if y_num == 0 then y_num = tonumber(title:match("(20%d%d)") or title:match("(19%d%d)")) or 0 end
+			if y_num > 0 then title = title:gsub("%s*" .. tostring(y_num) .. "%s*$", ""):gsub("%s+$", "") end
+			slides[#slides + 1] = {
+				title = title,
+				year = y_num,
+				url = href,
+				subtype = href:find("/series/", 1, true) and "series" or "movie",
+			}
+		end
+	end
+	-- Fallback if slide_block pattern misses due to nested divs
+	if #slides == 0 then
+		for href, raw_t in sec0:gmatch('<a href="(https?://[^"]+)" class="stretched%-link"><h2[^>]*>(.-)</h2></a>') do
+			local title = decode_html_entities(raw_t:gsub("<[^>]+>", "")):gsub("^%s+", ""):gsub("%s+$", "")
+			local y_num = tonumber(title:match("(20%d%d)") or title:match("(19%d%d)")) or 0
+			if y_num > 0 then title = title:gsub("%s*" .. tostring(y_num) .. "%s*$", ""):gsub("%s+$", "") end
+			slides[#slides + 1] = {
+				title = title,
+				year = y_num,
+				url = href,
+				subtype = href:find("/series/", 1, true) and "series" or "movie",
+			}
+		end
+	end
+	local thumbs = {}
+	for li_block in sec0:gmatch('<li class="splide__slide">(.-)</li>') do
+		local img = li_block:match('<img[^>]-src="([^"]+)"')
+		if img and img ~= "" then thumbs[#thumbs + 1] = img end
+	end
+	for i, sl in ipairs(slides) do
+		featured[#featured + 1] = {
+			title = sl.title,
+			year = sl.year or 0,
+			rating = 0,
+			date = "",
+			modified_ts = 0,
+			url = sl.url,
+			subtype = sl.subtype,
+			poster = thumbs[i] or "",
+		}
+	end
+
+	-- 2) Named homepage card sections
+	local updated_movies, top_movies, global_series, updated_series
+	for si, sec in ipairs(sections) do
+		if si >= 2 then
+			local pre = sec:sub(1, 700)
+			if pre:find("فیلم", 1, true) and pre:find("به روز شده", 1, true) and not updated_movies then
+				updated_movies = parse_homepage_articles(sec, "movie")
+			elseif pre:find("برترین فیلم", 1, true) and not top_movies then
+				top_movies = parse_homepage_articles(sec, "movie")
+			elseif pre:find("سریال", 1, true) and pre:find("جهانی", 1, true) and not global_series then
+				global_series = parse_homepage_articles(sec, "series")
+			elseif pre:find("سریال", 1, true) and pre:find("به روز شده", 1, true) and not updated_series then
+				updated_series = parse_homepage_articles(sec, "series")
+			end
+		end
+	end
+	-- Exact section index fallback if labels change
+	if (not updated_movies or #updated_movies == 0) and sections[2] then
+		updated_movies = parse_homepage_articles(sections[2], "movie")
+	end
+	if (not updated_series or #updated_series == 0) and sections[3] then
+		updated_series = parse_homepage_articles(sections[3], "series")
+	end
+	if (not top_movies or #top_movies == 0) and sections[4] then
+		top_movies = parse_homepage_articles(sections[4], "movie")
+	end
+	if (not global_series or #global_series == 0) and sections[5] then
+		global_series = parse_homepage_articles(sections[5], "series")
+	end
+
+	local movies = {}
+	local seen_m = {}
+	append_unique_by_url(movies, updated_movies, seen_m)
+	append_unique_by_url(movies, top_movies, seen_m)
+
+	local series = {}
+	local seen_s = {}
+	append_unique_by_url(series, global_series, seen_s)
+	append_unique_by_url(series, updated_series, seen_s)
+
+	if #featured == 0 and #movies == 0 and #series == 0 then
+		return nil, nil, nil
+	end
+	return featured, movies, series
+end
+
 write_top_rated_cache = function()
 	if #catalog == 0 then return end
 	local pool = {}
 	for idx, entry in ipairs(catalog) do
-		if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.year or 0) >= 2015 then
+		if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.votes or 0) >= 10000 and (entry.year or 0) >= 2015 then
 			pool[#pool + 1] = {
 				idx = idx,
 				title = entry.title,
@@ -2316,7 +2612,7 @@ end
 fetch_discover_feeds = function(force, on_done)
 	if discover_data.updated_at == 0 then load_discover_cache() end
 	if not force and (os.time() - (discover_data.updated_at or 0)) < DISCOVER_TTL_SEC
-		and (#discover_data.movies > 0 or #discover_data.series > 0) then
+		and (#discover_data.featured > 0 or #discover_data.movies > 0 or #discover_data.series > 0) then
 		if on_done then on_done(true) end
 		return
 	end
@@ -2324,13 +2620,13 @@ fetch_discover_feeds = function(force, on_done)
 	is_fetching_discover = true
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
-	local fetched_movies = nil
-	local fetched_series = nil
+	local fetched_featured, fetched_movies, fetched_series = nil, nil, nil
 
 	local function finish(ok)
 		is_fetching_discover = false
 		if ok then
 			discover_data.updated_at = os.time()
+			if fetched_featured and #fetched_featured > 0 then discover_data.featured = fetched_featured end
 			if fetched_movies and #fetched_movies > 0 then discover_data.movies = fetched_movies end
 			if fetched_series and #fetched_series > 0 then discover_data.series = fetched_series end
 			save_discover_cache()
@@ -2339,7 +2635,8 @@ fetch_discover_feeds = function(force, on_done)
 		if on_done then on_done(ok) end
 	end
 
-	local function try_series(idx)
+	-- Fallback WP REST API if homepage HTML fails to yield items
+	local function try_wp_series(idx)
 		if idx > #f2m_mirrors then
 			finish(fetched_movies ~= nil and #fetched_movies > 0)
 			return
@@ -2360,13 +2657,13 @@ fetch_discover_feeds = function(force, on_done)
 					return
 				end
 			end
-			try_series(idx + 1)
+			try_wp_series(idx + 1)
 		end)
 	end
 
-	local function try_movies(idx)
+	local function try_wp_movies(idx)
 		if idx > #f2m_mirrors then
-			try_series(1)
+			try_wp_series(1)
 			return
 		end
 		local url = f2m_mirrors[idx] .. "/wp-json/wp/v2/posts?per_page=20&_embed=wp:featuredmedia&_fields=id,date,link,title,_links,_embedded"
@@ -2381,29 +2678,57 @@ fetch_discover_feeds = function(force, on_done)
 				local parsed = parse_wp_discover_list(res.stdout, "movie")
 				if #parsed > 0 then
 					fetched_movies = parsed
-					try_series(1)
+					try_wp_series(1)
 					return
 				end
 			end
-			try_movies(idx + 1)
+			try_wp_movies(idx + 1)
 		end)
 	end
 
-	try_movies(1)
+	-- Primary: 1 single homepage GET per mirror matching exact site order, ratings, years & episodes
+	local function try_homepage(idx)
+		if idx > #f2m_mirrors then
+			try_wp_movies(1)
+			return
+		end
+		local url = f2m_mirrors[idx] .. "/"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "15", "-A", USER_AGENT, url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and #res.stdout > 5000 then
+				local f_list, m_list, s_list = parse_f2m_homepage(res.stdout)
+				if (f_list and #f_list > 0) or (m_list and #m_list > 0) or (s_list and #s_list > 0) then
+					fetched_featured = f_list
+					fetched_movies = m_list
+					fetched_series = s_list
+					finish(true)
+					return
+				end
+			end
+			try_homepage(idx + 1)
+		end)
+	end
+
+	try_homepage(1)
 end
 
 open_discover_menu = function(cat)
-	cat = cat or "movies"
+	cat = cat or "featured"
 	local function show()
 		local items = {
 			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true },
 		}
-		local title_str = "Discover — New Movies"
+		local title_str = "Discover — Featured"
 		if cat == "top" then
 			title_str = "Discover — Top Rated (IMDb)"
 			local top = {}
 			for idx, entry in ipairs(catalog) do
-				if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.year or 0) >= 2015 then
+				if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.votes or 0) >= 10000 and (entry.year or 0) >= 2015 then
 					top[#top + 1] = { idx = idx, entry = entry }
 				end
 			end
@@ -2424,14 +2749,18 @@ open_discover_menu = function(cat)
 				}
 			end
 		else
-			local list = (cat == "series") and discover_data.series or discover_data.movies
-			title_str = (cat == "series") and "Discover — Updated Series" or "Discover — New Movies"
+			local list = (cat == "series") and discover_data.series
+				or ((cat == "featured") and discover_data.featured or discover_data.movies)
+			title_str = (cat == "series") and "Discover — Updated Series"
+				or ((cat == "featured") and "Discover — Featured" or "Discover — New Movies")
 			if #list == 0 then
 				items[#items + 1] = { title = "Loading latest releases...", muted = true, selectable = false }
 			else
 				for _, it in ipairs(list) do
 					local h_parts = { (it.subtype == "series") and "Series" or "Movie" }
-					if it.date and it.date ~= "" then h_parts[#h_parts + 1] = it.date end
+					if it.ep_label and it.ep_label ~= "" then h_parts[#h_parts + 1] = it.ep_label end
+					if it.year and it.year > 0 then h_parts[#h_parts + 1] = tostring(it.year) end
+					if it.rating and it.rating > 0 then h_parts[#h_parts + 1] = string.format("★ %.1f", it.rating) end
 					items[#items + 1] = {
 						title = it.title,
 						hint = table.concat(h_parts, " • "),
@@ -2456,7 +2785,7 @@ open_discover_menu = function(cat)
 		return
 	end
 	if discover_data.updated_at == 0 then load_discover_cache() end
-	if (#discover_data.movies > 0 or #discover_data.series > 0) then
+	if (#discover_data.featured > 0 or #discover_data.movies > 0 or #discover_data.series > 0) then
 		show()
 		if (os.time() - (discover_data.updated_at or 0)) >= DISCOVER_TTL_SEC then
 			fetch_discover_feeds(true, function() end)
@@ -2496,7 +2825,7 @@ end)
 -- Silently refresh Discover feeds in background if missing or stale (>30 min)
 mp.add_timeout(1.8, function()
 	if (os.time() - (discover_data.updated_at or 0)) >= DISCOVER_TTL_SEC
-		or (#discover_data.movies == 0 and #discover_data.series == 0) then
+		or (#discover_data.featured == 0 and #discover_data.movies == 0 and #discover_data.series == 0) then
 		fetch_discover_feeds(false, function() end)
 	end
 end)

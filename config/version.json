@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.1.0",
-  "version_code": 310,
+  "version": "3.1.1",
+  "version_code": 311,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: New lightweight Discover tab with 5-card GPU-scaled poster carousel (New Movies, Updated Series, Top Rated), year filter, automatic NEW EP badges on watched series, and quick discovery links inside Ctrl+F search.",
+  "changelog": "Fix: Parse Film2Media modern JSON download box (.fdl) so series episodes stream directly from Discover & search; sync Discover sections & order to homepage (Featured, New Movies, Global Series with year/rating/SxxExx badges); add in-view loading/error status and unbind dashboard keys while uosc menus are open.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
