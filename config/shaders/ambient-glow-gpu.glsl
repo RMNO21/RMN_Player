@@ -1,8 +1,9 @@
 // ambient-glow-gpu.glsl — Exact-Replica 100% GPU 4-Principle Optical Ambilight
 // Faithful GPU reproduction of the original pipeline:
 //   scale=48:27:area -> avgblur=13:7 -> gblur=sigma=4 -> tmix='1 2 4'
-//   -> full-canvas smooth cubic stretch (ZERO fake vignette)
+//   -> C2-continuous 4-tap GPU B-Spline bicubic stretch (ZERO stripes, ZERO fake vignette)
 //   -> exact FFmpeg studio BT.601 eq(gamma=0.52:contrast=1.50:brightness=-0.04:saturation=1.22)
+//   -> subtle IGN triangular dither (matching gradfun smoothness, preserving pure 0 & 255)
 // Runs 100% on GPU via persistent SSBO, keeping hwdec=auto-safe completely enabled.
 
 //!BUFFER AMB_GLOW_HIST
@@ -40,9 +41,11 @@ vec4 hook() {
 vec4 hook() {
     vec2 pos = AMB_SRC_pos;
     float pt = 1.0 / 48.0;
+    float lo = 0.5 * pt;
+    float hi = 1.0 - 0.5 * pt;
     vec3 acc = vec3(0.0);
     for (int i = -13; i <= 13; i++) {
-        acc += AMB_SRC_tex(vec2(clamp(pos.x + float(i) * pt, 0.0, 1.0), pos.y)).rgb;
+        acc += AMB_SRC_tex(vec2(clamp(pos.x + float(i) * pt, lo, hi), clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0))).rgb;
     }
     return vec4(acc / 27.0, 1.0);
 }
@@ -57,9 +60,11 @@ vec4 hook() {
 vec4 hook() {
     vec2 pos = AMB_BOX_H_pos;
     float pt = 1.0 / 27.0;
+    float lo = 0.5 * pt;
+    float hi = 1.0 - 0.5 * pt;
     vec3 acc = vec3(0.0);
     for (int i = -7; i <= 7; i++) {
-        acc += AMB_BOX_H_tex(vec2(pos.x, clamp(pos.y + float(i) * pt, 0.0, 1.0))).rgb;
+        acc += AMB_BOX_H_tex(vec2(clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), clamp(pos.y + float(i) * pt, lo, hi))).rgb;
     }
     return vec4(acc / 15.0, 1.0);
 }
@@ -74,11 +79,13 @@ vec4 hook() {
 vec4 hook() {
     vec2 pos = AMB_BOX_pos;
     float pt = 1.0 / 48.0;
+    float lo = 0.5 * pt;
+    float hi = 1.0 - 0.5 * pt;
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
     for (int i = -10; i <= 10; i++) {
         float w = exp(-0.5 * float(i * i) / 16.0);
-        acc += AMB_BOX_tex(vec2(clamp(pos.x + float(i) * pt, 0.0, 1.0), pos.y)).rgb * w;
+        acc += AMB_BOX_tex(vec2(clamp(pos.x + float(i) * pt, lo, hi), clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0))).rgb * w;
         wsum += w;
     }
     return vec4(acc / wsum, 1.0);
@@ -94,11 +101,13 @@ vec4 hook() {
 vec4 hook() {
     vec2 pos = AMB_GBLUR_H_pos;
     float pt = 1.0 / 27.0;
+    float lo = 0.5 * pt;
+    float hi = 1.0 - 0.5 * pt;
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
     for (int i = -10; i <= 10; i++) {
         float w = exp(-0.5 * float(i * i) / 16.0);
-        acc += AMB_GBLUR_H_tex(vec2(pos.x, clamp(pos.y + float(i) * pt, 0.0, 1.0))).rgb * w;
+        acc += AMB_GBLUR_H_tex(vec2(clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), clamp(pos.y + float(i) * pt, lo, hi))).rgb * w;
         wsum += w;
     }
     return vec4(acc / wsum, 1.0);
@@ -132,9 +141,45 @@ void hook() {
 //!HOOK MAIN
 //!BIND HOOKED
 //!BIND AMB_TMIX
-//!DESC RMN Ambilight Full-Canvas Composite & Exact Bipolar Eq Curve
+//!DESC RMN Ambilight Full-Canvas B-Spline Composite & Exact Bipolar Eq Curve
 //!WIDTH OUTPUT.w
 //!HEIGHT OUTPUT.h
+
+vec3 sample_bspline_48x27(vec2 uv) {
+    vec2 tex_size = vec2(48.0, 27.0);
+    vec2 inv_size = 1.0 / tex_size;
+    vec2 lo = 0.5 * inv_size;
+    vec2 hi = 1.0 - lo;
+
+    vec2 tc = uv * tex_size - 0.5;
+    vec2 f = fract(tc);
+    vec2 f2 = f * f;
+    vec2 f3 = f2 * f;
+
+    // Exact C2-continuous cubic B-Spline weights (zero flat spots, zero ringing, strictly positive)
+    vec2 om = 1.0 - f;
+    vec2 w0 = (om * om * om) / 6.0;
+    vec2 w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
+    vec2 w2 = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0;
+    vec2 w3 = f3 / 6.0;
+
+    vec2 s0 = w0 + w1;
+    vec2 s1 = w2 + w3;
+    vec2 f0 = w1 / s0;
+    vec2 f1 = w3 / s1;
+
+    vec2 t0 = clamp((tc - f - 0.5 + f0) * inv_size, lo, hi);
+    vec2 t1 = clamp((tc - f + 1.5 + f1) * inv_size, lo, hi);
+
+    vec3 c00 = AMB_TMIX_tex(vec2(t0.x, t0.y)).rgb;
+    vec3 c10 = AMB_TMIX_tex(vec2(t1.x, t0.y)).rgb;
+    vec3 c01 = AMB_TMIX_tex(vec2(t0.x, t1.y)).rgb;
+    vec3 c11 = AMB_TMIX_tex(vec2(t1.x, t1.y)).rgb;
+
+    float sx = s0.x;
+    float sy = s0.y;
+    return mix(mix(c11, c01, sx), mix(c10, c00, sx), sy);
+}
 
 vec4 hook() {
     vec2 pos = HOOKED_pos;
@@ -159,13 +204,8 @@ vec4 hook() {
         }
     }
 
-    // Full-canvas smooth cubic interpolation (Principle 1: zero fake vignette, Principle 2: convex n-dome)
-    vec2 sz = vec2(48.0, 27.0);
-    vec2 p = pos * sz - 0.5;
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    vec2 uv = clamp((floor(p) + f + 0.5) / sz, 0.0, 1.0);
-    vec3 rgb = clamp(AMB_TMIX_tex(uv).rgb, 0.0, 1.0);
+    // C2-continuous B-Spline stretch across full canvas (zero vertical/horizontal stripes)
+    vec3 rgb = clamp(sample_bspline_48x27(pos), 0.0, 1.0);
 
     // Exact FFmpeg studio-range BT.601 eq(gamma=0.52:contrast=1.50:brightness=-0.04:saturation=1.22)
     float y  =  0.257 * rgb.r + 0.504 * rgb.g + 0.098 * rgb.b + (16.0 / 255.0);
@@ -186,6 +226,14 @@ vec4 hook() {
         ys - 0.392 * cbs - 0.813 * crs,
         ys + 2.017 * cbs
     ), 0.0, 1.0);
+
+    // Subtle 1-LSB IGN triangular dither (matches gradfun; skipped on exact 0 & 1)
+    vec2 px = gl_FragCoord.xy;
+    float ign1 = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+    float ign2 = fract(52.9829189 * fract(dot(px + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+    float dither = (ign1 + ign2 - 1.0) * (0.6 / 255.0);
+    vec3 mid_mask = step(vec3(0.0005), out_rgb) * step(out_rgb, vec3(0.9995));
+    out_rgb = clamp(out_rgb + dither * mid_mask, 0.0, 1.0);
 
     return vec4(out_rgb, 1.0);
 }

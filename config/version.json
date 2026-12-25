@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.2.1",
-  "version_code": 321,
+  "version": "3.2.2",
+  "version_code": 322,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Restore exact original visual quality, color calibration, blur optics & temporal smoothing of both Solid Color (15-frame Gaussian + anti-micro-jump) and Ambient Glow (avgblur 13:7 + gblur sigma=4 + tmix 1:2:4 + exact bipolar eq curve, zero fake vignette) — still 100% GPU with hwdec=auto-safe preserved.",
+  "changelog": "Fix: Eliminate vertical Mach-band stripes in GPU Ambient Glow by replacing smoothstep UV warping with C2-continuous 4-tap cubic B-Spline bicubic interpolation and subtle IGN debanding dither (keeping pure black/white exact and hwdec active).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
