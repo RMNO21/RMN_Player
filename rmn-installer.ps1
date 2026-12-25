@@ -21,7 +21,19 @@ $ProgressPreference = "SilentlyContinue"
 $AppName = "RMN-Player"
 $InstallDir = "$env:LOCALAPPDATA\$AppName"
 $ConfigDir = "$env:APPDATA\$AppName"
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir = if ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { "" }
+$CleanupTempDir = $null
+if ([string]::IsNullOrWhiteSpace($ScriptDir) -or (!(Test-Path -LiteralPath (Join-Path $ScriptDir "config")) -and !(Test-Path -LiteralPath (Join-Path $ScriptDir "player")))) {
+    Write-Host "[INFO] Running via remote one-liner. Downloading RMN-Player from GitHub..." -ForegroundColor Cyan
+    $CleanupTempDir = Join-Path ([IO.Path]::GetTempPath()) ("rmn-install-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $CleanupTempDir -Force | Out-Null
+    $zipPath = Join-Path $CleanupTempDir "rmn.zip"
+    Invoke-WebRequest -Uri "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip" -OutFile $zipPath -UseBasicParsing
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $CleanupTempDir -Force
+    $extracted = Get-ChildItem -LiteralPath $CleanupTempDir -Directory | Select-Object -First 1
+    if ($null -eq $extracted) { throw "Failed to extract RMN-Player package." }
+    $ScriptDir = $extracted.FullName
+}
 $PackageConfigDir = Join-Path $ScriptDir "config"
 $BundledPlayerDir = Join-Path $ScriptDir "player"
 
@@ -110,7 +122,7 @@ function Install-ConfigFiles {
     # Copy config files from package
     if (Test-Path -LiteralPath $PackageConfigDir) {
         # Main config files
-        $configFiles = @("mpv.conf", "input.conf", "episode-tracker.json", "version.json")
+        $configFiles = @("mpv.conf", "input.conf", "episode-tracker.json", "archive-sources.json", "rmn-icon.png", "version.json")
         foreach ($file in $configFiles) {
             $src = Join-Path $PackageConfigDir $file
             if (Test-Path -LiteralPath $src) {
@@ -142,6 +154,13 @@ function Install-ConfigFiles {
                 Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\scripts\uosc\*" -Destination "$ConfigDir\scripts\uosc" -Force -Recurse
             }
             Write-Status "Copied scripts" "Info"
+        }
+
+        # Shared Lua script modules
+        if (Test-Path -LiteralPath "$PackageConfigDir\script-modules") {
+            New-Item -ItemType Directory -Path "$ConfigDir\script-modules" -Force | Out-Null
+            Copy-Item -Path "$([WildcardPattern]::Escape($PackageConfigDir))\script-modules\*" -Destination "$ConfigDir\script-modules" -Force -Recurse
+            Write-Status "Copied script-modules" "Info"
         }
 
         # Updater utility script
@@ -182,15 +201,15 @@ function Fix-ThumbfastConfig {
     $thumbfastConf = @"
 # thumbfast.conf - Thumbnail preview configuration
 
-# Spawn thumbnailer on file load for faster initial thumbnails
-spawn_first=yes
+# Spawn thumbnailer only on hover (avoids wasting CPU/RAM/bandwidth on startup)
+spawn_first=no
 
 # Use native Windows API for pipe communication (more reliable than file I/O)
 direct_io=yes
 
 # Thumbnail size
-max_height=200
-max_width=200
+max_height=160
+max_width=160
 
 # Disable hardware decoding in thumbnail subprocess (avoids conflicts with main mpv)
 hwdec=no
@@ -201,8 +220,8 @@ network=yes
 # Enable on audio playback
 audio=yes
 
-# Never quit thumbnailer - keeps it ready for instant previews
-quit_after_inactivity=0
+# Auto-exit after 30s idle so background workers never linger
+quit_after_inactivity=30
 
 # Tone mapping for HDR content
 tone_mapping=auto
@@ -483,3 +502,6 @@ Write-Host "  a          - Audio tracks"
 Write-Host ""
 Write-Host "Thumbnail preview: Hover over timeline" -ForegroundColor Green
 Write-Host ""
+if ($CleanupTempDir -and (Test-Path -LiteralPath $CleanupTempDir)) {
+    Remove-Item -LiteralPath $CleanupTempDir -Recurse -Force -ErrorAction SilentlyContinue
+}

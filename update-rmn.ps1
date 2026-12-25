@@ -77,6 +77,10 @@ try {
         if (Test-Path "$srcConfig\scripts") {
             Copy-Item "$srcConfig\scripts\*" "$ConfigDir\scripts" -Recurse -Force -ErrorAction SilentlyContinue
         }
+        if (Test-Path "$srcConfig\script-modules") {
+            New-Item -ItemType Directory -Path "$ConfigDir\script-modules" -Force | Out-Null
+            Copy-Item "$srcConfig\script-modules\*" "$ConfigDir\script-modules" -Recurse -Force -ErrorAction SilentlyContinue
+        }
         if (Test-Path "$srcConfig\shaders") {
             Copy-Item "$srcConfig\shaders\*" "$ConfigDir\shaders" -Recurse -Force -ErrorAction SilentlyContinue
         }

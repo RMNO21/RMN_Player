@@ -82,7 +82,7 @@ local function refresh_remote_archive_sources(on_done)
 		return
 	end
 	last_remote_sources_fetch = now
-	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local curl_bin = (mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\") and "curl.exe" or "curl"
 	mp.command_native_async({
 		name = "subprocess",
 		playback_only = false,
@@ -122,6 +122,17 @@ local function url_encode(str)
 	return (tostring(str):gsub("([^%w%-%._~ ])", function(c)
 		return string.format("%%%02X", string.byte(c))
 	end):gsub(" ", "+"))
+end
+
+local function utf8_from_codepoint(cp)
+	if cp <= 0x7F then
+		return string.char(cp)
+	elseif cp <= 0x7FF then
+		return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+	elseif cp <= 0xFFFF then
+		return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
+	end
+	return ""
 end
 
 local function decode_html_entities(s)
@@ -250,16 +261,6 @@ local attempt_cross_provider_failover
 -- ============================================================================
 -- Text Normalization & Fuzzy Matching Engine
 -- ============================================================================
-local function utf8_from_codepoint(cp)
-	if cp <= 0x7F then
-		return string.char(cp)
-	elseif cp <= 0x7FF then
-		return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
-	elseif cp <= 0xFFFF then
-		return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
-	end
-	return ""
-end
 
 local function normalize_fa(s)
 	if not s or s == "" then return "" end

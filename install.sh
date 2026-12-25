@@ -204,6 +204,19 @@ if [ -d "$PACKAGE_CONFIG" ]; then
         write_status "Copied scripts" "Info"
     fi
 
+    # Shared Lua script modules
+    if [ -d "$PACKAGE_CONFIG/script-modules" ]; then
+        mkdir -p "$CONFIG_DIR/script-modules"
+        cp -rf "$PACKAGE_CONFIG/script-modules"/* "$CONFIG_DIR/script-modules/"
+        write_status "Copied script-modules" "Info"
+    fi
+
+    # Multi-source archive mirrors config
+    if [ -f "$PACKAGE_CONFIG/archive-sources.json" ]; then
+        cp -f "$PACKAGE_CONFIG/archive-sources.json" "$CONFIG_DIR/archive-sources.json"
+        write_status "Copied archive-sources.json" "Info"
+    fi
+
     # Updater script
     if [ -f "$PACKAGE_DIR/update-rmn.sh" ]; then
         cp -f "$PACKAGE_DIR/update-rmn.sh" "$CONFIG_DIR/update-rmn.sh"
@@ -227,15 +240,15 @@ fi
 write_status "Configuring thumbfast preview..." "Config"
 THUMBFAST_CONF="$CONFIG_DIR/script-opts/thumbfast.conf"
 cat << EOF > "$THUMBFAST_CONF"
-# thumbfast.conf - Thumbnail preview configuration
-spawn_first=yes
+# thumbfast.conf - Optimized thumbnail preview configuration
+spawn_first=no
 direct_io=no
-max_height=200
-max_width=200
+max_height=160
+max_width=160
 hwdec=no
 network=yes
 audio=yes
-quit_after_inactivity=0
+quit_after_inactivity=30
 tone_mapping=auto
 mpv_path=$BIN_DIR/rmn-player
 EOF

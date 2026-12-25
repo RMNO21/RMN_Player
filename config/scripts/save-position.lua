@@ -9,6 +9,23 @@ local utils = require 'mp.utils'
 
 local has_bit, bit = pcall(require, "bit")
 
+local config_dir_sp = (function()
+    local ok, dir = pcall(function() return mp.command_native({'expand-path', '~~home/'}) end)
+    if ok and dir and dir ~= '' then return (dir:gsub('[/\\]+$', '')) end
+    local appdata = os.getenv('APPDATA')
+    if appdata and appdata ~= '' then return appdata .. '/RMN-Player' end
+    local xdg = os.getenv('XDG_CONFIG_HOME') or (os.getenv('HOME') and (os.getenv('HOME') .. '/.config'))
+    if xdg and xdg ~= '' then return xdg .. '/RMN-Player' end
+    return '.'
+end)()
+do
+    local mod_path = config_dir_sp .. '/script-modules/?.lua'
+    if not package.path:find(mod_path, 1, true) then
+        package.path = mod_path .. ';' .. package.path
+    end
+end
+local has_rmn_common, rmn_common = pcall(require, 'rmn_common')
+
 -- State
 local db = { fingerprints = {}, paths = {} }
 local db_path = ""
@@ -318,8 +335,13 @@ local function track_position()
     end
 
     -- Completion threshold: 5% from end, capped at max 10 seconds
-    local tail_margin = (dur > 0) and math.min(10, dur * 0.05) or 0
-    local is_completed = (dur > 0 and pos >= (dur - tail_margin))
+    local is_completed
+    if has_rmn_common and rmn_common.is_media_completed then
+        is_completed = rmn_common.is_media_completed(pos, dur)
+    else
+        local tail_margin = (dur > 0) and math.min(10, dur * 0.05) or 0
+        is_completed = (dur > 0 and pos >= (dur - tail_margin))
+    end
     local save_pos = is_completed and 0 or pos
 
     entry.position = save_pos

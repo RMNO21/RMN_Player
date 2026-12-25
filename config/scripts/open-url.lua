@@ -23,6 +23,14 @@ local function get_config_dir()
 end
 
 local config_dir = get_config_dir()
+do
+	local mod_path = config_dir:gsub("[/\\]+$", "") .. "/script-modules/?.lua"
+	if not package.path:find(mod_path, 1, true) then
+		package.path = mod_path .. ";" .. package.path
+	end
+end
+local has_rmn_common, rmn_common = pcall(require, "rmn_common")
+
 local history_file = config_dir .. "/stream-watch-history.json"
 local settings_file = config_dir .. "/stream-settings.json"
 local cache_dir = config_dir .. "/temp_stream_cache"
@@ -36,6 +44,9 @@ local PROGRESSIVE_WAIT_MAX_SEC = 3.5
 
 -- Completion rule: 5% from end, capped at max 10 seconds
 local function is_media_completed(pos, dur)
+	if has_rmn_common and rmn_common.is_media_completed then
+		return rmn_common.is_media_completed(pos, dur)
+	end
 	if not dur or dur <= 0 then return false end
 	local tail_margin = math.min(10, dur * 0.05)
 	return pos >= (dur - tail_margin)
@@ -54,6 +65,9 @@ local autoload_episodes = true
 local last_saved_pos = 0
 local skip_auto_probe_url = nil
 local pending_playlist = nil
+local probe_and_queue_prev
+local probe_and_queue_next
+local get_recent_history_items
 local season_playlists_file = config_dir .. "/archive_cache/season_playlists.json"
 local season_playlists_mem = nil
 
@@ -392,6 +406,9 @@ local function prune_history_duplicates()
 				-- Moving forward to a newer episode -> always keep newer immediately!
 				-- Going back to an older episode -> only switch back if watched >= 5 min (300s) or completed!
 				table.sort(list, function(a, b)
+					if has_rmn_common and rmn_common.compare_series_episodes then
+						return rmn_common.compare_series_episodes(a, b)
+					end
 					local a_num = (a.season or 1) * 10000 + (a.episode or 1)
 					local b_num = (b.season or 1) * 10000 + (b.episode or 1)
 					if a_num == b_num then
@@ -1224,6 +1241,60 @@ local function probe_directory_and_queue(path, origin)
 		if active_path ~= path then return end
 
 		if success and res and res.status == 0 and res.stdout and res.stdout ~= "" then
+			-- Auto-detect and attach matching external .srt/.ass/.vtt subtitles in the same HTTP directory
+			do
+				local vid_fname = url_decode_str((path:gsub("[?#].*$", "")):match("([^/]+)$") or "")
+				local vid_stem = vid_fname:gsub("%.%w%w%w?%w?$", ""):lower():gsub("[%._%-]+", " ")
+				local vid_s, vid_e = nil, nil
+				if has_rmn_common and rmn_common.extract_ep_nums then
+					vid_s, vid_e = rmn_common.extract_ep_nums(vid_fname)
+				else
+					vid_s, vid_e = vid_fname:match("[sS](%d+)[eE][pP]?(%d+)")
+					vid_s, vid_e = tonumber(vid_s), tonumber(vid_e)
+				end
+				local added_subs = {}
+				local sub_count = 0
+				local function check_sub_href(href)
+					if sub_count >= 2 or not href or href == "" then return end
+					local clean = href:gsub("[?#].*$", "")
+					local ext = (clean:match("%.([a-zA-Z0-9]+)$") or ""):lower()
+					if ext ~= "srt" and ext ~= "ass" and ext ~= "vtt" then return end
+					local sub_name = url_decode_str(clean:match("([^/]+)$") or "")
+					local sub_stem = sub_name:gsub("%.%w+$", ""):lower():gsub("[%._%-]+", " ")
+					local matches = false
+					if vid_stem ~= "" and (sub_stem == vid_stem or sub_stem:find(vid_stem, 1, true) or vid_stem:find(sub_stem, 1, true)) then
+						matches = true
+					elseif vid_s and vid_e then
+						local ss, se
+						if has_rmn_common and rmn_common.extract_ep_nums then
+							ss, se = rmn_common.extract_ep_nums(sub_name)
+						else
+							ss, se = sub_name:match("[sS](%d+)[eE][pP]?(%d+)")
+							ss, se = tonumber(ss), tonumber(se)
+						end
+						if ss == vid_s and se == vid_e then matches = true end
+					end
+					if not matches then return end
+					local full_sub = href
+					if not href:match("^https?://") then
+						if href:sub(1, 1) == "/" then
+							local base_origin = parent_dir:match("^(https?://[^/]+)") or ""
+							full_sub = base_origin .. href
+						else
+							full_sub = parent_dir .. href
+						end
+					end
+					if not added_subs[full_sub] then
+						added_subs[full_sub] = true
+						sub_count = sub_count + 1
+						pcall(mp.commandv, "sub-add", full_sub, sub_count == 1 and "select" or "auto")
+						msg.info("Auto-attached external HTTP subtitle: " .. sub_name)
+					end
+				end
+				for href in res.stdout:gmatch('href="([^"]+)"') do check_sub_href(href) end
+				for href in res.stdout:gmatch("href='([^']+)'") do check_sub_href(href) end
+			end
+
 			local urls = parse_directory_video_urls(res.stdout, parent_dir)
 			if #urls > 1 then
 				local target_fname = url_decode_str((path:gsub("[?#].*$", "")):match("([^/]+)$") or ""):lower()
@@ -1261,7 +1332,7 @@ local function probe_directory_and_queue(path, origin)
 end
 
 -- Asynchronous probing of previous episode (if available, inserts before current episode in playlist)
-local function probe_and_queue_prev(base_url, origin)
+probe_and_queue_prev = function(base_url, origin)
 	if not autoload_episodes then return end
 
 	local candidate_url, prev_ep_label = get_next_episode_url(base_url, -1)
@@ -1327,7 +1398,7 @@ local function probe_and_queue_prev(base_url, origin)
 end
 
 -- Asynchronous probing of next episode via curl.exe HEAD request
-local function probe_and_queue_next(base_url, origin, ep_offset, max_lookahead)
+probe_and_queue_next = function(base_url, origin, ep_offset, max_lookahead)
 	if not autoload_episodes then return end
 	ep_offset = ep_offset or 1
 	max_lookahead = max_lookahead or 3
@@ -2164,7 +2235,7 @@ end
 -- ============================================================================
 -- Interactive uosc Menu
 -- ============================================================================
-local function get_recent_history_items(max_count)
+get_recent_history_items = function(max_count)
 	prune_history_duplicates()
 
 	local candidate_list = {}
@@ -2541,6 +2612,10 @@ mp.register_script_message("open-url-purge-cache", function()
 	local cleaned_mb = prune_cache(true)
 	mp.osd_message("Stream cache cleared. Current size: " .. cleaned_mb .. " MB", 2.5)
 	open_url_menu()
+end)
+
+mp.register_script_message("open-url-reload-history", function()
+	load_history()
 end)
 
 -- Manual and emergency stream reconnect triggers

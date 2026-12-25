@@ -42,6 +42,14 @@ local function is_windows()
 end
 
 local config_dir = get_config_dir()
+do
+    local mod_path = config_dir:gsub("[/\\]+$", "") .. "/script-modules/?.lua"
+    if not package.path:find(mod_path, 1, true) then
+        package.path = mod_path .. ";" .. package.path
+    end
+end
+local has_rmn_common, rmn_common = pcall(require, "rmn_common")
+
 local cache_dir = config_dir .. "/temp_stream_cache"
 local thumb_dir = config_dir .. "/archive_cache"
 local frame_jpg = thumb_dir .. "/last_frame.jpg"
@@ -62,7 +70,9 @@ local hitboxes = {}
 local hover_id = nil
 local pressed_id = nil
 local recent_items = {}
-local app_version = "2.2.0"
+local scroll_offset = 0
+local selected_row = 0 -- 0 = Hero card, 1..N = Recent History rows
+local app_version = "3.0.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -640,6 +650,9 @@ local function load_state()
                 -- Forward to a newer episode -> always keep newer immediately!
                 -- Going back to an older episode -> only switch back if watched >= 5 min (300s) or completed!
                 table.sort(items, function(a, b)
+                    if has_rmn_common and rmn_common.compare_series_episodes then
+                        return rmn_common.compare_series_episodes(a, b)
+                    end
                     local a_num = (a.season or 1) * 10000 + (a.episode or 1)
                     local b_num = (b.season or 1) * 10000 + (b.episode or 1)
                     if a_num == b_num then
@@ -673,7 +686,65 @@ local function load_state()
     end
 
     table.sort(list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+
+    -- Resolve smart Next Episode for Hero card from saved season_playlists.json
+    local hero = list[1]
+    if hero and hero.completed and hero.source == "stream" and hero.url then
+        local sp = read_json(config_dir .. "/archive_cache/season_playlists.json")
+        if sp and type(sp._map) == "table" and type(sp._groups) == "table" then
+            local target_k = hero.url:gsub("[?#].*$", ""):lower()
+            local gkey = sp._map[target_k]
+            local grp = gkey and sp._groups[gkey]
+            if type(grp) == "table" then
+                for i, u in ipairs(grp) do
+                    if tostring(u):gsub("[?#].*$", ""):lower() == target_k and grp[i + 1] then
+                        hero.next_url = grp[i + 1]
+                        local ns, ne
+                        if has_rmn_common and rmn_common.extract_ep_nums then
+                            ns, ne = rmn_common.extract_ep_nums(hero.next_url)
+                        else
+                            local s_str, e_str = hero.next_url:match("[sS](%d+)[eE][pP]?(%d+)")
+                            ns, ne = tonumber(s_str), tonumber(e_str)
+                        end
+                        hero.next_badge = (ns and ne) and string.format("S%02dE%02d", ns, ne) or "Next"
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     recent_items = list
+    local max_idx = math.max(0, #recent_items - 1)
+    if selected_row > max_idx then selected_row = max_idx end
+    if scroll_offset > math.max(0, max_idx - 1) then scroll_offset = math.max(0, max_idx - 1) end
+end
+
+local function remove_history_item(item)
+    if not item then return end
+    if item.source == "stream" and item.key then
+        local sh_path = config_dir .. "/stream-watch-history.json"
+        local sh = read_json(sh_path)
+        if sh and sh[item.key] ~= nil then
+            sh[item.key] = nil
+            write_json(sh_path, sh)
+            mp.commandv("script-message", "open-url-reload-history")
+        end
+    elseif item.source == "local" and item.path then
+        local rf_path = config_dir .. "/recent-files.json"
+        local rf = read_json(rf_path)
+        if type(rf) == "table" then
+            local kept = {}
+            for _, v in ipairs(rf) do
+                if type(v) == "table" and v.path ~= item.path then
+                    kept[#kept + 1] = v
+                end
+            end
+            write_json(rf_path, kept)
+        end
+    end
+    load_state()
+    render()
 end
 
 local function play_item(item)
@@ -866,7 +937,8 @@ render = function(menu_type_override)
     -- Featured 2-Column Hero Card (zero verbose text)
     local hero = recent_items[1]
     local card_h = 200 * s
-    draw_box(out, cx, cy, cw, card_h, C.card, C.border, 6 * s, hair)
+    local hero_sel = (selected_row == 0)
+    draw_box(out, cx, cy, cw, card_h, C.card, hero_sel and C.accent or C.border, 6 * s, hair)
 
     if hero then
         local pct = (hero.dur > 0) and math.min(100, math.floor((hero.pos / hero.dur) * 100)) or 0
@@ -899,13 +971,26 @@ render = function(menu_type_override)
 
         draw_box(out, rx, cy + 122 * s, rw, hair, C.border, nil, 0)
 
-        draw_button(out, s, "hero_play", rx, cy + 138 * s, 146 * s, 40 * s,
-            hero.completed and "↻  Replay" or "▶  Resume", true, function()
+        if hero.completed and hero.next_url then
+            draw_button(out, s, "hero_next", rx, cy + 138 * s, 168 * s, 40 * s,
+                "▶  Next (" .. (hero.next_badge or "EP") .. ")", true, function()
+                    mp.commandv("script-message", "open-url-load", hero.next_url)
+                end, 13)
+            draw_icon_btn(out, s, "hero_replay", rx + 178 * s, cy + 138 * s, 40 * s, 40 * s, "↻", C.btn_hover, function()
                 play_item(hero)
-            end, 13.5)
-        draw_button(out, s, "hero_archive", rx + 158 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
-            mp.commandv("script-message", "archive-search")
-        end, 13)
+            end)
+            draw_button(out, s, "hero_archive", rx + 228 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
+                mp.commandv("script-message", "archive-search")
+            end, 13)
+        else
+            draw_button(out, s, "hero_play", rx, cy + 138 * s, 146 * s, 40 * s,
+                hero.completed and "↻  Replay" or "▶  Resume", true, function()
+                    play_item(hero)
+                end, 13.5)
+            draw_button(out, s, "hero_archive", rx + 158 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
+                mp.commandv("script-message", "archive-search")
+            end, 13)
+        end
     else
         remove_thumb_overlay()
         draw_text(out, cx + 28 * s, cy + 62 * s, "RMN_Player", 26 * s, C.text, 7, true)
@@ -933,16 +1018,27 @@ render = function(menu_type_override)
     end
     cy = cy + bar_h + 26 * s
 
-    -- Minimal Recent List (skip index 1 since it is already shown in the Hero card above)
-    if #recent_items > 1 then
+    -- Scrollable Recent List (skip index 1 since it is already shown in the Hero card above)
+    local total_rows = math.max(0, #recent_items - 1)
+    if total_rows > 0 then
         local row_h = 56 * s
         local gap = 8 * s
-        local max_rows = math.min(6, #recent_items - 1, math.floor((wh - cy - 16 * s) / (row_h + gap)))
+        local max_rows = math.max(1, math.min(total_rows, math.floor((wh - cy - 16 * s) / (row_h + gap))))
+        local max_scroll = math.max(0, total_rows - max_rows)
+        if scroll_offset > max_scroll then scroll_offset = max_scroll end
+        if scroll_offset < 0 then scroll_offset = 0 end
+
+        local list_w = (total_rows > max_rows) and (cw - 12 * s) or cw
+        local list_top = cy
+
         for i = 1, max_rows do
-            local it = recent_items[i + 1]
+            local data_idx = scroll_offset + i
+            local it = recent_items[data_idx + 1]
+            if not it then break end
             local rid = "row_" .. i
             local is_h = (hover_id == rid)
-            draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
+            local is_sel = (selected_row == data_idx)
+            draw_box(out, cx, cy, list_w, row_h, is_h and C.btn or C.card, (is_h or is_sel) and C.accent or C.border, 4 * s, hair)
 
             local pill_bg = (it.source == "stream") and C.accent_dim or C.btn
             local pill_fg = (it.source == "stream") and C.accent or C.muted
@@ -954,14 +1050,26 @@ render = function(menu_type_override)
 
             draw_text(out, cx + 58 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
             draw_text(out, cx + 58 * s, cy + 39 * s, it.badge, 11 * s, C.muted, 4, false)
-            draw_text(out, cx + cw - 72 * s, cy + 28 * s, t_str, 12 * s, it.completed and C.success or C.muted, 6, false)
-            draw_button(out, s, rid .. "_btn", cx + cw - 54 * s, cy + 11 * s, 40 * s, 34 * s,
+            draw_text(out, cx + list_w - 114 * s, cy + 28 * s, t_str, 12 * s, it.completed and C.success or C.muted, 6, false)
+            draw_icon_btn(out, s, rid .. "_rm", cx + list_w - 96 * s, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
+                remove_history_item(it)
+            end)
+            draw_button(out, s, rid .. "_btn", cx + list_w - 54 * s, cy + 11 * s, 40 * s, 34 * s,
                 it.completed and "↻" or "▶", false, function()
                     play_item(it)
                 end, 12.5)
-            add_hitbox(rid, cx, cy, cw - 60 * s, row_h, function() play_item(it) end)
+            add_hitbox(rid, cx, cy, list_w - 102 * s, row_h, function() play_item(it) end)
 
             cy = cy + row_h + gap
+        end
+
+        -- Subtle scrollbar indicator when list overflows
+        if total_rows > max_rows then
+            local track_h = max_rows * row_h + (max_rows - 1) * gap
+            local thumb_h = math.max(24 * s, track_h * (max_rows / total_rows))
+            local thumb_y = list_top + (track_h - thumb_h) * (scroll_offset / math.max(1, max_scroll))
+            draw_box(out, cx + cw - 5 * s, list_top, 4 * s, track_h, C.btn, nil, 2 * s)
+            draw_box(out, cx + cw - 5 * s, thumb_y, 4 * s, thumb_h, C.accent, nil, 2 * s)
         end
     end
 
@@ -1008,10 +1116,54 @@ local function on_mouse_click()
     end
 end
 
+local function on_nav_move(delta)
+    if not active then return end
+    local max_idx = math.max(0, #recent_items - 1)
+    selected_row = math.max(0, math.min(max_idx, selected_row + delta))
+    if selected_row > 0 then
+        local ww, wh = mp.get_osd_size()
+        local s = math.max(0.85, math.min((ww or 1280) / 1280, (wh or 720) / 720))
+        local avail = math.max(64, (wh or 720) - (50 + 28 + 200 + 22 + 56 + 26 + 16) * s)
+        local max_rows = math.max(1, math.floor(avail / ((56 + 8) * s)))
+        if selected_row <= scroll_offset then
+            scroll_offset = selected_row - 1
+        elseif selected_row > scroll_offset + max_rows then
+            scroll_offset = selected_row - max_rows
+        end
+    else
+        scroll_offset = 0
+    end
+    render()
+end
+
+local function on_wheel(delta)
+    if not active then return end
+    local total_rows = math.max(0, #recent_items - 1)
+    if total_rows <= 0 then return end
+    scroll_offset = math.max(0, math.min(total_rows - 1, scroll_offset + delta))
+    render()
+end
+
+local function on_enter()
+    if not active then return end
+    local item = recent_items[selected_row + 1]
+    if not item then return end
+    if selected_row == 0 and item.completed and item.next_url then
+        mp.commandv("script-message", "open-url-load", item.next_url)
+    else
+        play_item(item)
+    end
+end
+
 local function bind_keys()
     if keys_bound then return end
     keys_bound = true
     mp.add_forced_key_binding("MBTN_LEFT", "rmn-home-click", on_mouse_click)
+    mp.add_forced_key_binding("WHEEL_UP", "rmn-home-wup", function() on_wheel(-1) end)
+    mp.add_forced_key_binding("WHEEL_DOWN", "rmn-home-wdown", function() on_wheel(1) end)
+    mp.add_forced_key_binding("UP", "rmn-home-up", function() on_nav_move(-1) end, { repeatable = true })
+    mp.add_forced_key_binding("DOWN", "rmn-home-down", function() on_nav_move(1) end, { repeatable = true })
+    mp.add_forced_key_binding("ENTER", "rmn-home-enter", on_enter)
     mp.observe_property("mouse-pos", "native", on_mouse_move)
 end
 
@@ -1019,6 +1171,11 @@ local function unbind_keys()
     if not keys_bound then return end
     keys_bound = false
     pcall(mp.remove_key_binding, "rmn-home-click")
+    pcall(mp.remove_key_binding, "rmn-home-wup")
+    pcall(mp.remove_key_binding, "rmn-home-wdown")
+    pcall(mp.remove_key_binding, "rmn-home-up")
+    pcall(mp.remove_key_binding, "rmn-home-down")
+    pcall(mp.remove_key_binding, "rmn-home-enter")
     pcall(mp.unobserve_property, on_mouse_move)
 end
 

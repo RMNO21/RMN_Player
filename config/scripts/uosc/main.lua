@@ -969,7 +969,16 @@ function create_default_menu_items()
 			hint = 'B / D / P',
 			icon = 'tune',
 			items = {
-				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill'},
+				{
+					title = t('Picture Profile'),
+					icon = 'contrast',
+					items = {
+						{title = t('Neutral / Reference'), hint = t('Uncalibrated / HDR safe'), value = 'script-message set-video-preset neutral'},
+						{title = t('OLED Punch (Default)'), hint = t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch'},
+					},
+				},
+				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
+				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill', separator = true},
 				{title = t('OLED Deband'), hint = 'D', value = 'cycle deband'},
 				{title = t('CAS Sharpening Shader'), hint = 'P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"'},
 				{title = t('Deinterlace'), value = 'cycle deinterlace', separator = true},
@@ -995,6 +1004,7 @@ function create_default_menu_items()
 			icon = 'subtitles',
 			items = {
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
+				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
 				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
 				{title = t('Toggle Subtitle Visibility'), hint = 'V', value = 'cycle sub-visibility'},
 				{title = t('Subtitle Delay (-0.1s)'), hint = 'Z', value = 'add sub-delay -0.1'},
@@ -1007,7 +1017,16 @@ function create_default_menu_items()
 			hint = 'A / X',
 			icon = 'graphic_eq',
 			items = {
-				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio'},
+				{
+					title = t('Audio Profile'),
+					icon = 'equalizer',
+					items = {
+						{title = t('Studio Clarity (Default)'), hint = t('EQ + Limiter'), value = 'script-message set-audio-preset studio'},
+						{title = t('Neutral / Raw'), hint = t('No processing'), value = 'script-message set-audio-preset neutral'},
+						{title = t('Night Mode (Dialogue Boost)'), hint = t('Compressed dynamics'), value = 'script-message set-audio-preset night'},
+					},
+				},
+				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio', separator = true},
 				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device', separator = true},
 				{title = t('Toggle Mute'), hint = 'M', value = 'cycle mute'},
 				{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1'},

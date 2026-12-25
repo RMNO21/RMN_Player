@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "2.2.0",
-  "version_code": 220,
+  "version": "3.0.0",
+  "version_code": 300,
   "release_date": "2026-12-25",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat & Fix: Auto-refresh archive-sources.json from GitHub, All/Movie/Series search filter, Next Episode 15s countdown OSD, fast HTTP 404 cache guard, anti-judder nil fix, Low Battery thumbfast/skiploopfilter hooks, Stream Cache Size menu item, quick subtitle size/position/reload shortcuts, and Linux LuaJIT/JSON/Bash CI checks.",
+  "changelog": "Major v3.0.0: Official Windows Inno Setup (.exe) installer & Linux .deb package, one-line installers, shared rmn_common module, LuaJIT CI tests, smart Hero Next Episode button, dashboard scrolling/keyboard nav & row delete, video/audio presets, Mini-Player/PiP, HTTP external auto-subtitles & built-in Persian subtitle downloader, and refreshed README with privacy-safe screenshots.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
-  "download_url": "https://github.com/RMNO21/RMN_Player/archive/refs/heads/main.zip"
+  "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

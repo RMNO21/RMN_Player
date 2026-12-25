@@ -2,29 +2,84 @@
 
 # RMN-Player
 
-A high-performance custom media player for Windows with OLED-tuned rendering, intelligent series tracking, dynamic ambient background lighting, and modern UI.
+**A fast, OLED-tuned media player for Windows & Linux — built on `mpv` with a modern Industrial Minimal Home Dashboard, multi-source online archive, smart stream caching, and Persian subtitle tools.**
 
-**100% Offline • Zero Dependencies • Native Windows Integration**
-
-<br/>
-
-<p align="center">
+<p>
   <a href="https://github.com/RMNO21/RMN_Player/releases/latest">
-    <img src="https://img.shields.io/github/v/release/RMNO21/RMN_Player?style=for-the-badge&color=007ACC&logo=github" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/RMNO21/RMN_Player?style=for-the-badge&color=8DA4C8&logo=github&label=Release" alt="Latest Release" />
   </a>
   <a href="https://github.com/FurqanHun/awesome-mpv#user-configuration">
-    <img src="https://img.shields.io/badge/Featured%20in-Awesome--mpv-brightgreen?style=for-the-badge&logo=awesome" alt="Featured in Awesome-mpv" />
+    <img src="https://img.shields.io/badge/Featured%20in-Awesome--mpv-2b6cb0?style=for-the-badge&logo=awesome" alt="Featured in Awesome-mpv" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6?style=for-the-badge&logo=linux" alt="Windows & Linux Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-1A1C21?style=for-the-badge&logo=linux" alt="Windows & Linux" />
   <a href="https://github.com/RMNO21/RMN_Player/stargazers">
     <img src="https://img.shields.io/github/stars/RMNO21/RMN_Player?style=for-the-badge&color=gold" alt="Stars" />
   </a>
   <a href="https://github.com/RMNO21/RMN_Player/blob/main/LICENSE">
-    <img src="https://img.shields.io/github/license/RMNO21/RMN_Player?style=for-the-badge&color=blue" alt="License" />
+    <img src="https://img.shields.io/github/license/RMNO21/RMN_Player?style=for-the-badge&color=475569" alt="License" />
   </a>
 </p>
 
+<br/>
+
+<img src="docs/screenshots/dashboard.png" alt="RMN-Player Home Dashboard" width="90%" />
+
 </div>
+
+---
+
+## Download & Install
+
+> [!TIP]
+> All official installers and packages are published on the [**Releases Page**](https://github.com/RMNO21/RMN_Player/releases/latest).
+
+<table>
+  <tr>
+    <th align="center">Platform</th>
+    <th align="center">Official Package</th>
+    <th align="center">Highlights</th>
+  </tr>
+  <tr>
+    <td align="center"><b>Windows (x64)</b></td>
+    <td align="center">
+      <a href="https://github.com/RMNO21/RMN_Player/releases/latest">
+        <img src="https://img.shields.io/badge/Download-Windows%20Setup%20(.exe)-0078D6?style=for-the-badge&logo=windows" alt="Download Windows Setup .exe" />
+      </a>
+    </td>
+    <td>Official Inno Setup wizard — <i>Next/Next</i>, custom <b>Install Location</b>, <b>Create Desktop Shortcut</b>, and <b>Set as Default Media Player</b>.</td>
+  </tr>
+  <tr>
+    <td align="center"><b>Linux (Debian / Ubuntu)</b></td>
+    <td align="center">
+      <a href="https://github.com/RMNO21/RMN_Player/releases/latest">
+        <img src="https://img.shields.io/badge/Download-Linux%20Package%20(.deb)-E95420?style=for-the-badge&logo=ubuntu" alt="Download Linux .deb" />
+      </a>
+    </td>
+    <td>Native desktop integration, icon &amp; <code>StartupWMClass</code>, auto-seeds user config on first launch: <code>sudo apt install ./rmn-player_3.0.0_amd64.deb</code></td>
+  </tr>
+</table>
+
+### One-Line Installers
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/RMNO21/RMN_Player/main/rmn-installer.ps1 | iex
+```
+
+**Linux (Bash):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/RMNO21/RMN_Player/main/install.sh | bash
+```
+
+> Updates inside the app work anytime via **`Shift+U`** or the **Update** button on the Home Dashboard.
+
+---
+
+## Screenshots
+
+| Home Dashboard | Unified Online Archive Search | Overlay Menu |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/dashboard.png" alt="Home Dashboard" /> | <img src="docs/screenshots/archive-search.png" alt="Online Archive Search" /> | <img src="docs/screenshots/player-menu.png" alt="Overlay Menu" /> |
 
 ---
 
@@ -32,129 +87,55 @@ A high-performance custom media player for Windows with OLED-tuned rendering, in
 
 | Feature | Description |
 | :--- | :--- |
-| **Organic 2D Diffused Ambilight & Blur** | Real-time color-adaptive ambient halo / blurred extension for letterbox and pillarbox bars. 2D spatial diffusion on pure black canvas with zero crop and zero overhead when off. |
-| **Smart TV Show Autoloading** | Intelligently identifies same-show episodes across naming styles (`Georgie and Mandy`, `True Detective`) and sorts chronologically while isolating single movies. |
-| **Clean Title Sanitizer** | Displays clean video titles without website ads or release tags (e.g. `ValaMovie.Com`). |
-| **Unified 3-State Looper** | Single smart button and key shortcut cycling: `Off` → `Loop Playlist (All)` → `Loop Current Episode (One)`. |
-| **Dual EN / FA Keyboard Support** | All keyboard shortcuts work seamlessly whether Windows keyboard is set to English or Persian. |
-| **Native File Dialog** | Opens native Windows Explorer file picker for selecting media files asynchronously. |
-| **OLED True Black & Debanding** | Native 10-bit dithered pipeline with libplacebo debanding for clean gradients and true blacks. |
-| **Fast Timeline Previews** | High-speed hover thumbnails via `thumbfast`. |
-| **Modern Minimal UI** | Elegant floating controls powered by `uosc`. |
-| **Check & Update Latest Version** | Built-in non-blocking GitHub update checker accessible directly in the context menu or via shortcut. Checks for new releases and updates automatically with zero interruption. |
+| **Industrial Minimal Home Dashboard** | Clean startup screen with your logo, hero last-played thumbnail (zero-bandwidth frame capture), smart **`Next Episode`** button, scrollable history with keyboard navigation (`↑/↓/Enter`), and one-click row deletion. |
+| **Unified Multi-Source Online Archive** | Search movies &amp; TV series (`Ctrl+F`) across cached and live sources simultaneously with typo-tolerant matching, **`All / Movies / Series`** filtering, automatic mirror refresh from GitHub, and silent cross-provider failover. |
+| **Smart Season Playlists &amp; Deduplication** | Automatically loads clean full-season playlists (one entry per episode matching your chosen quality, codec &amp; audio), persists playlists across restarts, and shows a minimal 15-second **`Next episode`** countdown. |
+| **Smart Progressive Stream Cache** | Saves bandwidth with `curl -C -` progressive caching (**Network Saving** default &amp; **Space Saving** modes), fast `HTTP 404` rejection, instant hot-switching when seeking past downloaded bytes, and cache size/clear controls. |
+| **Smart Subtitles &amp; Persian Downloader** | Auto-attaches matching `.srt`/`.ass`/`.vtt` subtitles from HTTP directories, includes a built-in OpenSubtitles Persian/English downloader, and persists font, size, and position across sessions. |
+| **Picture &amp; Audio Profiles** | Switch between **OLED Punch** &amp; **Neutral / Reference** video profiles and **Studio Clarity**, **Neutral / Raw**, or **Night Mode (Dialogue Boost)** audio profiles right from the menu. |
+| **Low Battery Mode, Sleep Timer &amp; PiP** | Minimal Low Battery toggle reduces GPU/CPU/thumbnail overhead; built-in Sleep/Shutdown timer (timed or after episode); one-key **Mini-Player / PiP** (`Ctrl+P`). |
+| **Dual EN / FA Shortcuts &amp; Middle-Click** | All keybindings work on both English and Persian keyboard layouts, plus **middle-click** (`MBTN_MID`) toggles fullscreen. |
+| **Optimized Timeline Previews** | Fast hover thumbnails via `thumbfast` tuned to run on demand (`spawn_first=no`, `160x160`, auto-exit after `30s` idle) with zero zombie workers. |
+| **OLED Pipeline &amp; Ambilight** | Native `gpu-next` 10-bit dithered rendering, `libplacebo` debanding, `CAS.glsl` sharpening, and organic 2D ambient blur/fill for letterbox bars. |
 
 ---
 
-## Quick Start
+## Keyboard &amp; Mouse Shortcuts
 
-### Installation
-
-#### Windows
-1. Download or clone this repository
-2. Run `Install-RMN.bat` (recommended) or `.\rmn-installer.ps1 -Update`
-
-Running the installer again updates the existing installation in place; uninstalling the previous version is not required. Your configuration in `%APPDATA%\RMN-Player` is preserved.
-
-The current launcher runs the bundled PowerShell script directly and does not create `%TEMP%\rmn_run.ps1`. If an older download reports a parser error in that temporary file, replace the entire extracted package with the latest version and run its `Install-RMN.bat`. Removing the old temporary file is optional; the current launcher does not use it. Run as your normal user unless your environment specifically requires elevation.
-
-#### Linux
-Run directly via terminal:
-```bash
-curl -fsSL https://raw.githubusercontent.com/RMNO21/RMN_Player/main/install.sh | bash
-```
-
-Or from the cloned repository:
-```bash
-./install.sh
-# or
-./Install-RMN.sh
-```
-
----
-
-## Keyboard & Mouse Shortcuts
-
-All letter shortcuts are mapped for both **English (EN)** and **Persian (FA)** keyboard layouts:
-
-| Key (EN / FA) | Action |
+| Action | Shortcut (EN / FA) |
 | :--- | :--- |
-| <kbd>Right Click</kbd> | Open context menu anywhere |
-| <kbd>Double Click</kbd> / <kbd>Enter</kbd> | Toggle Fullscreen |
-| <kbd>Space</kbd> | Play / Pause |
-| <kbd>→</kbd> / <kbd>←</kbd> | **Instant Non-Blocking Seek $\pm 3$ seconds** (0ms latency, zero freezing) |
-| <kbd>Shift</kbd> + <kbd>→</kbd> / <kbd>←</kbd> | Seek $\pm 30$ seconds |
-| <kbd>Ctrl</kbd> + <kbd>→</kbd> / <kbd>←</kbd> | Save position & go to Next / Previous episode |
-| <kbd>Mouse Wheel</kbd> / <kbd>↑</kbd> / <kbd>↓</kbd> | Volume $\pm 5\%$ |
-| <kbd>b</kbd> / <kbd>ذ</kbd> | **Cycle Background Mode** in Fullscreen (`Normal` → `Blur` → `Ambient Glow`) |
-| <kbd>l</kbd> / <kbd>م</kbd> | **Cycle Loop Mode** (`Off` → `Playlist (All)` → `Current Episode (One)`) |
-| <kbd>d</kbd> / <kbd>ی</kbd> | Toggle OLED Deband filter (`cycle deband`) |
-| <kbd>m</kbd> / <kbd>ئ</kbd> | Mute / Unmute audio |
-| <kbd>c</kbd> / <kbd>ز</kbd> | Subtitles menu |
-| <kbd>v</kbd> / <kbd>ر</kbd> | Toggle subtitle visibility |
-| <kbd>a</kbd> / <kbd>ش</kbd> | Audio tracks menu |
-| <kbd>o</kbd> / <kbd>خ</kbd> | Open Windows Explorer file dialog |
-| <kbd>u</kbd> / <kbd>ع</kbd> | Open URL popup to stream links |
-| <kbd>Shift</kbd> + <kbd>u</kbd> | **Check and update latest version** |
-| <kbd>s</kbd> / <kbd>س</kbd> | Screenshot |
-| <kbd>Tab</kbd> | Toggle UI visibility |
+| Play / Pause | `Space` |
+| Fullscreen | `Enter` / Double-Click / **Middle-Click** |
+| Seek ±3s / ±30s | `←` `→` / `Shift+←` `Shift+→` |
+| Next / Previous Episode | `Ctrl+→` / `Ctrl+←` |
+| Volume / Mute | `↑` `↓` / Scroll Wheel / `M` (`ئ`) |
+| Online Archive Search | `Ctrl+F` (`Ctrl+ب`) |
+| Open URL / Stream Online | `U` (`ع`) |
+| Paste &amp; Play Stream | `Ctrl+V` |
+| Open Local File | `O` (`خ`) |
+| Overlay Menu | Right-Click / `` ` `` |
+| Playlist / Chapters | `F8` / `F9` |
+| Subtitles / Toggle / Delay | `C` (`ز`) / `V` (`ر`) / `Z` `Shift+Z` (`ظ`) |
+| Subtitle Position / Size / Reload | `Alt+↑` `Alt+↓` / `Alt+=` `Alt+-` / `Alt+S` (`Alt+س`) |
+| Audio Tracks / Delay | `A` (`ش`) / `X` `Shift+X` (`ط`) |
+| Mini-Player / PiP | `Ctrl+P` (`Ctrl+ح`) |
+| Ambilight / Deband / CAS Shader | `B` (`ذ`) / `D` (`ی`) / `P` (`پ`) |
+| Loop Cycle (Off / Playlist / One) | `L` (`م`) |
+| Check for Updates | `Shift+U` |
 
 ---
 
-## Configuration
+## Documentation
 
-Configuration files are installed at:
-- **Linux:** `~/.config/RMN-Player/`
-- **Windows:** `%APPDATA%\RMN-Player\`
-
-```
-<CONFIG_DIR>/
-├── mpv.conf               # Video & audio rendering pipeline
-├── input.conf             # Bilingual keybindings & mouse actions
-├── episode-tracker.json   # Local episode tracking database
-├── version.json           # Installed version metadata & changelog
-├── update-rmn.sh / .ps1   # Automated update script
-├── script-opts/
-│   ├── uosc.conf          # Modern UI layout & tokens
-│   ├── thumbfast.conf     # Thumbnail preview settings
-│   └── autoload.conf      # Smart playlist settings
-├── scripts/
-│   ├── ambient-fill.lua   # Dynamic ambient lighting & blur engine
-│   ├── autoload.lua       # Intelligent TV show detection & sorting
-│   ├── episode-tracker.lua# Watched tracking & resume
-│   ├── loop-cycle.lua     # Unified 3-state loop controller
-│   ├── open-url.lua       # Online streaming input popup
-│   ├── rmn-updater.lua    # GitHub update checker & manager
-│   ├── save-position.lua  # Resume playback manager
-│   ├── thumbfast.lua      # Thumbnail engine
-│   └── uosc/              # UI framework
-└── fonts/                 # High-legibility UI typography
-```
-
----
-
-## Command Line Options
-
-```powershell
-# Standard Install / Update
-.\rmn-installer.ps1
-
-# Check for updates only
-.\update-rmn.ps1 -CheckOnly
-
-# Apply latest update automatically from GitHub
-.\update-rmn.ps1
-
-# Update Configuration Only (skip binary copy)
-.\rmn-installer.ps1 -ConfigOnly
-
-# Force Reinstallation
-.\rmn-installer.ps1 -Force
-```
+- [Architecture](docs/ARCHITECTURE.md)
+- [Shader Pipeline Architecture](docs/SHADER_PIPELINE_ARCHITECTURE.md)
+- [Subtitle Rendering Guide](docs/SUBTITLE_RENDER_GUIDE.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security](SECURITY.md)
 
 ---
 
 ## License
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-
-GNU General Public License v3.0 - see [LICENSE](LICENSE) for details.
+Released under the [MIT License](LICENSE).

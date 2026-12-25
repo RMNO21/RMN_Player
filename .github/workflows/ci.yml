@@ -38,10 +38,6 @@ jobs:
           bash -n uninstall.sh
           bash -n update-rmn.sh
           bash -n config/update-rmn.sh
-      - name: Validate LuaJIT syntax across RMN scripts
-        run: |
-          for f in config/scripts/*.lua; do
-            echo "Checking $f"
-            luajit -bl "$f" > /dev/null
-          done
-          luajit -bl config/scripts/uosc/main.lua > /dev/null
+          bash -n packaging/linux/build-deb.sh
+      - name: Run LuaJIT syntax, forward-ref lint & unit tests
+        run: luajit tests/check_lua.lua

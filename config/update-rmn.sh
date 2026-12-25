@@ -77,6 +77,7 @@ SRC_CONFIG="$EXTRACTED_ROOT/config"
 if [ -d "$SRC_CONFIG" ]; then
     mkdir -p "$CONFIG_DIR"
     [ -d "$SRC_CONFIG/scripts" ] && cp -rf "$SRC_CONFIG/scripts" "$CONFIG_DIR/"
+    [ -d "$SRC_CONFIG/script-modules" ] && cp -rf "$SRC_CONFIG/script-modules" "$CONFIG_DIR/"
     [ -d "$SRC_CONFIG/shaders" ] && cp -rf "$SRC_CONFIG/shaders" "$CONFIG_DIR/"
     if [ -d "$SRC_CONFIG/fonts" ]; then
         cp -rf "$SRC_CONFIG/fonts" "$CONFIG_DIR/"

@@ -30,7 +30,72 @@ local local_hook_script = config_dir .. "/local-battery-hook.sh"
 -- ============================================================================
 local state = {
     low_battery_mode = false,
+    video_preset = "oled_punch", -- "oled_punch" | "neutral"
+    audio_preset = "studio",     -- "studio" | "neutral" | "night"
 }
+
+local STUDIO_AF = "lavfi=[highpass=f=45,equalizer=f=450:width_type=q:width=1.2:g=-1.5,equalizer=f=3000:width_type=q:width=1.0:g=2.0,equalizer=f=10000:width_type=q:width=0.8:g=1.5,alimiter=level_in=1:level_out=1:limit=0.99:attack=5:release=50:asc=0]"
+local NIGHT_AF  = "lavfi=[highpass=f=80,acompressor=threshold=-24dB:ratio=4:attack=5:release=50,equalizer=f=2800:width_type=q:width=1.0:g=3.5,alimiter=limit=0.95]"
+
+local function apply_video_preset(preset, show_osd)
+    if preset == "neutral" then
+        mp.set_property_number("contrast", 0)
+        mp.set_property_number("brightness", 0)
+        mp.set_property_number("saturation", 0)
+        mp.set_property_number("gamma", 0)
+        if show_osd then mp.osd_message("Picture Profile: Neutral / Reference", 2) end
+    else
+        preset = "oled_punch"
+        mp.set_property_number("contrast", 10)
+        mp.set_property_number("brightness", -4)
+        mp.set_property_number("saturation", 0)
+        mp.set_property_number("gamma", 0)
+        if show_osd then mp.osd_message("Picture Profile: OLED Punch", 2) end
+    end
+    state.video_preset = preset
+end
+
+local function apply_audio_preset(preset, show_osd)
+    if preset == "neutral" then
+        mp.set_property("af", "")
+        if show_osd then mp.osd_message("Audio Profile: Neutral / Raw", 2) end
+    elseif preset == "night" then
+        mp.set_property("af", NIGHT_AF)
+        if show_osd then mp.osd_message("Audio Profile: Night Mode (Dialogue Boost)", 2) end
+    else
+        preset = "studio"
+        mp.set_property("af", STUDIO_AF)
+        if show_osd then mp.osd_message("Audio Profile: Studio Clarity", 2) end
+    end
+    state.audio_preset = preset
+end
+
+local mini_player = {
+    active = false,
+    saved_ontop = false,
+    saved_autofit = "75%",
+    saved_scale = 1.0,
+}
+
+local function toggle_mini_player()
+    if not mini_player.active then
+        mini_player.active = true
+        mini_player.saved_ontop = mp.get_property_bool("ontop", false)
+        mini_player.saved_autofit = mp.get_property("autofit") or "75%"
+        mini_player.saved_scale = mp.get_property_number("window-scale", 1.0) or 1.0
+        mp.set_property("fullscreen", "no")
+        mp.set_property_bool("ontop", true)
+        mp.set_property("autofit", "30%")
+        mp.set_property_number("window-scale", 0.35)
+        mp.osd_message("Mini-Player: ON", 1.8)
+    else
+        mini_player.active = false
+        mp.set_property_bool("ontop", mini_player.saved_ontop)
+        mp.set_property("autofit", mini_player.saved_autofit)
+        mp.set_property_number("window-scale", mini_player.saved_scale)
+        mp.osd_message("Mini-Player: OFF", 1.8)
+    end
+end
 
 local function save_settings()
     local ok, json_str = pcall(utils.format_json, state)
@@ -50,8 +115,16 @@ local function load_settings()
     f:close()
     if not content or content == "" then return end
     local ok, data = pcall(utils.parse_json, content)
-    if ok and type(data) == "table" and type(data.low_battery_mode) == "boolean" then
-        state.low_battery_mode = data.low_battery_mode
+    if ok and type(data) == "table" then
+        if type(data.low_battery_mode) == "boolean" then
+            state.low_battery_mode = data.low_battery_mode
+        end
+        if data.video_preset == "neutral" or data.video_preset == "oled_punch" then
+            state.video_preset = data.video_preset
+        end
+        if data.audio_preset == "neutral" or data.audio_preset == "studio" or data.audio_preset == "night" then
+            state.audio_preset = data.audio_preset
+        end
     end
 end
 
@@ -297,8 +370,24 @@ mp.register_script_message("sleep-timer-cancel", function()
     clear_sleep_timer(false)
 end)
 
+mp.register_script_message("set-video-preset", function(preset)
+    apply_video_preset(preset, true)
+    save_settings()
+end)
+
+mp.register_script_message("set-audio-preset", function(preset)
+    apply_audio_preset(preset, true)
+    save_settings()
+end)
+
+mp.register_script_message("toggle-mini-player", function()
+    toggle_mini_player()
+end)
+
 -- Initialize on startup
 load_settings()
+apply_video_preset(state.video_preset, false)
+apply_audio_preset(state.audio_preset, false)
 if state.low_battery_mode then
     mp.add_timeout(0.3, function()
         apply_low_battery_mode(true, false, true)

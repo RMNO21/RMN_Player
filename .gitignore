@@ -2,6 +2,7 @@
 *.tmp
 *.bak
 *.log
+dist/
 
 # MPV runtime files
 mpv/portable_config/
