@@ -95,9 +95,68 @@ local function load_archive_sources()
 end
 
 local donyaye_mirrors, f2m_mirrors = load_archive_sources()
-local REMOTE_SOURCES_URL = "https://raw.githubusercontent.com/RMNO21/RMN_Player/main/config/archive-sources.json"
+local REMOTE_SOURCES_URLS = {
+	"https://raw.githubusercontent.com/RMNO21/RMN_Player/main/config/archive-sources.json",
+	"https://cdn.jsdelivr.net/gh/RMNO21/RMN_Player@main/config/archive-sources.json",
+}
 local last_remote_sources_fetch = 0
 local search_type_filter = "all" -- "all" | "movie" | "series"
+
+local function safe_replace_file(tmp_path, target_path)
+	local bak_path = target_path .. ".bak"
+	pcall(os.remove, bak_path)
+	pcall(os.rename, target_path, bak_path)
+	if os.rename(tmp_path, target_path) then
+		return true
+	end
+	-- Windows file-lock fallback: copy bytes directly and remove tmp
+	local src = io.open(tmp_path, "rb")
+	if not src then return false end
+	local bytes = src:read("*a")
+	src:close()
+	local dst = io.open(target_path, "wb")
+	if not dst then
+		pcall(os.remove, tmp_path)
+		return false
+	end
+	dst:write(bytes)
+	dst:flush()
+	dst:close()
+	pcall(os.remove, tmp_path)
+	return true
+end
+
+-- Validates the FINAL HTTP header block from `curl -sS -I -L`
+-- Rejects HTTP >= 400, text/html / json / xml error pages, and < 5 MB fake placeholders.
+local MIN_VALID_MEDIA_BYTES = 5 * 1024 * 1024
+
+local function parse_last_head_ok(raw_headers)
+	if not raw_headers or raw_headers == "" then return false, 0, "Empty response" end
+	local last_block = nil
+	local norm = raw_headers:gsub("\r\n", "\n")
+	for block in (norm .. "\n\n"):gmatch("(.-)\n\n+") do
+		if block:find("^HTTP/%d") or block:find("\nHTTP/%d") then
+			last_block = block
+		end
+	end
+	if not last_block then return false, 0, "No HTTP header block" end
+	local code = tonumber(last_block:match("HTTP/%d%.?%d?%s+(%d%d%d)")) or 0
+	local lower_b = last_block:lower()
+	local ctype = lower_b:match("\ncontent%-type:%s*([^\n;]+)") or lower_b:match("^content%-type:%s*([^\n;]+)") or ""
+	ctype = ctype:match("^%s*(.-)%s*$") or ""
+	local clen_str = lower_b:match("\ncontent%-length:%s*(%d+)") or lower_b:match("^content%-length:%s*(%d+)")
+	local clen = clen_str and tonumber(clen_str) or nil
+	if code ~= 200 and code ~= 206 then
+		return false, code, (code > 0) and ("HTTP " .. tostring(code)) or "Invalid HTTP status"
+	end
+	if ctype:find("^text/") or ctype == "application/json" or ctype == "application/xml" or ctype == "application/xhtml+xml" then
+		return false, code, "Non-media content-type (" .. ctype .. ")"
+	end
+	if clen and clen > 0 and clen < MIN_VALID_MEDIA_BYTES then
+		return false, code, string.format("Fake/placeholder file (%d KB < 5 MB)", math.floor(clen / 1024))
+	end
+	return true, code, "OK"
+end
 
 local function refresh_remote_archive_sources(on_done)
 	local now = os.time()
@@ -107,26 +166,40 @@ local function refresh_remote_archive_sources(on_done)
 	end
 	last_remote_sources_fetch = now
 	local curl_bin = (mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\") and "curl.exe" or "curl"
-	mp.command_native_async({
-		name = "subprocess",
-		playback_only = false,
-		capture_stdout = true,
-		capture_stderr = false,
-		args = { curl_bin, "-s", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", REMOTE_SOURCES_URL },
-	}, function(ok, res)
-		if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
-			local pok, data = pcall(utils.parse_json, res.stdout)
-			if pok and type(data) == "table" and (type(data.donyayeserial_mirrors) == "table" or type(data.film2media_mirrors) == "table") then
-				local f = io.open(sources_file, "w")
-				if f then f:write(res.stdout); f:close() end
-				donyaye_mirrors, f2m_mirrors = load_archive_sources()
-				msg.info("Updated archive-sources.json from GitHub")
-				if on_done then on_done(true) end
-				return
-			end
+	local function try_src(idx)
+		if idx > #REMOTE_SOURCES_URLS then
+			if on_done then on_done(false) end
+			return
 		end
-		if on_done then on_done(false) end
-	end)
+		local url = REMOTE_SOURCES_URLS[idx]
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = false,
+			args = { curl_bin, "-s", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+				local pok, data = pcall(utils.parse_json, res.stdout)
+				if pok and type(data) == "table" and (type(data.donyayeserial_mirrors) == "table" or type(data.film2media_mirrors) == "table") then
+					local tmp_s = sources_file .. ".tmp"
+					local f = io.open(tmp_s, "w")
+					if f then
+						f:write(res.stdout)
+						f:flush()
+						f:close()
+						safe_replace_file(tmp_s, sources_file)
+					end
+					donyaye_mirrors, f2m_mirrors = load_archive_sources()
+					msg.info("Updated archive-sources.json from " .. url)
+					if on_done then on_done(true) end
+					return
+				end
+			end
+			try_src(idx + 1)
+		end)
+	end
+	try_src(1)
 end
 
 local function classify_curl_error(status, stderr_text)
@@ -929,8 +1002,7 @@ local function download_archive(on_done, force)
 		}, function(success, res, err)
 			local tmp_info = utils.file_info(archive_tmp)
 			if success and res and res.status == 0 and tmp_info and tmp_info.size and tmp_info.size > 1000000 then
-				os.remove(archive_file)
-				local ok_rename = os.rename(archive_tmp, archive_file)
+				local ok_rename = safe_replace_file(archive_tmp, archive_file)
 				if ok_rename then
 					local ok_idx = build_index()
 					if ok_idx then
@@ -1838,6 +1910,13 @@ local function parse_f2m_media_links(html)
 	-- 2) Direct href links (movie pages and legacy series pages)
 	for href in html:gmatch('href="([^"]+)"') do add(href) end
 	for href in html:gmatch("href='([^']+)'") do add(href) end
+
+	-- 3) Generic URL regex fallback (survives future HTML/CSS/JSON redesigns)
+	if #links == 0 then
+		for raw_url in html:gmatch("https?://[^\"'<>%s]+") do
+			add(raw_url)
+		end
+	end
 	return links
 end
 
@@ -2424,7 +2503,67 @@ attempt_cross_provider_failover = function(failed_url)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 
-	-- DonyayeSerial -> Film2Media silent failover (with quality & episode matching)
+	local function rank_candidates(cand, target_q, target_audio, is_series, season, episode, limit)
+		local ordered = {}
+		local temp = {}
+		for _, c in ipairs(cand) do
+			if c.url and c.url ~= "" and not failover_attempted_urls[c.url] then
+				temp[#temp + 1] = c
+			end
+		end
+		while #temp > 0 and #ordered < (limit or 6) do
+			local best, exact_q = pick_best_matching_link(temp, target_q, target_audio, is_series, season, episode)
+			if not best then break end
+			ordered[#ordered + 1] = { item = best, exact_q = exact_q }
+			for i = #temp, 1, -1 do
+				if temp[i].url == best.url then table.remove(temp, i) break end
+			end
+		end
+		return ordered
+	end
+
+	local function probe_and_play_candidates(ordered, provider_tag, on_all_failed)
+		if not ordered or #ordered == 0 then
+			on_all_failed()
+			return
+		end
+		local function probe_i(i)
+			if i > #ordered then
+				on_all_failed()
+				return
+			end
+			local entry_c = ordered[i]
+			local best = entry_c.item
+			failover_attempted_urls[best.url] = true
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "3", "--max-time", "5", "-A", USER_AGENT, best.url },
+			}, function(ok, res)
+				local head_ok, code, reason = false, 0, "Connection failed"
+				if ok and res and res.status == 0 then
+					head_ok, code, reason = parse_last_head_ok(res.stdout)
+				elseif res and res.stderr then
+					reason = res.stderr:match("^[^\r\n]+") or reason
+				end
+				if head_ok then
+					ctx.url = best.url
+					ctx.provider = provider_tag
+					msg.info(string.format("Silent failover succeeded (%s verified HTTP %d): %s (%s • %s, exact=%s)", provider_tag, code, tostring(ctx.title), tostring(best.quality), tostring(best.audio), tostring(entry_c.exact_q)))
+					notify_info(string.format("⟳ Switched to backup (%s • %s)", tostring(best.quality or "Video"), tostring(best.audio or "SUB")))
+					mp.commandv("script-message", "open-url-load", best.url)
+					return
+				end
+				msg.warn(string.format("Failover candidate rejected (%s) [%s]: %s", tostring(reason), provider_tag, tostring(best.url)))
+				probe_i(i + 1)
+			end)
+		end
+		probe_i(1)
+	end
+
+	-- DonyayeSerial -> Film2Media silent failover (with quality & episode matching + live verification)
 	if ctx.provider == "donyayeserial" and not ctx.tried_f2m then
 		ctx.tried_f2m = true
 		local q_text = ctx.title
@@ -2491,16 +2630,11 @@ attempt_cross_provider_failover = function(failed_url)
 						return
 					end
 					local links = parse_f2m_media_links(res2.stdout)
-					local best, exact_q = pick_best_matching_link(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode)
-					if not best then
-						msg.info("Silent failover: no compatible stream found on secondary source")
+					local ordered = rank_candidates(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode, 6)
+					probe_and_play_candidates(ordered, "film2media", function()
+						msg.info("Silent failover: no verified compatible stream found on secondary source")
 						failover_exhausted("Stream link is broken or unavailable on all sources")
-						return
-					end
-					ctx.url = best.url
-					ctx.provider = "film2media"
-					msg.info(string.format("Silent failover succeeded: %s (%s • %s, exact=%s)", ctx.title, best.quality, best.audio, tostring(exact_q)))
-					mp.commandv("script-message", "open-url-load", best.url)
+					end)
 				end)
 			end)
 		end
@@ -2508,7 +2642,7 @@ attempt_cross_provider_failover = function(failed_url)
 		return
 	end
 
-	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching)
+	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching + live verification)
 	if ctx.provider == "film2media" and not ctx.tried_donyaye then
 		ctx.tried_donyaye = true
 		if #catalog == 0 then
@@ -2545,56 +2679,63 @@ attempt_cross_provider_failover = function(failed_url)
 					cand[#cand + 1] = { url = u, quality = q, audio = a }
 				end
 			end
-			-- Sort candidates with best quality/audio match first, then verify live HTTP 200-399
-			local ordered = {}
-			local temp = {}
-			for _, c in ipairs(cand) do temp[#temp + 1] = c end
-			while #temp > 0 and #ordered < 6 do
-				local best, exact_q = pick_best_matching_link(temp, ctx.quality, ctx.audio, false, nil, nil)
-				if not best then break end
-				ordered[#ordered + 1] = { item = best, exact_q = exact_q }
-				for i = #temp, 1, -1 do
-					if temp[i].url == best.url then table.remove(temp, i) break end
-				end
-			end
-			if #ordered == 0 then
+			local ordered = rank_candidates(cand, ctx.quality, ctx.audio, false, nil, nil, 6)
+			probe_and_play_candidates(ordered, "donyayeserial", function()
 				failover_exhausted("Stream link is broken or unavailable on all sources")
-				return
-			end
-			local curl_bin = is_windows() and "curl.exe" or "curl"
-			local null_dev = is_windows() and "NUL" or "/dev/null"
-			local function probe_cand(i)
-				if i > #ordered then
-					failover_exhausted("Stream link is broken or unavailable on all sources")
-					return
+			end)
+		else
+			-- Auto-locate matching SxxEyy in DonyayeSerial season folders before falling back to UI picker
+			local seasons = parse_series_links(slice)
+			local s_list = (ctx.season and seasons and seasons[ctx.season]) or nil
+			if s_list and #s_list > 0 and ctx.episode then
+				local cand_folders = {}
+				for _, obj in ipairs(s_list) do
+					if obj.folder and obj.folder ~= "" and #cand_folders < 3 then
+						cand_folders[#cand_folders + 1] = obj.folder
+					end
 				end
-				local entry_c = ordered[i]
-				local best = entry_c.item
-				failover_attempted_urls[best.url] = true
-				mp.command_native_async({
-					name = "subprocess",
-					playback_only = false,
-					capture_stdout = true,
-					capture_stderr = false,
-					args = { curl_bin, "-s", "-I", "-L", "--connect-timeout", "3", "--max-time", "4", "-A", USER_AGENT, "-o", null_dev, "-w", "%{http_code}", best.url },
-				}, function(ok, res)
-					local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
-					if code >= 200 and code < 400 then
-						ctx.url = best.url
-						ctx.provider = "donyayeserial"
-						msg.info(string.format("Silent failover succeeded (catalog verified HTTP %d): %s (%s • %s, exact=%s)", code, ctx.title, best.quality, best.audio, tostring(entry_c.exact_q)))
-						mp.commandv("script-message", "open-url-load", best.url)
+				local function try_folder(fi)
+					if fi > #cand_folders then
+						msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
+						notify_warn("Primary link failed — pick backup source for " .. ctx.title)
+						open_series_seasons(picked)
 						return
 					end
-					msg.warn(string.format("Catalog failover candidate HTTP %d, trying next: %s", code, best.url))
-					probe_cand(i + 1)
-				end)
+					local folder_url = cand_folders[fi]
+					mp.command_native_async({
+						name = "subprocess",
+						playback_only = false,
+						capture_stdout = true,
+						capture_stderr = true,
+						args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, folder_url },
+					}, function(okf, resf)
+						if okf and resf and resf.status == 0 and resf.stdout then
+							local eps = parse_episode_list_from_html(resf.stdout, folder_url)
+							local ep_cands = {}
+							for _, ep in ipairs(eps) do
+								local sn, en = extract_ep_sort_nums(ep.filename or ep.label or "")
+								if sn == ctx.season and en == ctx.episode and ep.url then
+									local q, a = extract_quality_audio((ep.filename or "") .. " " .. ep.url)
+									ep_cands[#ep_cands + 1] = { url = ep.url, quality = q, audio = a, season = sn, episode = en }
+								end
+							end
+							if #ep_cands > 0 then
+								local ordered = rank_candidates(ep_cands, ctx.quality, ctx.audio, true, ctx.season, ctx.episode, 4)
+								probe_and_play_candidates(ordered, "donyayeserial", function()
+									try_folder(fi + 1)
+								end)
+								return
+							end
+						end
+						try_folder(fi + 1)
+					end)
+				end
+				try_folder(1)
+			else
+				msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
+				notify_warn("Primary link failed — pick backup source for " .. ctx.title)
+				open_series_seasons(picked)
 			end
-			probe_cand(1)
-		else
-			msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
-			notify_warn("Primary link failed — pick backup source for " .. ctx.title)
-			open_series_seasons(picked)
 		end
 		return
 	end
@@ -2644,11 +2785,11 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 			name = "subprocess",
 			playback_only = false,
 			capture_stdout = true,
-			capture_stderr = false,
-			args = { curl_bin, "-s", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, "-o", is_windows() and "NUL" or "/dev/null", "-w", "%{http_code}", cand },
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, cand },
 		}, function(ok, res)
-			local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
-			if code >= 200 and code < 400 then
+			local head_ok = ok and res and res.status == 0 and parse_last_head_ok(res.stdout)
+			if head_ok then
 				msg.info("DonyayeSerial host failover succeeded: " .. cand)
 				notify_info("⟳ Switching to backup mirror...")
 				mp.commandv("script-message", "open-url-load", cand)
@@ -2707,11 +2848,20 @@ local function load_discover_cache()
 end
 
 local function save_discover_cache()
+	if (#discover_data.featured == 0 and #discover_data.movies == 0 and #discover_data.series == 0) then
+		return -- Never overwrite a valid cached Discover feed with an empty parse result
+	end
 	ensure_archive_dir()
 	local ok, s = pcall(utils.format_json, discover_data)
-	if ok and s then
-		local f = io.open(discover_cache_file, "w")
-		if f then f:write(s); f:close() end
+	if ok and s and s ~= "" then
+		local tmp_d = discover_cache_file .. ".tmp"
+		local f = io.open(tmp_d, "w")
+		if f then
+			f:write(s)
+			f:flush()
+			f:close()
+			safe_replace_file(tmp_d, discover_cache_file)
+		end
 	end
 end
 
@@ -3227,7 +3377,7 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 	local cand_url = cur_url:gsub(string.format("/[sS]%02d([/%.])", cur_s), string.format("/S%02d%%1", next_s))
 	                        :gsub(string.format("[sS]%02d[eE]%02d", cur_s, ctx.episode or 1), string.format("S%02dE01", next_s))
 
-	local function append_next_ep(ep_url)
+	local function append_next_ep(ep_url, label_str)
 		if not ep_url or ep_url == "" then return end
 		local pl = mp.get_property_native("playlist") or {}
 		local norm_new = ep_url:gsub("[?#].*$", ""):lower()
@@ -3237,11 +3387,27 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 			end
 		end
 		mp.commandv("loadfile", ep_url, "append")
-		mp.osd_message(string.format("Next season queued: S%02dE01", next_s), 3)
-		msg.info(string.format("Next season auto-detected: %s S%02dE01", ctx.title, next_s))
+		mp.osd_message(label_str or string.format("Next season queued: S%02dE01", next_s), 3)
+		msg.info("Next season auto-detected: " .. tostring(ctx.title) .. " " .. (label_str or string.format("S%02dE01", next_s)))
 	end
 
-	-- 1) Fast direct URL pattern probe (0 overhead if same server layout)
+	local function verify_and_append(ep_url, on_fail)
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, ep_url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and parse_last_head_ok(res.stdout) then
+				append_next_ep(ep_url)
+			elseif on_fail then
+				on_fail()
+			end
+		end)
+	end
+
+	-- 2) Film2Media mirrors search
 	local function probe_f2m()
 		local encoded = url_encode(ctx.title)
 		local function try_m(idx)
@@ -3280,7 +3446,7 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 					local links = parse_f2m_media_links(res2.stdout)
 					local best = pick_best_matching_link(links, ctx.quality, ctx.audio, true, next_s, 1)
 					if best and best.season == next_s and best.episode == 1 then
-						append_next_ep(best.url)
+						verify_and_append(best.url)
 					end
 				end)
 			end)
@@ -3288,23 +3454,174 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 		try_m(1)
 	end
 
-	if cand_url ~= cur_url then
+	-- 1.5) DonyayeSerial local catalog lookup for S(next_s)E01
+	local function probe_donyaye_next_season()
+		if #catalog == 0 then probe_f2m(); return end
+		local matches = search_catalog(ctx.title, 8)
+		local picked = nil
+		for _, cidx in ipairs(matches) do
+			local e = catalog[cidx]
+			if e and e.type == "series" and is_strict_title_match(ctx.title, e.title, ctx.year, e.year) then
+				picked = cidx; break
+			end
+		end
+		if not picked then probe_f2m(); return end
+		local slice = read_detail_slice(catalog[picked].detail_pos)
+		local seasons = slice and parse_series_links(slice) or nil
+		local s_list = seasons and seasons[next_s] or nil
+		if not s_list or #s_list == 0 or not s_list[1].folder then
+			probe_f2m(); return
+		end
+		local folder_url = s_list[1].folder
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
 			capture_stdout = true,
 			capture_stderr = true,
-			args = { curl_bin, "-sS", "-I", "-L", "-k", "--connect-timeout", "5", "--max-time", "8", "-A", USER_AGENT, "-o", is_windows() and "NUL" or "/dev/null", "-w", "%{http_code}", cand_url },
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, folder_url },
+		}, function(okf, resf)
+			if okf and resf and resf.status == 0 and resf.stdout then
+				local eps = parse_episode_list_from_html(resf.stdout, folder_url)
+				for _, ep in ipairs(eps) do
+					local sn, en = extract_ep_sort_nums(ep.filename or ep.label or "")
+					if sn == next_s and en == 1 and ep.url then
+						verify_and_append(ep.url, probe_f2m)
+						return
+					end
+				end
+			end
+			probe_f2m()
+		end)
+	end
+
+	-- 1) Fast direct URL pattern probe (0 overhead if same server layout)
+	if cand_url ~= cur_url then
+		verify_and_append(cand_url, probe_donyaye_next_season)
+	else
+		probe_donyaye_next_season()
+	end
+end)
+
+-- Cross-provider lookup for missing next episode SxxE(yy+1) when URL pattern fails
+mp.register_script_message("archive-find-next-episode", function(cur_url)
+	if not cur_url or cur_url == "" then return end
+	local ctx = infer_play_ctx_from_url(cur_url)
+	if not ctx or not ctx.is_series or not ctx.title or not ctx.season or not ctx.episode then return end
+	local next_s = ctx.season
+	local next_e = ctx.episode + 1
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+
+	local function append_if_valid(ep_url, on_fail)
+		local pl = mp.get_property_native("playlist") or {}
+		local norm_new = ep_url:gsub("[?#].*$", ""):lower()
+		for _, item in ipairs(pl) do
+			if item.filename and item.filename:gsub("[?#].*$", ""):lower() == norm_new then
+				return
+			end
+		end
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = true,
+			args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, ep_url },
 		}, function(ok, res)
-			if ok and res and res.status == 0 and (res.stdout or ""):match("^20[06]") then
-				append_next_ep(cand_url)
-			else
-				probe_f2m()
+			if ok and res and res.status == 0 and parse_last_head_ok(res.stdout) then
+				mp.commandv("loadfile", ep_url, "append")
+				mp.osd_message(string.format("Added next episode: S%02dE%02d", next_s, next_e), 3)
+				msg.info(string.format("Cross-provider next episode queued: %s S%02dE%02d", ctx.title, next_s, next_e))
+			elseif on_fail then
+				on_fail()
 			end
 		end)
-	else
-		probe_f2m()
 	end
+
+	local function probe_f2m_ep()
+		local encoded = url_encode(ctx.title)
+		local function try_m(idx)
+			if idx > #f2m_mirrors then return end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "9", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+					try_m(idx + 1); return
+				end
+				local pok, data = pcall(utils.parse_json, res.stdout)
+				if not pok or type(data) ~= "table" then return end
+				local chosen = nil
+				for _, row in ipairs(data) do
+					if type(row) == "table" and row.url and row.title and row.subtype == "series" then
+						local ct, cy = extract_display_title(row.title)
+						if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
+							chosen = row; break
+						end
+					end
+				end
+				if not chosen then return end
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", USER_AGENT, chosen.url },
+				}, function(ok2, res2)
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then return end
+					local links = parse_f2m_media_links(res2.stdout)
+					local best = pick_best_matching_link(links, ctx.quality, ctx.audio, true, next_s, next_e)
+					if best and best.season == next_s and best.episode == next_e then
+						append_if_valid(best.url)
+					end
+				end)
+			end)
+		end
+		try_m(1)
+	end
+
+	-- Try DonyayeSerial catalog season folder first, then Film2Media
+	if #catalog > 0 then
+		local matches = search_catalog(ctx.title, 8)
+		local picked = nil
+		for _, cidx in ipairs(matches) do
+			local e = catalog[cidx]
+			if e and e.type == "series" and is_strict_title_match(ctx.title, e.title, ctx.year, e.year) then
+				picked = cidx; break
+			end
+		end
+		if picked then
+			local slice = read_detail_slice(catalog[picked].detail_pos)
+			local seasons = slice and parse_series_links(slice) or nil
+			local s_list = seasons and seasons[next_s] or nil
+			if s_list and #s_list > 0 and s_list[1].folder then
+				local folder_url = s_list[1].folder
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, folder_url },
+				}, function(okf, resf)
+					if okf and resf and resf.status == 0 and resf.stdout then
+						local eps = parse_episode_list_from_html(resf.stdout, folder_url)
+						for _, ep in ipairs(eps) do
+							local sn, en = extract_ep_sort_nums(ep.filename or ep.label or "")
+							if sn == next_s and en == next_e and ep.url then
+								append_if_valid(ep.url, probe_f2m_ep)
+								return
+							end
+						end
+					end
+					probe_f2m_ep()
+				end)
+				return
+			end
+		end
+	end
+	probe_f2m_ep()
 end)
 
 msg.info("online-archive.lua loaded successfully")

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.5.0",
-  "version_code": 350,
+  "version": "3.6.0",
+  "version_code": 360,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Full stream resilience engine — parallel 7s health probe fast-fails dead/reset CDNs (e.g. pebblecdn.ir) in ~5s instead of 35s+, mid-playback reconnect escalates to backup mirror/provider after 3 failed probes keeping exact timestamp, 3s failover grace window avoids reconnect loops, and reset failover history on fresh selections.",
+  "changelog": "Feat: Complete v3.6.0 resilience hardening — reject fake <5MB placeholders & text/html 200 responses, per-host circuit breaker (10m cooldown), bidirectional verified failover for movies AND series, TLS mismatch fast-fail, magic-bytes local cache validation, dual-source next-episode & next-season lookup, jsDelivr CDN mirror for archive-sources.json, generic HTML link fallback, and atomic JSON writes with .bak recovery.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

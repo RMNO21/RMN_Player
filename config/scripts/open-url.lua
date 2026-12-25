@@ -167,6 +167,151 @@ local function get_canonical_key(url)
 end
 
 -- ============================================================================
+-- Media Response Validation, Magic-Bytes Check & Per-Host Circuit Breaker
+-- ============================================================================
+local MIN_VALID_MEDIA_BYTES = 5 * 1024 * 1024 -- 5 MB (rejects fake ~1 MB placeholder mp4 / HTML error pages)
+local host_failures = {} -- host -> { count = 0, cooldown_until = 0 }
+
+local function extract_host(url)
+	if not url then return "" end
+	return (url:match("^https?://([^/:?#]+)") or ""):lower()
+end
+
+local function is_host_in_cooldown(url)
+	local h = extract_host(url)
+	if h == "" then return false end
+	local st = host_failures[h]
+	if not st then return false end
+	if st.cooldown_until and os.time() < st.cooldown_until then
+		return true
+	end
+	if st.cooldown_until and st.cooldown_until > 0 and os.time() >= st.cooldown_until then
+		host_failures[h] = nil
+	end
+	return false
+end
+
+local function record_host_failure(url)
+	local h = extract_host(url)
+	if h == "" then return end
+	local st = host_failures[h] or { count = 0, cooldown_until = 0 }
+	st.count = st.count + 1
+	if st.count >= 2 then
+		st.cooldown_until = os.time() + 600 -- 10 min cooldown
+		msg.warn(string.format("Host circuit breaker OPEN for %s (10 min cooldown after %d failures)", h, st.count))
+	end
+	host_failures[h] = st
+end
+
+local function record_host_success(url)
+	local h = extract_host(url)
+	if h == "" then return end
+	host_failures[h] = nil
+end
+
+-- Parses raw `curl -sS -I -L` stdout and validates the FINAL HTTP response block
+-- Rejects HTTP >= 400, text/html / application/json error pages, and < 5 MB fake placeholders.
+local function parse_last_head_response(raw_headers)
+	if not raw_headers or raw_headers == "" then
+		return false, 0, "", nil, "Empty response"
+	end
+	local last_block = nil
+	local norm = raw_headers:gsub("\r\n", "\n")
+	for block in (norm .. "\n\n"):gmatch("(.-)\n\n+") do
+		if block:find("^HTTP/%d") or block:find("\nHTTP/%d") then
+			last_block = block
+		end
+	end
+	if not last_block then
+		return false, 0, "", nil, "No HTTP header block"
+	end
+	local code_str = last_block:match("HTTP/%d%.?%d?%s+(%d%d%d)")
+	local code = tonumber(code_str) or 0
+	local lower_b = last_block:lower()
+	local ctype = lower_b:match("\ncontent%-type:%s*([^\n;]+)") or lower_b:match("^content%-type:%s*([^\n;]+)") or ""
+	ctype = ctype:match("^%s*(.-)%s*$") or ""
+	local clen_str = lower_b:match("\ncontent%-length:%s*(%d+)") or lower_b:match("^content%-length:%s*(%d+)")
+	local clen = clen_str and tonumber(clen_str) or nil
+
+	if code ~= 200 and code ~= 206 then
+		return false, code, ctype, clen, (code > 0) and ("HTTP " .. tostring(code)) or "Invalid HTTP status"
+	end
+	if ctype:find("^text/") or ctype == "application/json" or ctype == "application/xml" or ctype == "application/xhtml+xml" then
+		return false, code, ctype, clen, "Non-media content-type (" .. ctype .. ")"
+	end
+	if clen and clen > 0 and clen < MIN_VALID_MEDIA_BYTES then
+		return false, code, ctype, clen, string.format("Fake/placeholder file (%d KB < 5 MB)", math.floor(clen / 1024))
+	end
+	return true, code, ctype, clen, "OK"
+end
+
+-- Reads first 16 bytes ("rb" safe for Windows) to verify real video container magic bytes
+local function is_valid_media_file(path, min_bytes)
+	local info = utils.file_info(path)
+	if not info or not info.is_file or (info.size or 0) < (min_bytes or (64 * 1024)) then
+		return false, "file too small"
+	end
+	local f = io.open(path, "rb")
+	if not f then return false, "unreadable" end
+	local hdr = f:read(16)
+	f:close()
+	if not hdr or #hdr < 12 then return false, "short header" end
+	local low = hdr:lower()
+	if low:sub(1, 5) == "<html" or low:sub(1, 5) == "<!doc" or low:sub(1, 5) == "<?xml" then
+		return false, "HTML/XML error page"
+	end
+	local b1, b2, b3, b4 = hdr:byte(1, 4)
+	-- MKV / WebM (EBML header: 1A 45 DF A3)
+	if b1 == 0x1A and b2 == 0x45 and b3 == 0xDF and b4 == 0xA3 then return true, "mkv" end
+	-- MP4 / MOV (ftyp at bytes 5..8)
+	if hdr:sub(5, 8) == "ftyp" then return true, "mp4" end
+	-- AVI (RIFF....AVI )
+	if hdr:sub(1, 4) == "RIFF" and hdr:sub(9, 12) == "AVI " then return true, "avi" end
+	-- FLV
+	if hdr:sub(1, 3) == "FLV" then return true, "flv" end
+	-- OGG
+	if hdr:sub(1, 4) == "OggS" then return true, "ogg" end
+	-- MPEG-TS (sync byte 0x47)
+	if b1 == 0x47 then return true, "ts" end
+	return false, "unknown container signature"
+end
+
+-- Atomic JSON write with .tmp verification and .bak backup (Windows lock safe)
+local function atomic_write_json(path, tbl)
+	if not tbl then return false end
+	local ok, json_str = pcall(utils.format_json, tbl)
+	if not ok or not json_str or json_str == "" then return false end
+	local first = json_str:sub(1, 1)
+	if first ~= "{" and first ~= "[" then return false end
+	local tmp = path .. ".tmp"
+	local bak = path .. ".bak"
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	f:write(json_str)
+	f:flush()
+	f:close()
+	local ti = utils.file_info(tmp)
+	if not ti or (ti.size or 0) <= 0 then
+		pcall(os.remove, tmp)
+		return false
+	end
+	pcall(os.remove, bak)
+	pcall(os.rename, path, bak)
+	local ok_ren = os.rename(tmp, path)
+	if not ok_ren then
+		-- Windows file-lock fallback: overwrite directly and clean tmp
+		local f2 = io.open(path, "w")
+		if f2 then
+			f2:write(json_str)
+			f2:flush()
+			f2:close()
+		end
+		pcall(os.remove, tmp)
+	end
+	return true
+end
+
+-- ============================================================================
 -- Title Sanitization, Series & Movie Parser Engine
 -- ============================================================================
 local function is_promo_title(str)
@@ -454,44 +599,48 @@ local function prune_history_duplicates()
 end
 
 local function save_history()
-	if not stream_history then return end
-	local ok, json_str = pcall(utils.format_json, stream_history)
-	if ok and json_str then
-		local f = io.open(history_file, "w")
-		if f then
-			f:write(json_str)
-			f:close()
-		end
-	end
+	atomic_write_json(history_file, stream_history)
+end
+
+local function parse_history_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local content = f:read("*a")
+	f:close()
+	if not content or content == "" then return nil end
+	local ok, data = pcall(utils.parse_json, content)
+	if ok and type(data) == "table" then return data end
+	return nil
 end
 
 local function load_history()
-	local f = io.open(history_file, "r")
-	if f then
-		local content = f:read("*a")
-		f:close()
-		if content and content ~= "" then
-			local ok, data = pcall(utils.parse_json, content)
-			if ok and type(data) == "table" then
-				local clean = {}
-				for k, v in pairs(data) do
-					if type(v) == "table" and is_web_url(v.url or k) and is_web_url(k) then
-						local pos = tonumber(v.position) or 0
-						local dur = tonumber(v.duration) or 0
-						if is_media_completed(pos, dur) then
-							v.position = 0
-							v.completed = true
-						end
-						clean[k] = v
-					end
+	local data = parse_history_file(history_file)
+	local recovered_bak = false
+	if not data then
+		data = parse_history_file(history_file .. ".bak")
+		if data then
+			recovered_bak = true
+			msg.warn("Recovered stream watch history from .bak backup")
+		end
+	end
+	if data then
+		local clean = {}
+		for k, v in pairs(data) do
+			if type(v) == "table" and is_web_url(v.url or k) and is_web_url(k) then
+				local pos = tonumber(v.position) or 0
+				local dur = tonumber(v.duration) or 0
+				if is_media_completed(pos, dur) then
+					v.position = 0
+					v.completed = true
 				end
-				stream_history = clean
-				prune_history_duplicates()
-				save_history()
-				msg.debug("Loaded stream watch history (" .. #stream_history .. " entries)")
-				return
+				clean[k] = v
 			end
 		end
+		stream_history = clean
+		prune_history_duplicates()
+		if recovered_bak then save_history() else save_history() end
+		msg.debug("Loaded stream watch history (" .. #stream_history .. " entries)")
+		return
 	end
 	stream_history = {}
 end
@@ -818,6 +967,14 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 		end
 		local info = utils.file_info(data_path)
 		if success and res and res.status == 0 and info and info.size and info.size > 0 then
+			local valid_media, valid_reason = is_valid_media_file(data_path, MIN_VALID_MEDIA_BYTES)
+			if not valid_media then
+				msg.warn(string.format("Purged invalid/placeholder cached file (%s, %d bytes): %s", valid_reason, info.size or 0, fn or key))
+				pcall(os.remove, data_path)
+				pcall(os.remove, meta_path)
+				if was_active then active_cache_job.failed = true end
+				return
+			end
 			local m = read_cache_meta(meta_path) or meta
 			m.complete = true
 			m.total_size = info.size
@@ -1373,14 +1530,7 @@ probe_and_queue_prev = function(base_url, origin)
 		args = args,
 	}, function(success, res, err)
 		if success and res and res.status == 0 and res.stdout then
-			local is_valid = false
-			for status_line in res.stdout:gmatch("HTTP/%d%.?%d?%s+(%d%d%d)") do
-				local code = tonumber(status_line)
-				if code and (code == 200 or code == 206 or (code >= 300 and code < 400)) then
-					is_valid = true
-					break
-				end
-			end
+			local is_valid = parse_last_head_response(res.stdout)
 
 			if is_valid then
 				-- Check again before inserting
@@ -1444,14 +1594,7 @@ probe_and_queue_next = function(base_url, origin, ep_offset, max_lookahead)
 		args = args,
 	}, function(success, res, err)
 		if success and res and res.status == 0 and res.stdout then
-			local is_valid = false
-			for status_line in res.stdout:gmatch("HTTP/%d%.?%d?%s+(%d%d%d)") do
-				local code = tonumber(status_line)
-				if code and (code == 200 or code == 206 or (code >= 300 and code < 400)) then
-					is_valid = true
-					break
-				end
-			end
+			local is_valid = parse_last_head_response(res.stdout)
 
 			if is_valid then
 				msg.info("Autoloaded next online episode: " .. candidate_url)
@@ -1464,6 +1607,11 @@ probe_and_queue_next = function(base_url, origin, ep_offset, max_lookahead)
 				end)
 				return
 			end
+		end
+		if ep_offset == 1 then
+			-- Next episode missing on current server/pattern -> ask online-archive.lua to search both providers
+			msg.debug("Next episode not found via pattern on current host; requesting cross-provider lookup")
+			mp.commandv("script-message", "archive-find-next-episode", base_url)
 		end
 		msg.debug("Probe finished for candidate offset: " .. ep_offset)
 	end)
@@ -1559,8 +1707,13 @@ local function start_loading_health_probe(url)
 	health_probe_failed_url = nil
 	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
 	local curl_bin = is_win and "curl.exe" or "curl"
-	local null_dev = is_win and "NUL" or "/dev/null"
 	local ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	local in_cooldown = is_host_in_cooldown(url)
+	local conn_timeout = in_cooldown and "2" or "4"
+	local max_timeout = in_cooldown and "3" or "7"
+	if in_cooldown then
+		msg.info("Host in cooldown; using fast " .. max_timeout .. "s health probe: " .. extract_host(url))
+	end
 	mp.command_native_async({
 		name = "subprocess",
 		playback_only = false,
@@ -1568,24 +1721,37 @@ local function start_loading_health_probe(url)
 		capture_stderr = true,
 		args = {
 			curl_bin, "-sS", "-I", "-L",
-			"--connect-timeout", "4",
-			"--max-time", "7",
+			"--connect-timeout", conn_timeout,
+			"--max-time", max_timeout,
 			"-A", ua,
-			"-o", null_dev,
-			"-w", "%{http_code}",
 			url,
 		},
 	}, function(ok, res)
 		if my_gen ~= health_probe_gen or is_shutting_down or playback_started_this_load then return end
 		if current_stream.url ~= url then return end
-		local code = ok and res and res.stdout and tonumber((res.stdout:gsub("%s+", ""))) or 0
-		local hard_fail = (not ok) or (not res) or (res.status ~= 0) or (code >= 400) or (code == 0)
-		if hard_fail then
-			local detail = (code >= 400) and ("HTTP " .. tostring(code)) or ((res and res.stderr and res.stderr:match("^[^\r\n]+")) or "Connection reset / timeout")
-			-- Avoid interrupting a slow-but-healthy 200 OK stream that just timed out on TLS while curl hit 7s:
-			-- Only fast-fail on explicit HTTP >=400, DNS/connection reset/SSL errors, or if playback still hasn't buffered a byte!
+		local head_ok, code, _, _, head_reason = false, 0, "", nil, "Connection failed"
+		if ok and res and res.status == 0 then
+			head_ok, code, _, _, head_reason = parse_last_head_response(res.stdout)
+		end
+		if not head_ok then
+			local err_s = (res and res.stderr or "")
+			local err_low = err_s:lower()
+			local detail = head_reason
+			if not ok or not res or res.status ~= 0 then
+				if err_low:find("no alternative certificate subject name", 1, true) or err_low:find("ssl", 1, true) or err_low:find("certificate", 1, true) then
+					detail = "TLS certificate mismatch"
+				elseif err_low:find("could not resolve host", 1, true) then
+					detail = "DNS failed / blocked"
+				elseif err_low:find("connection reset", 1, true) then
+					detail = "Connection reset by peer"
+				else
+					detail = err_s:match("^[^\r\n]+") or "Connection reset / timeout"
+				end
+			end
 			local buf_pct = mp.get_property_number("buffering-progress", 0)
-			if buf_pct > 0 then return end
+			-- Do not abort a stream that is actively buffering valid data on a mere curl timeout
+			if buf_pct > 0 and code == 0 then return end
+			record_host_failure(url)
 			health_probe_failed_url = url
 			msg.warn(string.format("Fast health probe failed for %s (%s) — triggering instant mirror failover!", url, detail))
 			mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Mirror unreachable (" .. detail .. ") — switching source...")
@@ -1594,6 +1760,8 @@ local function start_loading_health_probe(url)
 				last_history_resume_pos = save_pos
 			end
 			mp.commandv("script-message", "archive-stream-failed", url)
+		else
+			record_host_success(url)
 		end
 	end)
 end
@@ -1886,32 +2054,48 @@ play_stream_url = function(url, target_pos)
 		local info = utils.file_info(data_path)
 		local meta = read_cache_meta(meta_path)
 
-		-- Case A: Already 100% cached on disk -> 0 bytes network!
+		-- Case A: Already 100% cached on disk -> verify magic bytes & size before playing (0 bytes network!)
 		if info and info.is_file and info.size > 0 and meta and meta.complete == true then
-			meta.last_access = os.time()
-			write_cache_meta(meta_path, meta)
-			local _, fn = get_canonical_key(url)
-			local skey, season, ep = parse_series_info(fn ~= "" and fn or url)
-			prune_obsolete_series_cache(skey, season, ep, cache_key)
-			local_path_to_url[data_path] = url
-			mp.osd_message("▶ Playing from local cache (0 MB used)\n" .. display_title, 2.5)
-			mp.commandv("loadfile", data_path, "replace")
-			return
+			local valid_c, reason_c = is_valid_media_file(data_path, MIN_VALID_MEDIA_BYTES)
+			if valid_c then
+				meta.last_access = os.time()
+				write_cache_meta(meta_path, meta)
+				local _, fn = get_canonical_key(url)
+				local skey, season, ep = parse_series_info(fn ~= "" and fn or url)
+				prune_obsolete_series_cache(skey, season, ep, cache_key)
+				local_path_to_url[data_path] = url
+				mp.osd_message("▶ Playing from local cache (0 MB used)\n" .. display_title, 2.5)
+				mp.commandv("loadfile", data_path, "replace")
+				return
+			else
+				msg.warn(string.format("Removing corrupt complete cache (%s): %s", reason_c, display_title))
+				pcall(os.remove, data_path)
+				pcall(os.remove, meta_path)
+				info = nil
+				meta = nil
+			end
 		end
 
 		local resume_far_ahead = (resume_pos and resume_pos > 30)
 		local has_prefix = (info and info.is_file and info.size and info.size >= PROGRESSIVE_START_BYTES)
 
-		-- Case B: Partial cache prefix already exists and we're starting near the beginning -> resume download + play local
+		-- Case B: Partial cache prefix already exists -> verify magic bytes before resuming download + playing local
 		if has_prefix and not resume_far_ahead then
-			if meta then
-				meta.last_access = os.time()
-				write_cache_meta(meta_path, meta)
+			local valid_p, reason_p = is_valid_media_file(data_path, 64 * 1024)
+			if valid_p then
+				if meta then
+					meta.last_access = os.time()
+					write_cache_meta(meta_path, meta)
+				end
+				local_path_to_url[data_path] = url
+				start_background_cache_download(url, cache_key, data_path, meta_path)
+				mp.commandv("loadfile", data_path, "replace")
+				return
+			else
+				msg.warn(string.format("Removing corrupt partial cache (%s): %s", reason_p, display_title))
+				pcall(os.remove, data_path)
+				pcall(os.remove, meta_path)
 			end
-			local_path_to_url[data_path] = url
-			start_background_cache_download(url, cache_key, data_path, meta_path)
-			mp.commandv("loadfile", data_path, "replace")
-			return
 		end
 
 		-- Case D: First-time play from start -> download initial preroll with curl -C -, then play local growing file (zero double-download)
@@ -1962,6 +2146,7 @@ mp.register_event("playback-restart", function()
 	local path = resolve_effective_url(raw_path)
 	if is_loading_stream or is_web_url(path) then
 		playback_started_this_load = true
+		if is_web_url(path) then record_host_success(path) end
 		cancel_auto_reconnect(true)
 		stop_loading_monitor()
 		mp.commandv("script-message", "rmn-home-notice", "")
