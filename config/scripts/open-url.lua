@@ -120,6 +120,15 @@ local last_history_resume_pos = nil
 local failover_grace_timer = nil
 local health_probe_gen = 0
 local health_probe_failed_url = nil
+local failover_dispatched_for_url = nil
+
+local function dispatch_stream_failed(url)
+	if not url or url == "" then return end
+	local norm = url:gsub("[?#].*$", ""):lower()
+	if failover_dispatched_for_url == norm then return end
+	failover_dispatched_for_url = norm
+	mp.commandv("script-message", "archive-stream-failed", url)
+end
 
 -- Ensure temp cache directory exists
 local function ensure_cache_dir()
@@ -1621,6 +1630,7 @@ end
 -- Stream Position Tracker & Watch-Later Persistence
 -- ============================================================================
 local function record_current_position()
+	if not playback_started_this_load then return end
 	local path = resolve_effective_url(mp.get_property("path") or "")
 	-- If path is empty (e.g. during end-file), fall back to current_stream.url
 	if not is_web_url(path) then
@@ -1645,9 +1655,23 @@ local function record_current_position()
 	local canonical_key, filename = get_canonical_key(path)
 	if not canonical_key or canonical_key == "" then return end
 
-	local title = mp.get_property("media-title") or mp.get_property("filename") or current_stream.title or filename or canonical_key
-	if not title or title == "" or is_promo_title(title) then
-		title = (filename and filename ~= "") and filename or canonical_key
+	local existing = stream_history[canonical_key]
+	if (not dur or dur <= 0) and (not existing or not existing.duration or existing.duration <= 0) then
+		return
+	end
+
+	-- Prefer current_stream.title / clean filename over mpv media-title when path may differ
+	local mp_path = resolve_effective_url(mp.get_property("path") or "")
+	local title = nil
+	if current_stream.url == path and current_stream.title and current_stream.title ~= "" and not is_promo_title(current_stream.title) then
+		title = current_stream.title
+	elseif mp_path == path then
+		local mt = mp.get_property("media-title")
+		if mt and mt ~= "" and not is_promo_title(mt) then title = mt end
+	end
+	if not title or title == "" then
+		local clean = format_clean_title(filename)
+		title = (clean and clean ~= "") and clean or ((filename and filename ~= "") and filename or canonical_key)
 	end
 
 	local save_pos = pos
@@ -1759,7 +1783,7 @@ local function start_loading_health_probe(url)
 			if save_pos and save_pos >= 5 then
 				last_history_resume_pos = save_pos
 			end
-			mp.commandv("script-message", "archive-stream-failed", url)
+			dispatch_stream_failed(url)
 		else
 			record_host_success(url)
 		end
@@ -1904,7 +1928,7 @@ local function execute_reconnect_probe()
 				if auto_reconnect.pos and auto_reconnect.pos >= 5 then
 					last_history_resume_pos = auto_reconnect.pos
 				end
-				mp.commandv("script-message", "archive-stream-failed", auto_reconnect.url)
+				dispatch_stream_failed(auto_reconnect.url)
 			end
 			-- Still offline: retry after 2.5 seconds
 			if auto_reconnect.active and not is_shutting_down then
@@ -2005,6 +2029,7 @@ play_stream_url = function(url, target_pos)
 		cancel_auto_reconnect(true)
 	end
 	is_internal_reconnect_load = false
+	failover_dispatched_for_url = nil
 	if url ~= announced_play_path then
 		announced_play_path = nil
 	end
@@ -2108,7 +2133,7 @@ play_stream_url = function(url, target_pos)
 				if active_cache_job.failed then
 					active_cache_job.failed = false
 					stop_loading_monitor()
-					mp.commandv("script-message", "archive-stream-failed", url)
+					dispatch_stream_failed(url)
 					return
 				end
 				local cur_info = utils.file_info(data_path)
@@ -2320,7 +2345,7 @@ mp.register_event("end-file", function(event)
 				if (stream_pos or 0) >= 5 then
 					last_history_resume_pos = stream_pos
 				end
-				mp.commandv("script-message", "archive-stream-failed", stream_url)
+				dispatch_stream_failed(stream_url)
 				-- Give mirror failover a 3.0s grace window before auto-reconnecting the broken URL
 				if failover_grace_timer then failover_grace_timer:kill() end
 				failover_grace_timer = mp.add_timeout(3.0, function()
@@ -2504,7 +2529,7 @@ mp.add_periodic_timer(2.0, function()
 				cache_stall_start = nil
 				if still_opening then
 					msg.warn("Initial stream open timed out; requesting cross-provider failover: " .. tostring(current_stream.url))
-					mp.commandv("script-message", "archive-stream-failed", current_stream.url)
+					dispatch_stream_failed(current_stream.url)
 				else
 					trigger_auto_reconnect(current_stream.url, current_stream.pos, "stall_timeout")
 				end

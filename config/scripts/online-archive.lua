@@ -2336,10 +2336,14 @@ mp.register_script_message("archive-fetch-episodes", function(idx_str, season_st
 	fetch_and_open_episodes(idx, s_num, folder)
 end)
 
+local failover_attempted_urls = {}
+local failover_in_progress = false
+
 mp.register_script_message("archive-play-episode", function(idx_str)
 	local idx = tonumber(idx_str)
 	if not idx or not current_episodes or not current_episodes[idx] then return end
 	failover_attempted_urls = {}
+	failover_in_progress = false
 	mp.commandv("script-message-to", "uosc", "close-menu")
 
 	local ep_sel = current_episodes[idx]
@@ -2378,6 +2382,7 @@ mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
 	failover_attempted_urls = {}
+	failover_in_progress = false
 	mp.commandv("script-message-to", "uosc", "close-menu")
 	notify_info("⟳ Loading stream...")
 	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
@@ -2390,7 +2395,7 @@ mp.register_script_message("archive-play-url", function(...)
 	mp.commandv("script-message", "open-url-load", url)
 end)
 
-local failover_attempted_urls = {}
+local failover_in_progress_unused = nil -- hoisted above archive-play-episode
 
 local function infer_play_ctx_from_url(url)
 	if not url or not url:match("^https?://") then return nil end
@@ -2477,6 +2482,7 @@ end
 
 attempt_cross_provider_failover = function(failed_url)
 	local function failover_exhausted(reason_msg)
+		failover_in_progress = false
 		mp.commandv("script-message", "open-url-stop-loading")
 		notify_warn(reason_msg or "Stream link is broken or unavailable on all sources")
 	end
@@ -2527,6 +2533,7 @@ attempt_cross_provider_failover = function(failed_url)
 			on_all_failed()
 			return
 		end
+		local dead_hosts = {}
 		local function probe_i(i)
 			if i > #ordered then
 				on_all_failed()
@@ -2534,6 +2541,12 @@ attempt_cross_provider_failover = function(failed_url)
 			end
 			local entry_c = ordered[i]
 			local best = entry_c.item
+			local cand_host = (best.url:match("^https?://([^/:?#]+)") or ""):lower()
+			if cand_host ~= "" and dead_hosts[cand_host] then
+				msg.info("Skipping failover candidate on already-dead host: " .. cand_host)
+				probe_i(i + 1)
+				return
+			end
 			failover_attempted_urls[best.url] = true
 			mp.command_native_async({
 				name = "subprocess",
@@ -2543,18 +2556,23 @@ attempt_cross_provider_failover = function(failed_url)
 				args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "3", "--max-time", "5", "-A", USER_AGENT, best.url },
 			}, function(ok, res)
 				local head_ok, code, reason = false, 0, "Connection failed"
-				if ok and res and res.status == 0 then
+				local transport_err = (not ok) or (not res) or (res.status ~= 0)
+				if not transport_err then
 					head_ok, code, reason = parse_last_head_ok(res.stdout)
 				elseif res and res.stderr then
 					reason = res.stderr:match("^[^\r\n]+") or reason
 				end
 				if head_ok then
+					failover_in_progress = false
 					ctx.url = best.url
 					ctx.provider = provider_tag
 					msg.info(string.format("Silent failover succeeded (%s verified HTTP %d): %s (%s • %s, exact=%s)", provider_tag, code, tostring(ctx.title), tostring(best.quality), tostring(best.audio), tostring(entry_c.exact_q)))
 					notify_info(string.format("⟳ Switched to backup (%s • %s)", tostring(best.quality or "Video"), tostring(best.audio or "SUB")))
 					mp.commandv("script-message", "open-url-load", best.url)
 					return
+				end
+				if transport_err and cand_host ~= "" then
+					dead_hosts[cand_host] = true
 				end
 				msg.warn(string.format("Failover candidate rejected (%s) [%s]: %s", tostring(reason), provider_tag, tostring(best.url)))
 				probe_i(i + 1)
@@ -2563,90 +2581,10 @@ attempt_cross_provider_failover = function(failed_url)
 		probe_i(1)
 	end
 
-	-- DonyayeSerial -> Film2Media silent failover (with quality & episode matching + live verification)
-	if ctx.provider == "donyayeserial" and not ctx.tried_f2m then
-		ctx.tried_f2m = true
-		local q_text = ctx.title
-		if not ctx.is_series and ctx.year and ctx.year > 0 then
-			q_text = ctx.title .. " " .. tostring(ctx.year)
-		end
-		msg.info("Silent failover: trying secondary source for " .. ctx.title)
-		notify_info("⟳ Trying alternate source for " .. ctx.title .. "...")
-
-		local encoded = url_encode(q_text)
-		local function try_f2m_search(idx)
-			if idx > #f2m_mirrors then
-				msg.warn("Silent failover: all secondary mirrors unreachable")
-				failover_exhausted("Stream link broken — all sources unreachable")
-				return
-			end
-			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
-			mp.command_native_async({
-				name = "subprocess",
-				playback_only = false,
-				capture_stdout = true,
-				capture_stderr = true,
-				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, api_url },
-			}, function(ok, res)
-				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
-					try_f2m_search(idx + 1)
-					return
-				end
-				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
-				if not parsed_ok or type(data) ~= "table" or #data == 0 then
-					msg.info("Silent failover: no matching entry found on secondary source for " .. ctx.title)
-					failover_exhausted("Stream link is broken or unavailable on all sources")
-					return
-				end
-				-- STRICT match required: NEVER fall back to a random movie/series!
-				local chosen = nil
-				for _, row in ipairs(data) do
-					if type(row) == "table" and row.url and row.title then
-						local is_s = (row.subtype == "series")
-						if is_s == ctx.is_series then
-							local ct, cy = extract_display_title(row.title)
-							if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
-								chosen = row
-								break
-							end
-						end
-					end
-				end
-				if not chosen then
-					msg.info("Silent failover: no strict title match on secondary source for " .. tostring(ctx.title))
-					failover_exhausted("Stream link unavailable for " .. tostring(ctx.title))
-					return
-				end
-
-				mp.command_native_async({
-					name = "subprocess",
-					playback_only = false,
-					capture_stdout = true,
-					capture_stderr = true,
-					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, chosen.url },
-				}, function(ok2, res2)
-					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then
-						failover_exhausted("Stream link is broken or unavailable on all sources")
-						return
-					end
-					local links = parse_f2m_media_links(res2.stdout)
-					local ordered = rank_candidates(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode, 6)
-					probe_and_play_candidates(ordered, "film2media", function()
-						msg.info("Silent failover: no verified compatible stream found on secondary source")
-						failover_exhausted("Stream link is broken or unavailable on all sources")
-					end)
-				end)
-			end)
-		end
-		try_f2m_search(1)
-		return
-	end
-
-	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching + live verification)
-	if ctx.provider == "film2media" and not ctx.tried_donyaye then
-		ctx.tried_donyaye = true
+	-- Reusable DonyayeSerial catalog failover (works for BOTH F2M->DS AND DS alternate quality/version fallback)
+	local function try_donyaye_catalog_failover(on_exhausted)
 		if #catalog == 0 then
-			failover_exhausted("Stream link is broken or unavailable on all sources")
+			on_exhausted("Stream link is broken or unavailable on all sources")
 			return
 		end
 		local matches = search_catalog(ctx.title, 8)
@@ -2659,13 +2597,13 @@ attempt_cross_provider_failover = function(failed_url)
 		end
 		if not picked then
 			msg.info("Silent failover: no strict catalog match for " .. tostring(ctx.title))
-			failover_exhausted("Stream link unavailable for " .. tostring(ctx.title))
+			on_exhausted("Stream link unavailable for " .. tostring(ctx.title))
 			return
 		end
 		local entry = catalog[picked]
 		local slice = read_detail_slice(entry.detail_pos)
 		if not slice then
-			failover_exhausted("Stream link is broken or unavailable on all sources")
+			on_exhausted("Stream link is broken or unavailable on all sources")
 			return
 		end
 
@@ -2674,14 +2612,14 @@ attempt_cross_provider_failover = function(failed_url)
 			local cand = {}
 			for _, l in ipairs(mlinks) do
 				local u = l.file or l.url
-				if u and u ~= "" and not failover_attempted_urls[u] then
+				if u and u ~= "" and not failover_attempted_urls[u] and not failover_attempted_urls[u:gsub("[?#].*$", ""):lower()] then
 					local q, a = extract_quality_audio((l.label or "") .. " " .. (l.quality or "") .. " " .. (l.version or "") .. " " .. u)
 					cand[#cand + 1] = { url = u, quality = q, audio = a }
 				end
 			end
 			local ordered = rank_candidates(cand, ctx.quality, ctx.audio, false, nil, nil, 6)
 			probe_and_play_candidates(ordered, "donyayeserial", function()
-				failover_exhausted("Stream link is broken or unavailable on all sources")
+				on_exhausted("Stream link is broken or unavailable on all sources")
 			end)
 		else
 			-- Auto-locate matching SxxEyy in DonyayeSerial season folders before falling back to UI picker
@@ -2696,6 +2634,7 @@ attempt_cross_provider_failover = function(failed_url)
 				end
 				local function try_folder(fi)
 					if fi > #cand_folders then
+						failover_in_progress = false
 						msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
 						notify_warn("Primary link failed — pick backup source for " .. ctx.title)
 						open_series_seasons(picked)
@@ -2732,11 +2671,115 @@ attempt_cross_provider_failover = function(failed_url)
 				end
 				try_folder(1)
 			else
+				failover_in_progress = false
 				msg.info("Silent failover: opening alternate series selector for " .. ctx.title)
 				notify_warn("Primary link failed — pick backup source for " .. ctx.title)
 				open_series_seasons(picked)
 			end
 		end
+	end
+
+	-- DonyayeSerial -> Film2Media silent failover (and if F2M is dead, fall back to DS alternate versions like Dubbed!)
+	if ctx.provider == "donyayeserial" and not ctx.tried_f2m then
+		ctx.tried_f2m = true
+		local q_text = ctx.title
+		if not ctx.is_series and ctx.year and ctx.year > 0 then
+			q_text = ctx.title .. " " .. tostring(ctx.year)
+		end
+		msg.info("Silent failover: trying secondary source for " .. ctx.title)
+		notify_info("⟳ Trying alternate source for " .. ctx.title .. "...")
+
+		local function fallback_to_ds_alts(reason)
+			if not ctx.tried_donyaye_alts then
+				ctx.tried_donyaye_alts = true
+				msg.info("Secondary source exhausted; trying alternate quality/version on DonyayeSerial for " .. tostring(ctx.title))
+				try_donyaye_catalog_failover(failover_exhausted)
+			else
+				failover_exhausted(reason)
+			end
+		end
+
+		local encoded = url_encode(q_text)
+		local function try_f2m_search(idx)
+			if idx > #f2m_mirrors then
+				msg.warn("Silent failover: all secondary mirrors unreachable")
+				fallback_to_ds_alts("Stream link broken — all sources unreachable")
+				return
+			end
+			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+					try_f2m_search(idx + 1)
+					return
+				end
+				local parsed_ok, data = pcall(utils.parse_json, res.stdout)
+				if not parsed_ok or type(data) ~= "table" or #data == 0 then
+					msg.info("Silent failover: no matching entry found on secondary source for " .. ctx.title)
+					fallback_to_ds_alts("Stream link is broken or unavailable on all sources")
+					return
+				end
+				-- STRICT match required: NEVER fall back to a random movie/series!
+				local chosen = nil
+				for _, row in ipairs(data) do
+					if type(row) == "table" and row.url and row.title then
+						local is_s = (row.subtype == "series")
+						if is_s == ctx.is_series then
+							local ct, cy = extract_display_title(row.title)
+							if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
+								chosen = row
+								break
+							end
+						end
+					end
+				end
+				if not chosen then
+					msg.info("Silent failover: no strict title match on secondary source for " .. tostring(ctx.title))
+					fallback_to_ds_alts("Stream link unavailable for " .. tostring(ctx.title))
+					return
+				end
+
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, chosen.url },
+				}, function(ok2, res2)
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then
+						fallback_to_ds_alts("Stream link is broken or unavailable on all sources")
+						return
+					end
+					local links = parse_f2m_media_links(res2.stdout)
+					local ordered = rank_candidates(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode, 6)
+					probe_and_play_candidates(ordered, "film2media", function()
+						msg.info("Silent failover: no verified compatible stream found on secondary source")
+						fallback_to_ds_alts("Stream link is broken or unavailable on all sources")
+					end)
+				end)
+			end)
+		end
+		try_f2m_search(1)
+		return
+	end
+
+	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching + live verification)
+	if ctx.provider == "film2media" and not ctx.tried_donyaye then
+		ctx.tried_donyaye = true
+		ctx.tried_donyaye_alts = true
+		try_donyaye_catalog_failover(failover_exhausted)
+		return
+	end
+
+	-- Remaining DonyayeSerial alternate versions (e.g. Dubbed when SoftSub 404 & F2M already tried)
+	if ctx.provider == "donyayeserial" and not ctx.tried_donyaye_alts then
+		ctx.tried_donyaye_alts = true
+		try_donyaye_catalog_failover(failover_exhausted)
 		return
 	end
 
@@ -2790,6 +2833,7 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 		}, function(ok, res)
 			local head_ok = ok and res and res.status == 0 and parse_last_head_ok(res.stdout)
 			if head_ok then
+				failover_in_progress = false
 				msg.info("DonyayeSerial host failover succeeded: " .. cand)
 				notify_info("⟳ Switching to backup mirror...")
 				mp.commandv("script-message", "open-url-load", cand)
@@ -2804,6 +2848,12 @@ end
 mp.register_script_message("archive-stream-failed", function(...)
 	local failed_url = table.concat({...}, " ")
 	if failed_url == "" then return end
+	local norm = failed_url:gsub("[?#].*$", ""):lower()
+	if failover_in_progress then
+		msg.debug("Ignoring duplicate archive-stream-failed while failover is active: " .. failed_url)
+		return
+	end
+	failover_in_progress = true
 	failover_attempted_urls[failed_url] = true
 	try_donyaye_host_failover(failed_url, function()
 		attempt_cross_provider_failover(failed_url)

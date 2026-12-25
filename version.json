@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.0",
-  "version_code": 360,
+  "version": "3.6.1",
+  "version_code": 361,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Feat: Complete v3.6.0 resilience hardening — reject fake <5MB placeholders & text/html 200 responses, per-host circuit breaker (10m cooldown), bidirectional verified failover for movies AND series, TLS mismatch fast-fail, magic-bytes local cache validation, dual-source next-episode & next-season lookup, jsDelivr CDN mirror for archive-sources.json, generic HTML link fallback, and atomic JSON writes with .bak recovery.",
+  "changelog": "Fix: Prevent stale title/duration=0 history corruption on failed loads, deduplicate concurrent archive-stream-failed dispatches, skip remaining candidates on an already-dead host during failover, and add DonyayeSerial alternate quality/version fallback (e.g. Dubbed when SoftSub is 404 and Film2Media is unreachable).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
