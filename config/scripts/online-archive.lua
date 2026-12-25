@@ -31,6 +31,7 @@ local DEFAULT_DONYAYE_MIRRORS = {
 }
 local DEFAULT_F2M_MIRRORS = {
 	"https://www.myfilm2mx.top",
+	"https://www.novigrad.top",
 	"https://www.f2medx.top",
 }
 local ARCHIVE_TTL_SEC = 86400 -- 24 hours

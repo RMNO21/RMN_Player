@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.3.1",
-  "version_code": 331,
-  "release_date": "2026-12-25",
+  "version": "3.3.2",
+  "version_code": 332,
+  "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Prevent cross-provider failover from ever playing a wrong movie/series (strict title + year match with UK/US spelling normalization); pass immutable direct URLs instead of mutable indices in search results to eliminate click race conditions.",
+  "changelog": "Chore: Add verified free direct-stream mirror https://www.novigrad.top alongside myfilm2mx.top (primary, fastest) and f2medx.top with automatic failover.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
