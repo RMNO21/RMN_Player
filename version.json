@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.4.1",
-  "version_code": 341,
+  "version": "3.4.2",
+  "version_code": 342,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Add farsi-servicesapi.icu DonyayeSerial mirror, auto-refresh stale (>24h) 10_thous.js & archive-sources.json silently on startup, and add instant DonyayeSerial host-swap failover before cross-provider fallback.",
+  "changelog": "Fix: Raise initial stream-open stall watchdog from 12s to 35s so slow TLS CDNs (abrtech -> pebblecdn) finish opening MKV files instead of looping, and escalate stalled initial opens to cross-provider failover.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

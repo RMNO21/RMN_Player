@@ -2216,15 +2216,25 @@ mp.add_periodic_timer(2.0, function()
 	if (is_paused_for_cache or is_core_idle) and not is_user_paused then
 		local buf_pct = mp.get_property_number("buffering-progress", 0)
 		local speed = mp.get_property_number("cache-speed", 0)
+		local time_pos = mp.get_property_number("time-pos", nil)
+		local still_opening = is_loading_stream or (time_pos == nil)
+		-- Slow TLS CDNs (e.g. abrtech -> pebblecdn) need 3x handshakes during MKV open;
+		-- allow 35s before timing out initial open so we don't kill a valid connection in a loop.
+		local stall_limit = still_opening and 35 or 15
 
 		if not cache_stall_start then
 			cache_stall_start = mp.get_time()
 		else
 			local stalled_sec = mp.get_time() - cache_stall_start
-			if stalled_sec > 12 and speed <= 0 and buf_pct <= 0 then
-				msg.warn(string.format("Stream download stalled for %.1fs (speed=%d, buf=%d%%). Triggering auto-reconnect...", stalled_sec, speed, buf_pct))
+			if stalled_sec > stall_limit and speed <= 0 and buf_pct <= 0 then
+				msg.warn(string.format("Stream download stalled for %.1fs (opening=%s, speed=%d, buf=%d%%).", stalled_sec, tostring(still_opening), speed, buf_pct))
 				cache_stall_start = nil
-				trigger_auto_reconnect(current_stream.url, current_stream.pos, "stall_timeout")
+				if still_opening then
+					msg.warn("Initial stream open timed out; requesting cross-provider failover: " .. tostring(current_stream.url))
+					mp.commandv("script-message", "archive-stream-failed", current_stream.url)
+				else
+					trigger_auto_reconnect(current_stream.url, current_stream.pos, "stall_timeout")
+				end
 			end
 		end
 	else
