@@ -102,7 +102,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.7.0"
+local app_version = "3.7.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -346,14 +346,9 @@ local function start_poster_job(job)
         return ok_mv == true and is_poster_cached(bgra_path)
     end
 
-    mp.command_native_async({
-        name = "subprocess",
-        playback_only = false,
-        capture_stderr = false,
-        args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
-    }, function(ok, res)
+    local function convert_downloaded_image()
         local img_info = utils.file_info(tmp_img)
-        if not ok or not res or res.status ~= 0 or not img_info or (img_info.size or 0) < 500 then
+        if not img_info or (img_info.size or 0) < 500 then
             finalize_poster_job(key, false, tmp_img, tmp_bgra)
             return
         end
@@ -403,6 +398,52 @@ $dst.UnlockBits($data); $dst.Dispose()
                 finalize_poster_job(key, false, tmp_img, tmp_bgra)
             end
         end)
+    end
+
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stderr = false,
+        args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
+    }, function(ok, res)
+        local img_info = utils.file_info(tmp_img)
+        if ok and res and res.status == 0 and img_info and (img_info.size or 0) >= 500 then
+            convert_downloaded_image()
+            return
+        end
+        -- Fallback for brand-new IMDb IDs not yet indexed on Metahub CDN
+        local imdb_id = poster_url:match("metahub%.space/poster/[^/]+/(tt%d+)/img")
+        if imdb_id then
+            mp.command_native_async({
+                name = "subprocess",
+                playback_only = false,
+                capture_stdout = true,
+                capture_stderr = false,
+                args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "8", "-A", "Mozilla/5.0",
+                    "https://v3.sg.media-imdb.com/suggestion/x/" .. imdb_id .. ".json" },
+            }, function(ok_j, res_j)
+                local raw_url = ok_j and res_j and res_j.status == 0 and res_j.stdout and res_j.stdout:match('"imageUrl"%s*:%s*"(https?://[^"]+)"')
+                if not raw_url then
+                    finalize_poster_job(key, false, tmp_img, tmp_bgra)
+                    return
+                end
+                local thumb_url = raw_url:gsub("%._V1_%.", "._V1_UX300_.")
+                mp.command_native_async({
+                    name = "subprocess",
+                    playback_only = false,
+                    capture_stderr = false,
+                    args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, thumb_url },
+                }, function(ok_f, res_f)
+                    if ok_f and res_f and res_f.status == 0 then
+                        convert_downloaded_image()
+                    else
+                        finalize_poster_job(key, false, tmp_img, tmp_bgra)
+                    end
+                end)
+            end)
+            return
+        end
+        finalize_poster_job(key, false, tmp_img, tmp_bgra)
     end)
 end
 

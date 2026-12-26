@@ -3208,12 +3208,15 @@ write_top_rated_cache = function()
 	local pool = {}
 	for idx, entry in ipairs(catalog) do
 		if (entry.rating or 0) >= 7.8 and (entry.rating or 0) <= 10.0 and (entry.votes or 0) >= 10000 and (entry.year or 0) >= 2015 then
+			local imdb_id = (type(entry.imdb) == "string" and entry.imdb:match("^tt%d+$")) and entry.imdb or nil
 			pool[#pool + 1] = {
 				idx = idx,
+				imdb = imdb_id,
 				title = entry.title,
 				year = entry.year or 0,
 				rating = entry.rating or 0,
 				subtype = (entry.type == "series") and "series" or "movie",
+				poster = imdb_id and ("https://live.metahub.space/poster/small/" .. imdb_id .. "/img") or "",
 			}
 		end
 	end
@@ -3228,8 +3231,13 @@ write_top_rated_cache = function()
 	ensure_archive_dir()
 	local ok, s = pcall(utils.format_json, top)
 	if ok and s then
-		local f = io.open(top_rated_cache_file, "w")
-		if f then f:write(s); f:close() end
+		local tmp_t = top_rated_cache_file .. ".tmp"
+		local f = io.open(tmp_t, "w")
+		if f then
+			f:write(s)
+			f:close()
+			safe_replace_file(tmp_t, top_rated_cache_file)
+		end
 	end
 end
 
