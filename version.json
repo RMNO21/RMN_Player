@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.14.0",
-  "version_code": 3140,
+  "version": "3.15.0",
+  "version_code": 3150,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add Subf2m.co as a second open subtitle provider alongside OpenSubtitles (with strict SxxEyy validation & cross-platform ZIP extraction), enabling fresh 2026 Persian releases such as Yellowjackets S04E01.",
+  "changelog": "Add zero-server-cost invite-only Watch Together (watch-together.lua): Host creates a 60-bit random invite code and controls play/pause/seek/speed/stream link; Guest pastes code and strictly follows Host until leaving. Uses configurable HTTPS relay (default: ntfy.sh) via curl.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

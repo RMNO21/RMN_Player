@@ -1263,6 +1263,25 @@ function create_default_menu_items()
 			},
 		},
 		{
+			title = t('Watch Together'),
+			hint = (function()
+				local r = get_rmn_str('user-data/rmn/wt-role', 'off')
+				local c = get_rmn_str('user-data/rmn/wt-code', '')
+				if r == 'host' then return 'HOST • ' .. c end
+				if r == 'guest' then return 'GUEST • ' .. c end
+				return t('Off')
+			end)(),
+			icon = 'groups',
+			items = {
+				{title = t('Start Hosting (Create Invite Code)'), icon = 'person_add', value = 'script-message wt-host-start'},
+				{title = t('Copy Invite Code'), icon = 'content_copy', value = 'script-message wt-copy-code', active = (get_rmn_str('user-data/rmn/wt-role', 'off') == 'host')},
+				{title = t('Share Current Stream Link'), icon = 'share', value = 'script-message wt-share-media', separator = true},
+				{title = t('Join Room (Paste Code from Clipboard)'), icon = 'login', value = 'script-message wt-join-clipboard'},
+				{title = t('Open Stream Shared by Host'), icon = 'play_arrow', value = 'script-message wt-open-shared-media', active = (get_rmn_str('user-data/rmn/wt-has-pending-media', 'no') == 'yes'), separator = true},
+				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off')},
+			},
+		},
+		{
 			title = t('Power, Sleep & Updates'),
 			hint = 'Shift+U',
 			icon = 'power_settings_new',
