@@ -37,7 +37,178 @@ local state = {
     tone_mapping = "auto",       -- "auto" | "spline" | "bt.2390" | "mobius" | "reinhard"
     gamma_mode = "dark",         -- "dark" | "normal" | "daylight"
     icc_auto = false,
+    anime_mode = "auto",         -- "auto" | "on" | "off"
 }
+
+local anime_cache_file = config_dir .. "/archive_cache/anime_detect_cache.json"
+local anime_cache = {}
+local anime_detected_current = false
+local anime_inflight = {}
+
+local function load_anime_cache()
+    local f = io.open(anime_cache_file, "r")
+    if not f then return end
+    local raw = f:read("*a")
+    f:close()
+    local ok, data = pcall(utils.parse_json, raw or "")
+    if ok and type(data) == "table" then anime_cache = data end
+end
+
+local function save_anime_cache()
+    local ok, s = pcall(utils.format_json, anime_cache)
+    if ok and s then
+        local f = io.open(anime_cache_file, "w")
+        if f then f:write(s); f:close() end
+    end
+end
+
+local function norm_anime_title(s)
+    if not s or s == "" then return "" end
+    return (s:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or "")
+end
+
+local function extract_clean_media_title()
+    local raw = mp.get_property("media-title") or mp.get_property("filename/no-ext") or ""
+    -- Strip URL path / extension
+    raw = raw:gsub("[?#].*$", ""):gsub(".*[/\\]", ""):gsub("%.[%w]+$", "")
+    raw = raw:gsub("[%._]+", " ")
+    -- Cut season/episode or quality/release suffixes
+    raw = raw:gsub("%s+[sS]%d+[eE][pP]?%d+.*$", "")
+             :gsub("%s+[sS]%d+%s*$", "")
+             :gsub("%s+%d%d%d%d?[pP].*$", "")
+             :gsub("%s+19%d%d.*$", "")
+             :gsub("%s+20%d%d.*$", "")
+             :gsub("^%[[^%]]+%]%s*", "")
+             :gsub("%s+%-%s+%d+.*$", "")
+    return (raw:match("^%s*(.-)%s*$") or "")
+end
+
+local function has_anime_release_tag()
+    local fn = (mp.get_property("filename") or ""):lower()
+    for _, tag in ipairs({ "subsplease", "erai%-raws", "horriblesubs", "judas", "yameii", "nyaa", "asw", "ember" }) do
+        if fn:find("%[" .. tag) or fn:find("%(" .. tag) or fn:find(tag) then
+            return true
+        end
+    end
+    return false
+end
+
+local function apply_anime_shader_state(show_osd)
+    local should_on = false
+    local label = "Off"
+    if state.low_battery_mode then
+        should_on = false
+        label = "Off (Low Battery)"
+    elseif state.anime_mode == "on" then
+        should_on = true
+        label = "ON (Forced)"
+    elseif state.anime_mode == "off" then
+        should_on = false
+        label = "Off"
+    else
+        should_on = anime_detected_current
+        label = should_on and "Auto (ON — Anime detected)" or "Auto (Off — Live-action)"
+    end
+    mp.set_property("user-data/rmn/anime-active", should_on and "yes" or "no")
+
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    local kept = {}
+    for _, sh in ipairs(cur) do
+        local lo = tostring(sh):lower()
+        if not lo:find("anime%-crisp%.glsl") then
+            kept[#kept + 1] = sh
+        end
+    end
+    if should_on then
+        kept[#kept + 1] = "~~/shaders/anime-crisp.glsl"
+    end
+    mp.set_property_native("glsl-shaders", kept)
+    if show_osd then mp.osd_message("Anime Enhance: " .. label, 2.2) end
+end
+
+local function detect_anime_and_apply()
+    anime_detected_current = false
+    if state.anime_mode ~= "auto" or state.low_battery_mode then
+        apply_anime_shader_state(false)
+        return
+    end
+    local title = extract_clean_media_title()
+    local nt = norm_anime_title(title)
+    if #nt < 2 then
+        apply_anime_shader_state(false)
+        return
+    end
+
+    -- Instant positive on unmistakable anime fansub release tags
+    if has_anime_release_tag() then
+        anime_cache[nt] = true
+        anime_detected_current = true
+        apply_anime_shader_state(false)
+        return
+    end
+
+    -- Cached result (0 network cost on episode 2..N)
+    if anime_cache[nt] ~= nil then
+        anime_detected_current = (anime_cache[nt] == true)
+        apply_anime_shader_state(false)
+        return
+    end
+
+    if anime_inflight[nt] then return end
+    anime_inflight[nt] = true
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local payload = utils.format_json({
+        query = "query($s:String){Media(search:$s,type:ANIME){title{romaji english} format}}",
+        variables = { s = title },
+    })
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = false,
+        args = {
+            curl_bin, "-g", "-s", "-L", "-k", "--connect-timeout", "4", "--max-time", "7",
+            "-X", "POST", "https://graphql.anilist.co",
+            "-H", "Content-Type: application/json",
+            "-d", payload,
+        },
+    }, function(ok, res)
+        anime_inflight[nt] = nil
+        local is_anime = false
+        if ok and res and res.status == 0 and res.stdout and res.stdout ~= "" then
+            local pok, d = pcall(utils.parse_json, res.stdout)
+            local media = pok and type(d) == "table" and d.data and d.data.Media
+            if type(media) == "table" and type(media.title) == "table" then
+                local rom = norm_anime_title(media.title.romaji or "")
+                local eng = norm_anime_title(media.title.english or "")
+                if (rom ~= "" and rom == nt) or (eng ~= "" and eng == nt) then
+                    is_anime = true
+                end
+            end
+        end
+        anime_cache[nt] = is_anime
+        save_anime_cache()
+        if norm_anime_title(extract_clean_media_title()) == nt then
+            anime_detected_current = is_anime
+            apply_anime_shader_state(false)
+            if is_anime then
+                msg.info("AniList detected ANIME: " .. title .. " — anime-crisp.glsl enabled")
+            end
+        end
+    end)
+end
+
+local function apply_anime_mode(mode, show_osd)
+    if mode ~= "auto" and mode ~= "on" and mode ~= "off" then mode = "auto" end
+    state.anime_mode = mode
+    mp.set_property("user-data/rmn/anime-mode", mode)
+    if mode == "auto" then
+        detect_anime_and_apply()
+        if show_osd then mp.osd_message("Anime Enhance: Auto (AniList)", 2) end
+    else
+        apply_anime_shader_state(show_osd)
+    end
+end
 
 local STUDIO_AF = "lavfi=[highpass=f=45,equalizer=f=450:width_type=q:width=1.2:g=-1.5,equalizer=f=3000:width_type=q:width=1.0:g=2.0,equalizer=f=10000:width_type=q:width=0.8:g=1.5,alimiter=level_in=1:level_out=1:limit=0.99:attack=5:release=50:asc=0]"
 local NIGHT_AF  = "lavfi=[highpass=f=80,acompressor=threshold=-24dB:ratio=4:attack=5:release=50,equalizer=f=2800:width_type=q:width=1.0:g=3.5,alimiter=limit=0.95]"
@@ -277,6 +448,9 @@ local function load_settings()
         end
         if type(data.icc_auto) == "boolean" then
             state.icc_auto = data.icc_auto
+        end
+        if data.anime_mode == "auto" or data.anime_mode == "on" or data.anime_mode == "off" then
+            state.anime_mode = data.anime_mode
         end
     end
 end
@@ -563,10 +737,20 @@ mp.register_script_message("toggle-icc-auto", function()
     save_settings()
 end)
 
+mp.register_script_message("set-anime-mode", function(mode)
+    apply_anime_mode(mode, true)
+    save_settings()
+end)
+
 mp.register_event("file-loaded", function()
     mp.add_timeout(0.25, function()
         if state.sharpen_mode == "auto" then
             apply_sharpen_mode("auto", false)
+        end
+        if state.anime_mode == "auto" then
+            detect_anime_and_apply()
+        else
+            apply_anime_shader_state(false)
         end
     end)
 end)
@@ -577,6 +761,7 @@ end)
 
 -- Initialize on startup
 load_settings()
+load_anime_cache()
 apply_video_preset(state.video_preset, false)
 apply_audio_preset(state.audio_preset, false)
 apply_sharpen_mode(state.sharpen_mode, false)
@@ -584,6 +769,8 @@ apply_deband_level(state.deband_level, false)
 apply_tone_mapping(state.tone_mapping, false)
 apply_gamma_mode(state.gamma_mode, false)
 apply_icc_auto(state.icc_auto, false)
+mp.set_property("user-data/rmn/anime-mode", state.anime_mode)
+apply_anime_shader_state(false)
 if state.low_battery_mode then
     mp.add_timeout(0.3, function()
         apply_low_battery_mode(true, false, true)

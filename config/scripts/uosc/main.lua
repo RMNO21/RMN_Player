@@ -974,6 +974,9 @@ function create_default_menu_items()
 	local cur_gamma_mode = get_rmn_str('user-data/rmn/gamma-mode', 'dark')
 	local raw_icc = mp.get_property_native('user-data/rmn/icc-auto')
 	local cur_icc_auto = (raw_icc == true or raw_icc == 'yes' or raw_icc == '"yes"')
+	local cur_anime_mode = get_rmn_str('user-data/rmn/anime-mode', 'auto')
+	local raw_aa = mp.get_property_native('user-data/rmn/anime-active')
+	local cur_anime_active = (raw_aa == true or raw_aa == 'yes' or raw_aa == '"yes"')
 	local raw_lb = mp.get_property_native('user-data/rmn/low-battery')
 	local cur_low_battery = (raw_lb == true or raw_lb == 'yes' or raw_lb == '"yes"')
 	local video_preset_labels = {
@@ -1002,6 +1005,11 @@ function create_default_menu_items()
 		dark = t('Dark Room'),
 		normal = t('Normal'),
 		daylight = t('Daylight'),
+	}
+	local anime_labels = {
+		auto = cur_anime_active and t('Auto (ON)') or t('Auto'),
+		on = t('On'),
+		off = t('Off'),
 	}
 	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
 	local cur_speed = mp.get_property_number('speed', 1.0) or 1.0
@@ -1077,7 +1085,18 @@ function create_default_menu_items()
 						{title = (cur_tone_mapping == 'reinhard' and '● ' or '') .. 'Reinhard', hint = (cur_tone_mapping == 'reinhard' and 'ACTIVE • ' or '') .. t('Soft contrast'), value = 'script-message set-tone-mapping reinhard', active = (cur_tone_mapping == 'reinhard')},
 					},
 				},
-				{title = t('Color Management (ICC)'), hint = cur_icc_auto and 'ON' or 'OFF', icon = 'palette', value = 'script-message toggle-icc-auto', active = cur_icc_auto, separator = true},
+				{title = t('Color Management (ICC)'), hint = cur_icc_auto and 'ON' or 'OFF', icon = 'palette', value = 'script-message toggle-icc-auto', active = cur_icc_auto},
+				{
+					title = t('Anime Enhance'),
+					hint = anime_labels[cur_anime_mode] or t('Auto'),
+					icon = 'animation',
+					separator = true,
+					items = {
+						{title = (cur_anime_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_anime_mode == 'auto' and 'ACTIVE • ' or '') .. (cur_anime_active and t('Anime detected') or t('AniList auto-detect')), value = 'script-message set-anime-mode auto', active = (cur_anime_mode == 'auto')},
+						{title = (cur_anime_mode == 'on' and '● ' or '') .. t('On (Force)'), hint = (cur_anime_mode == 'on' and 'ACTIVE • ' or '') .. t('Crisp cel-shaded lines'), value = 'script-message set-anime-mode on', active = (cur_anime_mode == 'on')},
+						{title = (cur_anime_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_anime_mode == 'off' and 'ACTIVE • ' or '') .. t('Never apply'), value = 'script-message set-anime-mode off', active = (cur_anime_mode == 'off')},
+					},
+				},
 				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
 				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill'},
 				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
