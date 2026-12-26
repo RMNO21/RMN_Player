@@ -959,6 +959,7 @@ end
 function create_default_menu_items()
 	return {
 		-- 1. Discovery & Quick Open
+		{title = t('Home Dashboard'), hint = 'Home', value = 'script-message rmn-go-home', icon = 'home'},
 		{title = t('Online Archive Search'), hint = '^F', value = 'script-message archive-search', icon = 'search'},
 		{title = t('Recently Played'), hint = t('Local & Online'), items = get_recent_files_items(), icon = 'history'},
 		{title = t('Open File'), hint = 'O', value = 'script-binding uosc/open-file', icon = 'folder_open', separator = true},

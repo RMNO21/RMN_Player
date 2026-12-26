@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.4",
-  "version_code": 364,
+  "version": "3.6.5",
+  "version_code": 365,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Reset force-media-title before every stream load to prevent title bleed across switches, and auto-heal/drop mismatched history entries (e.g. 'Prison Break — S02E21' pointing to 'Home.Alone.1990') automatically on startup.",
+  "changelog": "Fix: Remove #! comment from input.conf that hid the entire default uosc menu, and add Home Dashboard cleanly at the top of create_default_menu_items() in uosc/main.lua so all menu items appear again.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
