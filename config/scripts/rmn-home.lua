@@ -170,7 +170,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.19.0"
+local app_version = "3.20.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1497,8 +1497,29 @@ render = function(menu_type_override)
         { id = "nav_archive",  label = "⌕   Archive",  hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
         { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
         { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
-        { id = "nav_wt_join",  label = "⇄   Join Host", hint = "WT", active = false, fn = function() mp.commandv("script-message", "wt-join-clipboard") end },
     }
+    -- Compact Watch Together Join button pinned right above theme toggle (with live click feedback)
+    local wt_js = tostring(mp.get_property_native("user-data/rmn/wt-join-state") or "idle"):gsub('^"(.*)"$', '%1')
+    local wt_btn_lbl = "⇄  Join Room"
+    local wt_primary = false
+    if wt_js == "connecting" then
+        wt_btn_lbl = "⟳ Connecting..."
+        wt_primary = true
+    elseif wt_js == "waiting" then
+        wt_btn_lbl = "⟳ Waiting..."
+        wt_primary = true
+    elseif wt_js == "loading" then
+        wt_btn_lbl = "⟳ Loading..."
+        wt_primary = true
+    elseif wt_js == "error" then
+        wt_btn_lbl = "! No Code"
+    end
+    local wt_btn_y = wh - 124 * s
+    draw_button(out, s, "nav_wt_join_btn", 12 * s, wt_btn_y, rail_w - 24 * s, 30 * s, wt_btn_lbl, wt_primary, function()
+        set_notice("info", "⟳ Joining Watch Together room...", 12)
+        mp.commandv("script-message", "wt-join-clipboard")
+        render()
+    end, 10.5)
     -- Theme toggle button pinned neatly near the bottom of the rail
     local t_btn_y = wh - 86 * s
     local t_btn_lbl = (ui_theme == "light") and "☾  Dark UI" or "☀  Light UI"
@@ -2298,6 +2319,17 @@ end)
 mp.register_script_message("rmn-update-status", function(...)
     local txt = table.concat({...}, " ")
     update_status_text = (txt ~= "") and txt or nil
+    if active then render() end
+end)
+
+mp.register_script_message("rmn-wt-status-changed", function(st, msg_txt)
+    if st == "error" then
+        set_notice("warn", tostring(msg_txt ~= "" and msg_txt or "Copy a valid room code first"), 4.0)
+    elseif st == "connecting" or st == "waiting" or st == "loading" then
+        set_notice("info", "⟳ " .. tostring(msg_txt ~= "" and msg_txt or "Connecting..."), 15.0)
+    elseif st == "idle" and notice_level == "info" and tostring(notice_text or ""):find("Watch Together", 1, true) then
+        set_notice(nil, nil)
+    end
     if active then render() end
 end)
 

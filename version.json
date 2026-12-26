@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.19.0",
-  "version_code": 3190,
+  "version": "3.20.0",
+  "version_code": 3200,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Replace ntfy.sh (250 msg/day IP cap causing HTTP 429) with persistent TLS MQTT 3.1.1 bridge (broker.emqx.io:8883 <-> broker.hivemq.com:8883) with RETAIN=1, zero daily limits, cross-platform Python3 (Linux/macOS) and .NET SslStream (Windows) bridges, and full Co-Host Handoff sync.",
+  "changelog": "Watch Together v3.20.0: compact Dashboard Join button with live Connecting/Waiting/Loading feedback, reliable auto-play after Join, minimal top-right 2-person chat overlay (T key, 5s auto-hide, non-retained /chat MQTT topic), and RTT-based network latency compensation (PINGREQ/PINGRESP).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

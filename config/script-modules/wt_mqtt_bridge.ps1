@@ -60,8 +60,9 @@ while ($true) {
     while ($got -lt 4) { $r = $ssl.Read($ack, $got, 4 - $got); if ($r -le 0) { throw "EOF" }; $got += $r }
     if ($ack[0] -ne 0x20 -or $ack[3] -ne 0x00) { throw "Bad CONNACK" }
 
-    # SUBSCRIBE
-    $sBody = [byte[]]@(0x00, 0x01) + (Enc-Str $Topic) + [byte[]]@(0x00)
+    # SUBSCRIBE to both state topic and non-retained /chat topic
+    $chatTopic = $Topic + "/chat"
+    $sBody = [byte[]]@(0x00, 0x01) + (Enc-Str $Topic) + [byte[]]@(0x00) + (Enc-Str $chatTopic) + [byte[]]@(0x00)
     $sPkt = [byte[]]@(0x82) + (Enc-RemLen $sBody.Length) + $sBody
     $ssl.Write($sPkt, 0, $sPkt.Length); $ssl.Flush()
 
@@ -71,7 +72,11 @@ while ($true) {
     $ssl.ReadTimeout = 50
     $rx = New-Object System.Collections.Generic.List[byte]
     $tmp = New-Object byte[] 8192
-    $lastPing = [DateTime]::UtcNow
+    $pingSentAt = [DateTime]::UtcNow
+    $ping = [byte[]]@(0xC0, 0x00)
+    $ssl.Write($ping, 0, 2); $ssl.Flush()
+    $lastPing = $pingSentAt
+    $rttEwma = $null
 
     while ($true) {
       if (-not (Test-Path $OutboxPath)) { break }
@@ -89,20 +94,26 @@ while ($true) {
           foreach ($ln in ($complete -split "`n")) {
             $ln = $ln.Trim()
             if ($ln -ne '') {
-              $pBody = (Enc-Str $Topic) + $utf8.GetBytes($ln)
-              $pPkt = [byte[]]@(0x31) + (Enc-RemLen $pBody.Length) + $pBody
+              $isChat = $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"')
+              if ($isChat) {
+                $pBody = (Enc-Str $chatTopic) + $utf8.GetBytes($ln)
+                $pPkt = [byte[]]@(0x30) + (Enc-RemLen $pBody.Length) + $pBody
+              } else {
+                $pBody = (Enc-Str $Topic) + $utf8.GetBytes($ln)
+                $pPkt = [byte[]]@(0x31) + (Enc-RemLen $pBody.Length) + $pBody
+              }
               $ssl.Write($pPkt, 0, $pPkt.Length); $ssl.Flush()
-              $lastPing = [DateTime]::UtcNow
             }
           }
         }
       }
       $fs.Close()
 
-      if (([DateTime]::UtcNow - $lastPing).TotalSeconds -ge 20) {
+      if ($null -eq $pingSentAt -and ([DateTime]::UtcNow - $lastPing).TotalSeconds -ge 15) {
         $ping = [byte[]]@(0xC0, 0x00)
         $ssl.Write($ping, 0, 2); $ssl.Flush()
-        $lastPing = [DateTime]::UtcNow
+        $pingSentAt = [DateTime]::UtcNow
+        $lastPing = $pingSentAt
       }
 
       if ($tcp.Available -gt 0) {
@@ -119,7 +130,17 @@ while ($true) {
             $mult *= 128
           }
           if (-not $ok -or $rx.Count -lt ($idx + $rlen)) { break }
-          if ($ptype -eq 0x30 -and $rlen -ge 2) {
+          if ($ptype -eq 0xD0) {
+            if ($null -ne $pingSentAt) {
+              $sample = ([DateTime]::UtcNow - $pingSentAt).TotalSeconds
+              if ($sample -lt 0.005) { $sample = 0.005 }
+              if ($sample -gt 3.0) { $sample = 3.0 }
+              $pingSentAt = $null
+              if ($null -eq $rttEwma) { $rttEwma = $sample } else { $rttEwma = $rttEwma * 0.65 + $sample * 0.35 }
+              $tNow = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+              Append-Inbox ('{"event":"rtt","rtt":' + [math]::Round($rttEwma, 4) + ',"time":' + $tNow + '}')
+            }
+          } elseif ($ptype -eq 0x30 -and $rlen -ge 2) {
             $tlen = ($rx[$idx] -shl 8) + $rx[$idx + 1]
             $start = $idx + 2 + $tlen
             $mlen = $rlen - 2 - $tlen

@@ -56,9 +56,9 @@ def pkt_connect(client_id, keepalive=30):
     return b"\x10" + enc_rem_len(len(vh) + len(pl)) + vh + pl
 
 
-def pkt_subscribe(topic, pid=1):
+def pkt_subscribe_many(topics, pid=1):
     vh = struct.pack("!H", pid)
-    pl = enc_str(topic) + b"\x00"
+    pl = b"".join(enc_str(t) + b"\x00" for t in topics)
     return b"\x82" + enc_rem_len(len(vh) + len(pl)) + vh + pl
 
 
@@ -96,6 +96,7 @@ def main():
     brokers = [b.strip() for b in sys.argv[1].split(",") if b.strip()]
     port = int(sys.argv[2])
     topic = sys.argv[3]
+    chat_topic = topic + "/chat"
     outbox_path = sys.argv[4]
     inbox_path = sys.argv[5]
     client_id = sys.argv[6]
@@ -104,6 +105,7 @@ def main():
     open(inbox_path, "a").close()
     out_offset = 0
     b_idx = 0
+    rtt_ewma = None
 
     ctx = ssl.create_default_context()
 
@@ -117,7 +119,7 @@ def main():
             ack = recv_exact(sock, 4, timeout=7.0)
             if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0x00:
                 raise ConnectionError(f"Bad CONNACK: {ack.hex()}")
-            sock.sendall(pkt_subscribe(topic, pid=1))
+            sock.sendall(pkt_subscribe_many([topic, chat_topic], pid=1))
             sock.setblocking(False)
             append_inbox(inbox_path, {
                 "event": "open",
@@ -126,7 +128,9 @@ def main():
             })
 
             rx_buf = bytearray()
-            last_ping = time.monotonic()
+            ping_sent_at = time.monotonic()
+            sock.sendall(b"\xC0\x00")  # immediate initial RTT ping
+            last_ping = ping_sent_at
 
             while True:
                 # 1. Flush any queued outbound JSON lines immediately
@@ -142,15 +146,25 @@ def main():
                             for line in complete.decode("utf-8", errors="replace").splitlines():
                                 line = line.strip()
                                 if line:
-                                    sock.sendall(pkt_publish(topic, line, retain=True))
-                                    last_ping = time.monotonic()
+                                    is_chat = False
+                                    try:
+                                        obj = json.loads(line)
+                                        if isinstance(obj, dict) and obj.get("t") == "chat":
+                                            is_chat = True
+                                    except Exception:
+                                        pass
+                                    if is_chat:
+                                        sock.sendall(pkt_publish(chat_topic, line, retain=False))
+                                    else:
+                                        sock.sendall(pkt_publish(topic, line, retain=True))
                 except FileNotFoundError:
                     break
 
-                # 2. Keepalive PINGREQ every 20s
+                # 2. Keepalive + RTT PINGREQ every 15s
                 now = time.monotonic()
-                if now - last_ping >= 20.0:
+                if ping_sent_at is None and (now - last_ping >= 15.0):
                     sock.sendall(b"\xC0\x00")
+                    ping_sent_at = now
                     last_ping = now
 
                 # 3. Wait briefly for incoming MQTT packets
@@ -172,10 +186,19 @@ def main():
                         body = bytes(rx_buf[hdr_end:hdr_end + rem_len])
                         del rx_buf[:hdr_end + rem_len]
 
-                        if pkt_type == 0x30:  # PUBLISH
+                        if pkt_type == 0xD0:  # PINGRESP -> compute exact RTT!
+                            if ping_sent_at is not None:
+                                sample = max(0.005, min(3.0, time.monotonic() - ping_sent_at))
+                                ping_sent_at = None
+                                rtt_ewma = sample if rtt_ewma is None else (rtt_ewma * 0.65 + sample * 0.35)
+                                append_inbox(inbox_path, {
+                                    "event": "rtt",
+                                    "rtt": round(rtt_ewma, 4),
+                                    "time": time.time(),
+                                })
+                        elif pkt_type == 0x30:  # PUBLISH
                             tlen = struct.unpack("!H", body[:2])[0]
                             idx = 2 + tlen
-                            qos = (rx_buf[0] if False else 0)
                             if idx <= len(body):
                                 msg_text = body[idx:].decode("utf-8", errors="replace").strip()
                                 if msg_text:

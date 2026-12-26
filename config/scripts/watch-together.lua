@@ -223,6 +223,110 @@ local pending_remote_seeks = 0
 local last_remote_seek_ts = 0
 local last_remote_url = nil
 
+-- RTT ping measurement (seconds, from MQTT PINGREQ/PINGRESP)
+local my_rtt = nil
+local join_state = "idle" -- "idle" | "connecting" | "waiting" | "loading" | "error"
+local join_msg = ""
+
+-- Minimal 2-person chat overlay (top-right, 100% invisible when empty)
+local has_input, mp_input = pcall(require, "mp.input")
+local chat_overlay = mp.create_osd_overlay("ass-events")
+local chat_history = {} -- { { from = "You"|"Friend", text = "...", expires = mp.get_time()+5 } }
+local chat_input_open = false
+local chat_render_timer = nil
+
+local function set_join_status(st, text)
+    join_state = st or "idle"
+    join_msg = text or ""
+    mp.set_property("user-data/rmn/wt-join-state", join_state)
+    mp.set_property("user-data/rmn/wt-join-msg", join_msg)
+    mp.commandv("script-message", "rmn-wt-status-changed", join_state, join_msg)
+end
+
+local function ass_esc(s)
+    return (tostring(s or ""):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}"):gsub("[\r\n]+", " "))
+end
+
+local function render_chat_overlay()
+    if not active then
+        chat_overlay.data = ""
+        chat_overlay:update()
+        return
+    end
+    local now = mp.get_time() or 0
+    local visible = {}
+    if chat_input_open then
+        local start_i = math.max(1, #chat_history - 7)
+        for i = start_i, #chat_history do
+            visible[#visible + 1] = chat_history[i]
+        end
+    else
+        for i = #chat_history, 1, -1 do
+            local m = chat_history[i]
+            if m.expires and now < m.expires then
+                table.insert(visible, 1, m)
+                if #visible >= 3 then break end
+            end
+        end
+    end
+
+    if #visible == 0 then
+        chat_overlay.data = ""
+        chat_overlay:update()
+        return
+    end
+
+    local lines = {}
+    for _, m in ipairs(visible) do
+        local is_me = (m.from == "You")
+        local name_col = is_me and "&HC8A48D&" or "&H6BE68F&"
+        local prefix = is_me and "شما" or "دوست"
+        lines[#lines + 1] = string.format("{\\c%s\\b1}%s:{\\c&HF2EEEC&\\b0} %s", name_col, prefix, ass_esc(m.text))
+    end
+    local header = "{\\an9\\pos(1258,28)\\fnVazirmatn\\fs19\\bord1.2\\shad0\\1c&HF2EEEC&\\3c&H120F0E&\\3a&H35&\\4a&H60&}"
+    if chat_input_open then
+        header = header .. "{\\c&HAEA19B&\\fs15}Watch Together Chat  (Enter: send • Esc: close)\\N{\\fs19}"
+    end
+    local ow, oh = mp.get_osd_size()
+    if ow and ow > 0 and oh and oh > 0 then
+        chat_overlay.res_x = ow
+        chat_overlay.res_y = oh
+        header = string.format("{\\an9\\pos(%d,26)\\fnVazirmatn\\fs%d\\bord1.4\\shad0\\1c&HF2EEEC&\\3c&H120F0E&\\3a&H28&}",
+            math.max(200, ow - 26), math.max(16, math.floor(oh * 0.024)))
+        if chat_input_open then
+            header = header .. string.format("{\\c&HAEA19B&\\fs%d}Watch Together Chat  •  Esc to close\\N{\\fs%d}",
+                math.max(12, math.floor(oh * 0.017)), math.max(16, math.floor(oh * 0.024)))
+        end
+    end
+    chat_overlay.data = header .. table.concat(lines, "\\N")
+    chat_overlay:update()
+end
+
+local function push_chat_message(from_label, text)
+    text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" then return end
+    local now = mp.get_time() or 0
+    -- If a previous message is still visible, shorten its remaining time to max 2.5s
+    for _, m in ipairs(chat_history) do
+        if m.expires and m.expires > (now + 2.5) then
+            m.expires = now + 2.5
+        end
+    end
+    chat_history[#chat_history + 1] = { from = from_label, text = text, expires = now + 5.0 }
+    if #chat_history > 25 then
+        table.remove(chat_history, 1)
+    end
+    render_chat_overlay()
+end
+
+local function start_chat_timer()
+    if chat_render_timer then return end
+    chat_render_timer = mp.add_periodic_timer(0.35, function()
+        if not active then return end
+        render_chat_overlay()
+    end)
+end
+
 local function sync_user_data()
     local role_str = active and ((owner_pid == my_pid) and "host" or "guest") or "off"
     mp.set_property("user-data/rmn/wt-role", role_str)
@@ -232,7 +336,8 @@ local function sync_user_data()
         local pos = mp.get_property_number("time-pos", 0) or 0
         local p = mp.get_property_bool("pause", false)
         local tag = (owner_pid == my_pid) and "CTRL" or string.format("Δ%.2fs", math.abs(last_drift))
-        mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s) • %s • %s", format_code_display(room_code), tag, fmt_clock(pos), p and "⏸" or "▶"))
+        local ping_s = my_rtt and string.format(" • %dms", math.floor(my_rtt * 1000 + 0.5)) or ""
+        mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s%s) • %s • %s", format_code_display(room_code), tag, ping_s, fmt_clock(pos), p and "⏸" or "▶"))
     else
         mp.set_property("user-data/rmn/wt-status", "Off")
     end
@@ -270,10 +375,17 @@ local function stop_session(silent)
     pending_remote_seeks = 0
     last_remote_seek_ts = 0
     last_remote_url = nil
+    my_rtt = nil
+    chat_history = {}
+    chat_input_open = false
+    if chat_render_timer then chat_render_timer:kill(); chat_render_timer = nil end
+    chat_overlay.data = ""
+    chat_overlay:update()
     cleanup_bridge()
     if heartbeat_timer then heartbeat_timer:kill(); heartbeat_timer = nil end
     if broadcast_timer then broadcast_timer:kill(); broadcast_timer = nil end
     if sync_timer then sync_timer:kill(); sync_timer = nil end
+    set_join_status("idle", "")
     sync_user_data()
     if was_active and not silent then
         mp.osd_message("Watch Together: Left room", 2.0)
@@ -312,6 +424,7 @@ local function publish_local_state(reason, take_authority)
         p = paused,
         pos = math.floor(pos * 1000) / 1000,
         sp = math.floor(speed * 100) / 100,
+        rtt = my_rtt and (math.floor(my_rtt * 10000) / 10000) or nil,
         url = stream_url,
         title = title,
         ts = os.time(),
@@ -446,18 +559,25 @@ local function apply_remote_cmd(cmd)
             local cur_online = get_active_online_url()
             if cur_online ~= u and last_loaded_url ~= u then
                 last_loaded_url = u
+                set_join_status("loading", "Loading " .. tostring(cmd.title or "stream") .. "...")
                 mp.commandv("script-message", "rmn-leave-home-for-wt")
                 mp.commandv("loadfile", u, "replace")
                 mp.osd_message("Watch Together: Loading " .. tostring(cmd.title or "stream") .. "...", 2.8)
             end
         end
         if cmd.t == "state" then
-            local srv_age = 0
-            local c_ts = tonumber(cmd.ts)
-            if c_ts and cmd._rx_time and srv_clock_offset then
-                local diff = (cmd._rx_time - c_ts)
-                if diff > 0 and diff < 15 then srv_age = diff end
+            -- RTT-based one-way network latency compensation (zero client clock skew!)
+            local sender_rtt = tonumber(cmd.rtt)
+            local net_delay = 0.30 -- safe fallback before first PINGRESP
+            if sender_rtt and my_rtt then
+                net_delay = (sender_rtt + my_rtt) * 0.5
+            elseif my_rtt then
+                net_delay = my_rtt
+            elseif sender_rtt then
+                net_delay = sender_rtt
             end
+            if net_delay < 0 then net_delay = 0 elseif net_delay > 2.0 then net_delay = 2.0 end
+
             local prev_pos = remote_state and remote_state.pos or nil
             local is_seek = (cmd.r == "seek" or cmd.r == "start") or (prev_pos ~= nil and math.abs((tonumber(cmd.pos) or 0) - prev_pos) > 1.2)
             remote_state = {
@@ -465,10 +585,13 @@ local function apply_remote_cmd(cmd)
                 pos = tonumber(cmd.pos) or 0,
                 speed = tonumber(cmd.sp) or 1.0,
                 recv_time = mp.get_time() or 0,
-                srv_age = srv_age,
+                srv_age = net_delay,
                 clk = lamport,
                 pid = cmd.pid,
             }
+            if join_state == "waiting" or join_state == "connecting" then
+                set_join_status("idle", "")
+            end
             enforce_remote_state(is_seek)
         end
     end
@@ -500,15 +623,24 @@ local function tail_inbox(my_gen)
                 msg.info("Watch Together MQTT connected: " .. active_broker)
                 if owner_pid == my_pid then
                     publish_local_state("start", false)
+                else
+                    set_join_status("waiting", "Connected • Waiting for stream...")
                 end
+            elseif env.event == "rtt" and tonumber(env.rtt) then
+                my_rtt = tonumber(env.rtt)
+                sync_user_data()
             elseif env.event == "message" and type(env.message) == "string" then
                 local ok2, cmd = pcall(utils.parse_json, env.message)
                 if ok2 and type(cmd) == "table" and cmd.pid ~= my_pid then
-                    cmd._rx_time = tonumber(env.time)
-                    local b_clk = best_cmd and (tonumber(best_cmd.clk) or 0) or -1
-                    local c_clk = tonumber(cmd.clk) or 0
-                    if (not best_cmd) or c_clk > b_clk or (c_clk == b_clk and (cmd.pid or "") > (best_cmd.pid or "")) then
-                        best_cmd = cmd
+                    if cmd.t == "chat" and type(cmd.text) == "string" then
+                        push_chat_message("Friend", cmd.text)
+                    else
+                        cmd._rx_time = tonumber(env.time)
+                        local b_clk = best_cmd and (tonumber(best_cmd.clk) or 0) or -1
+                        local c_clk = tonumber(cmd.clk) or 0
+                        if (not best_cmd) or c_clk > b_clk or (c_clk == b_clk and (cmd.pid or "") > (best_cmd.pid or "")) then
+                            best_cmd = cmd
+                        end
                     end
                 end
             elseif env.event == "error" then
@@ -620,13 +752,18 @@ local function create_room(existing_code)
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
+    start_chat_timer()
     publish_local_state("start", false)
 end
 
 local function join_room(invite_code)
     local clean = normalize_code(invite_code)
     if not clean then
+        set_join_status("error", "Copy a valid room code first")
         mp.osd_message("Invalid invite code (copy room code first)", 2.8)
+        mp.add_timeout(3.0, function()
+            if not active and join_state == "error" then set_join_status("idle", "") end
+        end)
         return
     end
     stop_session(true)
@@ -636,14 +773,16 @@ local function join_room(invite_code)
     room_topic = code_to_topic(clean)
     lamport = 0
     owner_pid = nil
+    set_join_status("connecting", "Connecting to room " .. format_code_display(clean) .. "...")
     sync_user_data()
 
     local disp = format_code_display(clean)
-    mp.osd_message("Watch Together JOINED: " .. disp .. "\n(TLS Realtime sync active)", 3.5)
+    mp.osd_message("Watch Together: Connecting to " .. disp .. "...", 3.0)
     msg.info("Watch Together joined MQTT room (code=" .. disp .. ", pid=" .. my_pid .. ")")
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
+    start_chat_timer()
 end
 
 -- ============================================================================
@@ -686,7 +825,10 @@ mp.register_event("file-loaded", function()
     if not active then return end
     local cur_url = get_active_online_url()
     if cur_url and last_remote_url and cur_url == last_remote_url then
-        mp.add_timeout(0.20, function() enforce_remote_state(true) end)
+        set_join_status("idle", "")
+        -- Force remote pause/play state immediately once file loads (fixes manual Play needed!)
+        mp.add_timeout(0.15, function() enforce_remote_state(true) end)
+        mp.add_timeout(0.80, function() enforce_remote_state(false) end)
         return
     end
     if cur_url and cur_url ~= last_remote_url then
@@ -754,6 +896,54 @@ mp.register_script_message("wt-open-shared-media", function()
     else
         mp.osd_message("No stream shared yet", 2.0)
     end
+end)
+
+local function send_chat_message(text)
+    text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" or not active or not outbox_file then return end
+    local payload = {
+        t = "chat",
+        pid = my_pid,
+        text = text,
+        ts = os.time(),
+    }
+    local ok, body = pcall(utils.format_json, payload)
+    if ok and body then
+        local f = io.open(outbox_file, "a")
+        if f then
+            f:write(body .. "\n")
+            f:close()
+        end
+        push_chat_message("You", text)
+    end
+end
+
+local function open_chat_input()
+    if not active then return end
+    if not has_input or not mp_input or not mp_input.get then
+        mp.osd_message("Chat input requires mpv input module", 2.0)
+        return
+    end
+    chat_input_open = true
+    render_chat_overlay()
+    mp_input.get({
+        prompt = "Chat > ",
+        submit = function(text)
+            chat_input_open = false
+            mp_input.terminate()
+            send_chat_message(text)
+            render_chat_overlay()
+        end,
+        closed = function()
+            chat_input_open = false
+            render_chat_overlay()
+        end,
+    })
+end
+
+mp.register_script_message("wt-open-chat", open_chat_input)
+mp.register_script_message("wt-send-chat", function(...)
+    send_chat_message(table.concat({...}, " "))
 end)
 
 mp.register_script_message("wt-stop", function()

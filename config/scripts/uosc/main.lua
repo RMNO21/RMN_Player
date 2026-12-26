@@ -1272,6 +1272,7 @@ function create_default_menu_items()
 				{title = t('Share Current Stream Link'), icon = 'share', value = 'script-message wt-share-media', separator = true},
 				{title = t('Join Room (Paste Code from Clipboard)'), icon = 'login', value = 'script-message wt-join-clipboard'},
 				{title = t('Open Stream Shared by Host'), icon = 'play_arrow', value = 'script-message wt-open-shared-media', active = (get_rmn_str('user-data/rmn/wt-has-pending-media', 'no') == 'yes'), separator = true},
+				{title = t('Send Chat Message'), hint = 'T', icon = 'chat', value = 'script-message wt-open-chat'},
 				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off')},
 			},
 		},
