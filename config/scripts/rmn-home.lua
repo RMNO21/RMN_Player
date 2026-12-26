@@ -170,7 +170,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.20.0"
+local app_version = "3.20.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1498,7 +1498,7 @@ render = function(menu_type_override)
         { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
         { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
     }
-    -- Compact Watch Together Join button pinned right above theme toggle (with live click feedback)
+    -- Watch Together Join button state (rendered cleanly below Open, clear of bottom rail)
     local wt_js = tostring(mp.get_property_native("user-data/rmn/wt-join-state") or "idle"):gsub('^"(.*)"$', '%1')
     local wt_btn_lbl = "⇄  Join Room"
     local wt_primary = false
@@ -1514,18 +1514,6 @@ render = function(menu_type_override)
     elseif wt_js == "error" then
         wt_btn_lbl = "! No Code"
     end
-    local wt_btn_y = wh - 124 * s
-    draw_button(out, s, "nav_wt_join_btn", 12 * s, wt_btn_y, rail_w - 24 * s, 30 * s, wt_btn_lbl, wt_primary, function()
-        set_notice("info", "⟳ Joining Watch Together room...", 12)
-        mp.commandv("script-message", "wt-join-clipboard")
-        render()
-    end, 10.5)
-    -- Theme toggle button pinned neatly near the bottom of the rail
-    local t_btn_y = wh - 86 * s
-    local t_btn_lbl = (ui_theme == "light") and "☾  Dark UI" or "☀  Light UI"
-    draw_button(out, s, "nav_theme_toggle", 12 * s, t_btn_y, rail_w - 24 * s, 32 * s, t_btn_lbl, false, function()
-        mp.commandv("script-message", "rmn-toggle-theme")
-    end, 11.0)
     for _, n in ipairs(nav_items) do
         local is_h = (hover_id == n.id)
         if n.active or is_h then
@@ -1538,6 +1526,19 @@ render = function(menu_type_override)
         add_hitbox(n.id, 12 * s, ry, rail_w - 24 * s, 38 * s, n.fn)
         ry = ry + 44 * s
     end
+    -- Compact Join Room button directly below Open (zero overlap with Battery/Theme)
+    draw_button(out, s, "nav_wt_join_btn", 14 * s, ry + 8 * s, rail_w - 28 * s, 30 * s, wt_btn_lbl, wt_primary, function()
+        set_notice("info", "⟳ Joining Watch Together room...", 12)
+        mp.commandv("script-message", "wt-join-clipboard")
+        render()
+    end, 10.5)
+
+    -- Theme toggle cleanly stacked above Battery toggle (zero overlap!)
+    local t_btn_y = wh - 134 * s
+    local t_btn_lbl = (ui_theme == "light") and "☾  Dark UI" or "☀  Light UI"
+    draw_button(out, s, "nav_theme_toggle", 12 * s, t_btn_y, rail_w - 24 * s, 32 * s, t_btn_lbl, false, function()
+        mp.commandv("script-message", "rmn-toggle-theme")
+    end, 11.0)
 
     -- Minimal battery toggle at bottom above update button
     local bat_y = wh - 94 * s

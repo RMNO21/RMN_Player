@@ -1273,6 +1273,18 @@ function create_default_menu_items()
 				{title = t('Join Room (Paste Code from Clipboard)'), icon = 'login', value = 'script-message wt-join-clipboard'},
 				{title = t('Open Stream Shared by Host'), icon = 'play_arrow', value = 'script-message wt-open-shared-media', active = (get_rmn_str('user-data/rmn/wt-has-pending-media', 'no') == 'yes'), separator = true},
 				{title = t('Send Chat Message'), hint = 'T', icon = 'chat', value = 'script-message wt-open-chat'},
+				{
+					title = t('Chat Position'),
+					hint = get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right'),
+					icon = 'picture_in_picture',
+					items = {
+						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-right' and '● ' or '') .. t('Top Right (Default)'), value = 'script-message wt-set-chat-pos top-right', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-right')},
+						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-center' and '● ' or '') .. t('Top Center'), value = 'script-message wt-set-chat-pos top-center', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-center')},
+						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-left' and '● ' or '') .. t('Top Left'), value = 'script-message wt-set-chat-pos top-left', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'top-left')},
+						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-left' and '● ' or '') .. t('Bottom Left (Above Sub)'), value = 'script-message wt-set-chat-pos bottom-left', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-left')},
+						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right' and '● ' or '') .. t('Bottom Right (Above Sub)'), value = 'script-message wt-set-chat-pos bottom-right', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right')},
+					},
+				},
 				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off')},
 			},
 		},

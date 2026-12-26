@@ -33,6 +33,15 @@ local settings_file = config_dir .. "/watch-together-settings.json"
 local brokers_csv = "broker.emqx.io,broker.hivemq.com"
 local broker_port = 8883
 local active_broker = ""
+local chat_pos = "top-right" -- "top-right" | "top-center" | "top-left" | "bottom-left" | "bottom-right"
+
+local VALID_CHAT_POS = {
+    ["top-right"] = true,
+    ["top-center"] = true,
+    ["top-left"] = true,
+    ["bottom-left"] = true,
+    ["bottom-right"] = true,
+}
 
 local function load_settings()
     local f = io.open(settings_file, "r")
@@ -48,6 +57,26 @@ local function load_settings()
         if p and p > 0 and p < 65536 then
             broker_port = math.floor(p)
         end
+        if type(d.chat_pos) == "string" and VALID_CHAT_POS[d.chat_pos] then
+            chat_pos = d.chat_pos
+        end
+    end
+end
+
+local function save_settings()
+    local payload = {
+        brokers = brokers_csv,
+        port = broker_port,
+        chat_pos = chat_pos,
+    }
+    local ok, s = pcall(utils.format_json, payload)
+    if not ok or not s then return end
+    local tmp = settings_file .. ".tmp"
+    local f = io.open(tmp, "w")
+    if f then
+        f:write(s)
+        f:close()
+        os.rename(tmp, settings_file)
     end
 end
 
@@ -247,6 +276,16 @@ local function ass_esc(s)
     return (tostring(s or ""):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}"):gsub("[\r\n]+", " "))
 end
 
+local function mpv_color_to_ass(col, fallback)
+    if not col or col == "" then return fallback end
+    local hex = tostring(col):match("#(%x%x%x%x%x%x)")
+    if hex then
+        local r, g, b = hex:sub(1, 2), hex:sub(3, 4), hex:sub(5, 6)
+        return "&H" .. b:upper() .. g:upper() .. r:upper() .. "&"
+    end
+    return fallback
+end
+
 local function render_chat_overlay()
     if not active then
         chat_overlay.data = ""
@@ -278,26 +317,47 @@ local function render_chat_overlay()
 
     local lines = {}
     for _, m in ipairs(visible) do
-        local is_me = (m.from == "You")
-        local name_col = is_me and "&HC8A48D&" or "&H6BE68F&"
-        local prefix = is_me and "شما" or "دوست"
-        lines[#lines + 1] = string.format("{\\c%s\\b1}%s:{\\c&HF2EEEC&\\b0} %s", name_col, prefix, ass_esc(m.text))
+        -- Message text only (no sender name prefix)
+        lines[#lines + 1] = ass_esc(m.text)
     end
-    local header = "{\\an9\\pos(1258,28)\\fnVazirmatn\\fs19\\bord1.2\\shad0\\1c&HF2EEEC&\\3c&H120F0E&\\3a&H35&\\4a&H60&}"
-    if chat_input_open then
-        header = header .. "{\\c&HAEA19B&\\fs15}Watch Together Chat  (Enter: send • Esc: close)\\N{\\fs19}"
-    end
+
     local ow, oh = mp.get_osd_size()
-    if ow and ow > 0 and oh and oh > 0 then
-        chat_overlay.res_x = ow
-        chat_overlay.res_y = oh
-        header = string.format("{\\an9\\pos(%d,26)\\fnVazirmatn\\fs%d\\bord1.4\\shad0\\1c&HF2EEEC&\\3c&H120F0E&\\3a&H28&}",
-            math.max(200, ow - 26), math.max(16, math.floor(oh * 0.024)))
-        if chat_input_open then
-            header = header .. string.format("{\\c&HAEA19B&\\fs%d}Watch Together Chat  •  Esc to close\\N{\\fs%d}",
-                math.max(12, math.floor(oh * 0.017)), math.max(16, math.floor(oh * 0.024)))
-        end
+    if not ow or ow <= 0 then ow = 1280 end
+    if not oh or oh <= 0 then oh = 720 end
+    chat_overlay.res_x = ow
+    chat_overlay.res_y = oh
+
+    -- Match active subtitle font, size, color, border & shadow exactly
+    local sub_font = mp.get_property("sub-font") or "Vazirmatn"
+    local sub_size = (mp.get_property_number("sub-font-size", 38) or 38) * (mp.get_property_number("sub-scale", 1.0) or 1.0)
+    local fs = math.max(14, math.floor(sub_size * (oh / 720.0) + 0.5))
+    local sub_col = mpv_color_to_ass(mp.get_property("sub-color"), "&HFFFFFF&")
+    local bord_col = mpv_color_to_ass(mp.get_property("sub-border-color"), "&H000000&")
+    local shad_col = mpv_color_to_ass(mp.get_property("sub-shadow-color"), "&H000000&")
+    local bord_sz = (mp.get_property_number("sub-border-size", 2.8) or 2.8) * (oh / 720.0)
+    local shad_sz = (mp.get_property_number("sub-shadow-offset", 0.6) or 0.6) * (oh / 720.0)
+
+    -- Keep clear of primary (bottom) and secondary (top) subtitles
+    local sec_sid = mp.get_property_native("secondary-sid")
+    local has_top_sub = (type(sec_sid) == "number") or (sec_sid ~= nil and sec_sid ~= false and sec_sid ~= "no" and sec_sid ~= "")
+    local sub_my = (mp.get_property_number("sub-margin-y", 36) or 36) * (oh / 720.0)
+    local top_y = math.floor(has_top_sub and (oh * 0.13) or math.max(24, oh * 0.04))
+    local bot_y = math.floor(math.max(oh * 0.60, oh - sub_my - fs * 2.6))
+    local pad_x = math.floor(math.max(24, ow * 0.025))
+
+    local an, x, y = 9, ow - pad_x, top_y
+    if chat_pos == "top-center" then
+        an, x, y = 8, math.floor(ow / 2), top_y
+    elseif chat_pos == "top-left" then
+        an, x, y = 7, pad_x, top_y
+    elseif chat_pos == "bottom-left" then
+        an, x, y = 1, pad_x, bot_y
+    elseif chat_pos == "bottom-right" then
+        an, x, y = 3, ow - pad_x, bot_y
     end
+
+    local header = string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord%.2f\\shad%.2f\\1c%s\\3c%s\\4c%s}",
+        an, x, y, sub_font, fs, bord_sz, shad_sz, sub_col, bord_col, shad_col)
     chat_overlay.data = header .. table.concat(lines, "\\N")
     chat_overlay:update()
 end
@@ -332,6 +392,7 @@ local function sync_user_data()
     mp.set_property("user-data/rmn/wt-role", role_str)
     mp.set_property("user-data/rmn/wt-code", room_code and format_code_display(room_code) or "")
     mp.set_property("user-data/rmn/wt-has-pending-media", pending_stream_url and "yes" or "no")
+    mp.set_property("user-data/rmn/wt-chat-pos", chat_pos)
     if active then
         local pos = mp.get_property_number("time-pos", 0) or 0
         local p = mp.get_property_bool("pause", false)
@@ -940,6 +1001,16 @@ local function open_chat_input()
         end,
     })
 end
+
+mp.register_script_message("wt-set-chat-pos", function(pos)
+    if VALID_CHAT_POS[pos] then
+        chat_pos = pos
+        save_settings()
+        sync_user_data()
+        render_chat_overlay()
+        mp.osd_message("Chat Position: " .. pos, 1.8)
+    end
+end)
 
 mp.register_script_message("wt-open-chat", open_chat_input)
 mp.register_script_message("wt-send-chat", function(...)
