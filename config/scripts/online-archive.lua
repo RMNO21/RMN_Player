@@ -2972,7 +2972,7 @@ local function parse_mdblist_trending(raw_json, default_subtype)
 	if not ok or type(data) ~= "table" then return {} end
 	local catalog_ratings = {}
 	for _, entry in ipairs(catalog) do
-		if entry.imdb and (entry.rating or 0) > 0 then
+		if entry.imdb and (entry.rating or 0) > 1.5 and (entry.rating or 0) <= 10 then
 			catalog_ratings[entry.imdb] = entry.rating
 		end
 	end
@@ -3006,7 +3006,7 @@ local function parse_cinemeta_trending(raw_json, default_subtype)
 	if not ok or type(data) ~= "table" or type(data.metas) ~= "table" then return {} end
 	local catalog_ratings = {}
 	for _, entry in ipairs(catalog) do
-		if entry.imdb and (entry.rating or 0) > 0 then
+		if entry.imdb and (entry.rating or 0) > 1.5 and (entry.rating or 0) <= 10 then
 			catalog_ratings[entry.imdb] = entry.rating
 		end
 	end
