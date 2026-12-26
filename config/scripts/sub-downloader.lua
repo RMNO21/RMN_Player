@@ -444,6 +444,79 @@ local function score_subtitle_candidate(sub, active_rel)
     return rel_score + pop_score
 end
 
+local function norm_match_text(s)
+    if not s or s == "" then return "" end
+    return (tostring(s):lower():gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function is_strict_subtitle_match(sub, req_title, req_season, req_episode)
+    if type(sub) ~= "table" then return false end
+
+    -- 1. Strict season & episode verification (prevents OpenSubtitles returning S03/S02 for S04!)
+    if req_season and req_season > 0 and req_episode and req_episode > 0 then
+        local ms = tonumber(sub.SeriesSeason) or 0
+        local me = tonumber(sub.SeriesEpisode) or 0
+        local fn_text = (sub.SubFileName or "") .. " " .. (sub.MovieReleaseName or "")
+        local fs, fe
+        if has_rmn_common and rmn_common.extract_ep_nums then
+            fs, fe = rmn_common.extract_ep_nums(fn_text)
+        else
+            local s_str, e_str = fn_text:match("[sS](%d+)[eE][pP]?(%d+)")
+            if not s_str then s_str, e_str = fn_text:match("(%d+)[xX](%d+)") end
+            fs, fe = tonumber(s_str), tonumber(e_str)
+        end
+
+        local meta_has = (ms > 0 and me > 0)
+        local fn_has = (fs and fs > 0 and fe and fe > 0)
+        if meta_has and (ms ~= req_season or me ~= req_episode) then
+            return false
+        end
+        if fn_has and (fs ~= req_season or fe ~= req_episode) then
+            return false
+        end
+        if (not meta_has) and (not fn_has) then
+            return false
+        end
+    end
+
+    -- 2. Basic title verification (ignores punctuation/quotes like "Yellowjackets" It Girl)
+    local norm_req = norm_match_text(req_title)
+    if norm_req ~= "" then
+        local hay = norm_match_text(
+            (sub.MovieName or "") .. " " ..
+            (sub.MovieNameEng or "") .. " " ..
+            (sub.SubFileName or "") .. " " ..
+            (sub.MovieReleaseName or "")
+        )
+        local hay_compact = hay:gsub(" ", "")
+        local checked = 0
+        local matched = 0
+        for tok in norm_req:gmatch("%w+") do
+            if #tok >= 3 and tok ~= "the" and tok ~= "and" then
+                checked = checked + 1
+                if hay:find(tok, 1, true) or hay_compact:find(tok, 1, true) then
+                    matched = matched + 1
+                end
+            end
+        end
+        if checked > 0 and matched < checked then
+            return false
+        end
+    end
+
+    return true
+end
+
+local function filter_strict_matches(data, req_title, req_season, req_episode)
+    local out = {}
+    for _, r in ipairs(data) do
+        if is_strict_subtitle_match(r, req_title, req_season, req_episode) then
+            out[#out + 1] = r
+        end
+    end
+    return out
+end
+
 local function sort_subtitles_smart(data)
     local active_rel = get_active_release_text()
     table.sort(data, function(a, b)
@@ -477,19 +550,22 @@ local function search_subtitles(custom_query)
             if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
                 local pok, data = pcall(utils.parse_json, res.stdout)
                 if pok and type(data) == "table" and #data > 0 then
-                    sort_subtitles_smart(data)
-                    local top = {}
-                    for i = 1, math.min(12, #data) do
-                        local r = data[i]
-                        if type(r) == "table" and r.SubDownloadLink then
-                            top[#top + 1] = r
+                    data = filter_strict_matches(data, title, season, episode)
+                    if #data > 0 then
+                        sort_subtitles_smart(data)
+                        local top = {}
+                        for i = 1, math.min(12, #data) do
+                            local r = data[i]
+                            if type(r) == "table" and r.SubDownloadLink then
+                                top[#top + 1] = r
+                            end
                         end
-                    end
-                    if #top > 0 then
-                        last_results = top
-                        local note = (lang == "per") and "Persian subtitles" or "Persian & English subtitles"
-                        open_results_menu(title, season, episode, top, note)
-                        return
+                        if #top > 0 then
+                            last_results = top
+                            local note = (lang == "per") and "Persian subtitles" or "Persian & English subtitles"
+                            open_results_menu(title, season, episode, top, note)
+                            return
+                        end
                     end
                 end
             end
@@ -686,6 +762,12 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
         end
         local pok, data = pcall(utils.parse_json, res.stdout)
         if not pok or type(data) ~= "table" or #data == 0 then return end
+        data = filter_strict_matches(data, title, season, episode)
+        if #data == 0 then
+            msg.info(string.format("No exact %s subtitle match for '%s' S%sE%s (rejected mismatched releases)",
+                os_lang, tostring(title), tostring(season or "-"), tostring(episode or "-")))
+            return
+        end
         sort_subtitles_smart(data)
 
         -- Pick up to max_count DISTINCT subtitle releases (dedup by link, ID, hash)

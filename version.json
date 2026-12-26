@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.13.3",
-  "version_code": 3133,
+  "version": "3.13.4",
+  "version_code": 3134,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix libplacebo SSBO array syntax (seam_state[2]) in ambient-solid-gpu.glsl and ambient-glow-gpu.glsl so per-video 1-2px edge seam latching compiles with zero warnings or errors.",
+  "changelog": "Fix wrong-season/wrong-episode subtitle downloads (e.g. Yellowjackets S04E01 receiving S03E01/S02E01): strictly verify SeriesSeason, SeriesEpisode, filename SxxEyy, and title before caching or displaying OpenSubtitles candidates.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
