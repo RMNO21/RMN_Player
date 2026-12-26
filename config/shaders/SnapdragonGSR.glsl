@@ -32,14 +32,14 @@
 //!TYPE CONSTANT float
 //!MINIMUM 1.0
 //!MAXIMUM 16.0
-4.0
+6.5
 
 //!PARAM EdgeSharpness
 //!DESC Controls the strength of the sharpening effect applied to detected edges. Higher values create a sharper, more pronounced image but can introduce "ringing" or halo artifacts if set too high. This setting has no impact on performance.
 //!TYPE CONSTANT float
 //!MINIMUM 1.0
 //!MAXIMUM 2.0
-2.0
+1.45
 
 //!HOOK LUMA
 //!BIND HOOKED

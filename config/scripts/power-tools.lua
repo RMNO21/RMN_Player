@@ -420,19 +420,19 @@ apply_deband_level = function(level, show_osd)
         mp.set_property_number("deband-iterations", 1)
         mp.set_property_number("deband-threshold", 20)
         mp.set_property_number("deband-range", 12)
-        mp.set_property_number("deband-grain", 3)
+        mp.set_property_number("deband-grain", 1)
         if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Light"), 2) end
     elseif eff == "strong" then
         mp.set_property_number("deband-iterations", 3)
-        mp.set_property_number("deband-threshold", 48)
-        mp.set_property_number("deband-range", 20)
-        mp.set_property_number("deband-grain", 10)
+        mp.set_property_number("deband-threshold", 40)
+        mp.set_property_number("deband-range", 18)
+        mp.set_property_number("deband-grain", 3)
         if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Strong (Streaming)"), 2) end
     else
         mp.set_property_number("deband-iterations", 2)
         mp.set_property_number("deband-threshold", 24)
         mp.set_property_number("deband-range", 16)
-        mp.set_property_number("deband-grain", 5)
+        mp.set_property_number("deband-grain", 2)
         if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Medium"), 2) end
     end
 end
