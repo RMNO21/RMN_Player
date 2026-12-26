@@ -6,28 +6,61 @@ local mp = require("mp")
 local utils = require("mp.utils")
 local msg = require("mp.msg")
 
--- Palette (ASS BGR hex format: &HBBGGRR&)
-local C = {
-    bg          = "120F0E", -- #0E0F12 base surface
-    rail        = "191514", -- #141519 container-low
-    card        = "211C1A", -- #1A1C21 container
-    poster      = "151210", -- deep dark poster frame
-    btn         = "2A2422", -- #22242A container-high
-    btn_hover   = "352D2A", -- #2A2D35 container-highest
-    close_hover = "3B32A8", -- muted red hover for close
-    border      = "362E2B", -- #2B2E36 1px hairline
-    accent      = "C8A48D", -- #8DA4C8 steel-blue primary
-    accent_dim  = "473326", -- #263347 primary-container
-    accent_text = "22160E", -- #0E1622 on-primary
-    text        = "F2EEEC", -- #ECEEF2 on-surface
-    muted       = "AEA19B", -- #9BA1AE on-surface-variant
-    dim         = "7C6E68", -- #686E7C outline
-    success     = "A0C7A8", -- #A8C7A0 success
-    warn        = "4DB8F0", -- #F0B84D amber warning
-    warn_bg     = "182A38", -- #382A18 subtle warning surface
-    err         = "6E6EF0", -- #F06E6E coral-red error
-    err_bg      = "1D1D3A", -- #3A1D1D subtle error surface
+-- Palettes (ASS BGR hex format: &HBBGGRR&) — Default: Obsidian Dark
+local C_DARK = {
+    bg           = "120F0E", -- #0E0F12 base surface
+    rail         = "191514", -- #141519 container-low
+    card         = "211C1A", -- #1A1C21 container
+    poster       = "151210", -- deep dark poster frame
+    btn          = "2A2422", -- #22242A container-high
+    btn_hover    = "352D2A", -- #2A2D35 container-highest
+    close_hover  = "3B32A8", -- muted red hover for close
+    border       = "362E2B", -- #2B2E36 1px hairline
+    accent       = "C8A48D", -- #8DA4C8 steel-blue primary
+    accent_dim   = "473326", -- #263347 primary-container
+    accent_text  = "22160E", -- #0E1622 on-primary
+    text         = "F2EEEC", -- #ECEEF2 on-surface
+    muted        = "AEA19B", -- #9BA1AE on-surface-variant
+    dim          = "7C6E68", -- #686E7C outline
+    success      = "A0C7A8", -- #A8C7A0 success
+    warn         = "4DB8F0", -- #F0B84D amber warning
+    warn_bg      = "182A38", -- #382A18 subtle warning surface
+    err          = "6E6EF0", -- #F06E6E coral-red error
+    err_bg       = "1D1D3A", -- #3A1D1D subtle error surface
+    badge_ep_bg  = "1F3D29", -- green-tinted badge bg
+    badge_ep_fg  = "6BE68F", -- mint green badge text
+    badge_q_bg   = "1A334A", -- amber-tinted badge bg
+    badge_q_fg   = "66B8FF", -- amber badge text
 }
+
+local C_LIGHT = {
+    bg           = "F7F5F4", -- #F4F5F7 soft off-white surface
+    rail         = "EEF0F2", -- #F2F0EE / cool light rail
+    card         = "FFFFFF", -- #FFFFFF pure card surface
+    poster       = "E9E6E2", -- soft light poster frame
+    btn          = "EDEAE6", -- #E6EAED button surface
+    btn_hover    = "E2DDD7", -- #D7DDE2 hover surface
+    close_hover  = "4A4AE0", -- soft red hover for close
+    border       = "DFD6CF", -- #CFD6DF hairline border
+    accent       = "99633B", -- #3B6399 crisp steel-blue accent
+    accent_dim   = "F3E4D7", -- #D7E4F3 soft blue container
+    accent_text  = "FFFFFF", -- #FFFFFF on-primary
+    text         = "201A17", -- #171A20 dark ink text
+    muted        = "70625A", -- #5A6270 secondary ink
+    dim          = "968A82", -- #828A96 muted outline
+    success      = "3D7D2E", -- #2E7D3D accessible green
+    warn         = "1778B5", -- #B57817 accessible amber
+    warn_bg      = "E0F3FD", -- #FDF3E0 soft amber surface
+    err          = "3333C9", -- #C93333 accessible red
+    err_bg       = "EBEBFC", -- #FCEBEB soft red surface
+    badge_ep_bg  = "E0F2E4", -- light mint badge bg
+    badge_ep_fg  = "2A6B39", -- dark green badge text
+    badge_q_bg   = "DDF0FC", -- light amber badge bg
+    badge_q_fg   = "18629E", -- dark amber badge text
+}
+
+local ui_theme = "dark"
+local C = C_DARK
 
 local function get_config_dir()
     local ok, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
@@ -89,6 +122,7 @@ local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
 local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
 local watchlist_file = thumb_dir .. "/watchlist.json"
+local theme_file = config_dir .. "/theme-settings.json"
 local watchlist_items = {}
 local watchlist_scroll = 0
 local last_watchlist_check_ts = 0
@@ -136,7 +170,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.12.0"
+local app_version = "3.13.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1464,6 +1498,12 @@ render = function(menu_type_override)
         { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
         { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
     }
+    -- Theme toggle button pinned neatly near the bottom of the rail
+    local t_btn_y = wh - 86 * s
+    local t_btn_lbl = (ui_theme == "light") and "☾  Dark UI" or "☀  Light UI"
+    draw_button(out, s, "nav_theme_toggle", 12 * s, t_btn_y, rail_w - 24 * s, 32 * s, t_btn_lbl, false, function()
+        mp.commandv("script-message", "rmn-toggle-theme")
+    end, 11.0)
     for _, n in ipairs(nav_items) do
         local is_h = (hover_id == n.id)
         if n.active or is_h then
@@ -1597,8 +1637,8 @@ render = function(menu_type_override)
                     local badge_w = math.max(58 * s, (#badge_txt * 7.2 + 16) * s)
                     local badge_x = math.min(cx + cw - 230 * s - badge_w, cx + 68 * s + (#title_txt * 7.6 + 14) * s)
                     if badge_x > cx + 68 * s then
-                        local b_bg = is_qual and "1A334A" or "1F3D29"
-                        local b_fg = is_qual and "66B8FF" or "6BE68F"
+                        local b_bg = is_qual and C.badge_q_bg or C.badge_ep_bg
+                        local b_fg = is_qual and C.badge_q_fg or C.badge_ep_fg
                         draw_box(out, badge_x, cy + 16 * s, badge_w, 22 * s, b_bg, b_fg, 3 * s, hair)
                         draw_text(out, badge_x + badge_w / 2, cy + 27 * s, badge_txt, 9.5 * s, b_fg, 5, true)
                     end
@@ -2286,6 +2326,42 @@ mp.add_timeout(4.5, function()
     if #watchlist_items > 0 then
         trigger_watchlist_check(false)
     end
+end)
+
+local function apply_ui_theme(theme_name, persist)
+    local t = (theme_name == "light") and "light" or "dark"
+    ui_theme = t
+    C = (t == "light") and C_LIGHT or C_DARK
+    mp.set_property("user-data/rmn/ui-theme", t)
+    mp.commandv("script-message", "rmn-uosc-apply-theme", t)
+    if persist then
+        write_json(theme_file, { theme = t })
+    end
+    if active then render() end
+end
+
+local function load_ui_theme()
+    local d = read_json(theme_file)
+    if type(d) == "table" and d.theme == "light" then
+        apply_ui_theme("light", false)
+    else
+        apply_ui_theme("dark", false)
+    end
+end
+
+mp.register_script_message("rmn-set-theme", function(theme_name)
+    apply_ui_theme(theme_name, true)
+    mp.osd_message("UI Theme: " .. ((ui_theme == "light") and "Light" or "Dark (Default)"), 1.8)
+end)
+
+mp.register_script_message("rmn-toggle-theme", function()
+    local next_t = (ui_theme == "light") and "dark" or "light"
+    apply_ui_theme(next_t, true)
+    mp.osd_message("UI Theme: " .. ((next_t == "light") and "Light" or "Dark (Default)"), 1.8)
+end)
+
+mp.add_timeout(0.15, function()
+    load_ui_theme()
 end)
 
 msg.info("rmn-home.lua loaded (zero-cost stream thumbnail & minimal icon dashboard)")

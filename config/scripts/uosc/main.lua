@@ -1296,6 +1296,15 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
+				{
+					title = t('UI Theme'),
+					hint = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light') and t('Light') or t('Dark'),
+					icon = 'contrast',
+					items = {
+						{title = (get_rmn_str('user-data/rmn/ui-theme', 'dark') ~= 'light' and '● ' or '') .. t('Dark (Default)'), value = 'script-message rmn-set-theme dark', active = (get_rmn_str('user-data/rmn/ui-theme', 'dark') ~= 'light')},
+						{title = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light' and '● ' or '') .. t('Light'), value = 'script-message rmn-set-theme light', active = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light')},
+					},
+				},
 				{title = t('Key Bindings'), value = 'script-binding uosc/keybinds'},
 				{title = t('Show in Directory'), value = 'script-binding uosc/show-in-directory'},
 				{title = t('Open Config Folder'), value = 'script-binding uosc/open-config-directory'},
@@ -2390,6 +2399,39 @@ function Manager:_commit()
 	-- We use `on_display` event to tell elements to update their dimensions
 	Elements:trigger('display')
 end
+
+-- Live UI theme switch (video canvas background remains pure black #000000)
+local rmn_uosc_themes = {
+	dark = {
+		foreground = serialize_rgba('8DA4C8').color,
+		foreground_text = serialize_rgba('0E1622').color,
+		background = serialize_rgba('0E0F12').color,
+		background_text = serialize_rgba('ECEEF2').color,
+		curtain = serialize_rgba('0A0B0D').color,
+		success = serialize_rgba('A8C7A0').color,
+		error = serialize_rgba('D99B9B').color,
+		match = serialize_rgba('8DA4C8').color,
+		heatmap = serialize_rgba('8DA4C8').color,
+	},
+	light = {
+		foreground = serialize_rgba('3B6399').color,
+		foreground_text = serialize_rgba('FFFFFF').color,
+		background = serialize_rgba('F4F5F7').color,
+		background_text = serialize_rgba('171A20').color,
+		curtain = serialize_rgba('E2E6EC').color,
+		success = serialize_rgba('2E7D3D').color,
+		error = serialize_rgba('C93333').color,
+		match = serialize_rgba('3B6399').color,
+		heatmap = serialize_rgba('3B6399').color,
+	},
+}
+mp.register_script_message('rmn-uosc-apply-theme', function(theme_name)
+	local p = (theme_name == 'light') and rmn_uosc_themes.light or rmn_uosc_themes.dark
+	config.color = table_assign({}, config.color, p)
+	fg, bg = config.color.foreground, config.color.background
+	fgt, bgt = config.color.foreground_text, config.color.background_text
+	request_render()
+end)
 
 -- Initial commit
 Manager:disable('user', options.disable_elements)

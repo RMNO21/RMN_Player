@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.12.0",
-  "version_code": 3120,
+  "version": "3.13.0",
+  "version_code": 3130,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add zero-overhead Watchlist Update Tracker: detects new seasons/episodes for saved TV series and quality upgrades for saved movies via local catalog diff, with color-coded badges, sidebar NEW count, Check Updates & Mark Seen controls.",
+  "changelog": "Add optional Light UI theme (Dashboard & uosc menu/controls) while keeping Dark Obsidian as default and keeping the video canvas background pure black (#000000).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
