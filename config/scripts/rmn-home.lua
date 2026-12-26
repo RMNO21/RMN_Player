@@ -91,6 +91,40 @@ local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}
 local watchlist_file = thumb_dir .. "/watchlist.json"
 local watchlist_items = {}
 local watchlist_scroll = 0
+local last_watchlist_check_ts = 0
+
+local function count_watchlist_updates()
+    local n = 0
+    for _, w in ipairs(watchlist_items) do
+        if w.update_badge and w.update_badge ~= "" then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function clear_wl_update_fields(w)
+    if not w then return end
+    if w.pending_season then w.last_season = w.pending_season end
+    if w.pending_ep_count then w.last_ep_count = w.pending_ep_count end
+    if w.pending_total_eps then w.last_total_eps = w.pending_total_eps end
+    if w.pending_quality_rank then w.best_quality_rank = w.pending_quality_rank end
+    if w.pending_quality_label then w.best_quality_label = w.pending_quality_label end
+    w.update_kind = nil
+    w.update_badge = nil
+    w.pending_season = nil
+    w.pending_ep_count = nil
+    w.pending_total_eps = nil
+    w.pending_quality_rank = nil
+    w.pending_quality_label = nil
+end
+
+local function trigger_watchlist_check(force_osd)
+    local now = os.time()
+    if (not force_osd) and (now - last_watchlist_check_ts) < 30 then return end
+    last_watchlist_check_ts = now
+    mp.commandv("script-message", "archive-check-watchlist", force_osd and "osd" or "silent")
+end
 local notice_level = nil        -- "info" | "warn" | "error" | nil
 local notice_text = nil
 local notice_timer = nil
@@ -102,7 +136,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.11.0"
+local app_version = "3.12.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1413,12 +1447,17 @@ render = function(menu_type_override)
             end
             render()
         end },
-        { id = "nav_watchlist", label = "★   Watchlist", hint = (#watchlist_items > 0) and tostring(#watchlist_items) or "", active = (active_tab == "watchlist"), fn = function()
+        { id = "nav_watchlist", label = "★   Watchlist", hint = (function()
+            local upd = count_watchlist_updates()
+            if upd > 0 then return tostring(upd) .. " NEW" end
+            return (#watchlist_items > 0) and tostring(#watchlist_items) or ""
+        end)(), active = (active_tab == "watchlist"), fn = function()
             active_tab = "watchlist"
             watchlist_scroll = 0
             remove_thumb_overlay()
             remove_all_poster_overlays()
             load_state()
+            trigger_watchlist_check(false)
             render()
         end },
         { id = "nav_archive",  label = "⌕   Archive",  hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
@@ -1494,8 +1533,30 @@ render = function(menu_type_override)
     if active_tab == "watchlist" then
         remove_thumb_overlay()
         remove_all_poster_overlays()
+        local upd_count = count_watchlist_updates()
         draw_text(out, cx, cy + 16 * s, "★  Watchlist", 20 * s, C.text, 4, true)
-        draw_text(out, cx + cw, cy + 16 * s, tostring(#watchlist_items) .. " saved", 12 * s, C.muted, 6, false)
+        local sub_txt = tostring(#watchlist_items) .. " saved"
+        if upd_count > 0 then
+            sub_txt = sub_txt .. "  •  " .. tostring(upd_count) .. " new update" .. (upd_count > 1 and "s" or "")
+        end
+        local btn_w_chk = 116 * s
+        local btn_x_chk = cx + cw - btn_w_chk
+        draw_button(out, s, "wl_check_btn", btn_x_chk, cy + 2 * s, btn_w_chk, 28 * s, "↻ Check Updates", false, function()
+            trigger_watchlist_check(true)
+        end, 11.0)
+        local info_right = btn_x_chk - 12 * s
+        if upd_count > 0 then
+            local btn_w_seen = 96 * s
+            local btn_x_seen = btn_x_chk - btn_w_seen - 8 * s
+            draw_button(out, s, "wl_seen_btn", btn_x_seen, cy + 2 * s, btn_w_seen, 28 * s, "✓ Mark Seen", true, function()
+                for _, w in ipairs(watchlist_items) do clear_wl_update_fields(w) end
+                write_json(watchlist_file, watchlist_items)
+                set_notice("info", "All watchlist updates marked as seen", 2.0)
+                render()
+            end, 11.0)
+            info_right = btn_x_seen - 12 * s
+        end
+        draw_text(out, info_right, cy + 16 * s, sub_txt, 12 * s, (upd_count > 0) and C.accent or C.muted, 6, upd_count > 0)
         cy = cy + 44 * s
 
         local function wl_remove(target)
@@ -1528,7 +1589,20 @@ render = function(menu_type_override)
                 local tag = (it.subtype == "series") and "TV" or "FILM"
                 draw_box(out, cx + 14 * s, cy + 15 * s, 42 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
                 draw_text(out, cx + 35 * s, cy + 27 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
-                draw_text(out, cx + 68 * s, cy + 27 * s, it.title or "Untitled", 13.5 * s, C.text, 4, true)
+                local title_txt = it.title or "Untitled"
+                draw_text(out, cx + 68 * s, cy + 27 * s, title_txt, 13.5 * s, C.text, 4, true)
+                if it.update_badge and it.update_badge ~= "" then
+                    local is_qual = (it.update_kind == "quality")
+                    local badge_txt = tostring(it.update_badge)
+                    local badge_w = math.max(58 * s, (#badge_txt * 7.2 + 16) * s)
+                    local badge_x = math.min(cx + cw - 230 * s - badge_w, cx + 68 * s + (#title_txt * 7.6 + 14) * s)
+                    if badge_x > cx + 68 * s then
+                        local b_bg = is_qual and "1A334A" or "1F3D29"
+                        local b_fg = is_qual and "66B8FF" or "6BE68F"
+                        draw_box(out, badge_x, cy + 16 * s, badge_w, 22 * s, b_bg, b_fg, 3 * s, hair)
+                        draw_text(out, badge_x + badge_w / 2, cy + 27 * s, badge_txt, 9.5 * s, b_fg, 5, true)
+                    end
+                end
                 local hint_p = {}
                 if it.year and tonumber(it.year) and tonumber(it.year) > 0 then hint_p[#hint_p + 1] = tostring(it.year) end
                 if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then hint_p[#hint_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
@@ -1537,6 +1611,10 @@ render = function(menu_type_override)
                     wl_remove(it)
                 end)
                 local function open_wl_item(item)
+                    if item.update_badge and item.update_badge ~= "" then
+                        clear_wl_update_fields(item)
+                        write_json(watchlist_file, watchlist_items)
+                    end
                     if item.idx then
                         mp.commandv("script-message", "archive-select-item", tostring(item.idx))
                     elseif item.url then
@@ -2194,8 +2272,20 @@ mp.register_script_message("rmn-go-home", function()
     set_active(true)
 end)
 
+mp.register_script_message("rmn-watchlist-updated", function()
+    local wl = read_json(watchlist_file)
+    if type(wl) == "table" then watchlist_items = wl end
+    if active then render() end
+end)
+
 mp.add_timeout(2.0, function()
     prune_poster_cache(true)
+end)
+
+mp.add_timeout(4.5, function()
+    if #watchlist_items > 0 then
+        trigger_watchlist_check(false)
+    end
 end)
 
 msg.info("rmn-home.lua loaded (zero-cost stream thumbnail & minimal icon dashboard)")

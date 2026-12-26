@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.11.0",
-  "version_code": 3110,
+  "version": "3.12.0",
+  "version_code": 3120,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Ambient Fill (B) aspect ratio conflict with LUMA prescalers, optimize Ambient Glow bilinear taps & skip redundant shader/deband rebuilds, add stream trickle-stall detection (Ctrl+R), per-file subtitle delay memory, Auto-Skip Intro/Outro chapters, Bluetooth Auto A/V Sync, and AMD FidelityFX FSR / NVIDIA Image Scaling (NVScaler & NVSharpen) shaders.",
+  "changelog": "Add zero-overhead Watchlist Update Tracker: detects new seasons/episodes for saved TV series and quality upgrades for saved movies via local catalog diff, with color-coded badges, sidebar NEW count, Check Updates & Mark Seen controls.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

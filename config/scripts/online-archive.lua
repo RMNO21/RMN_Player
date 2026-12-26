@@ -4100,4 +4100,228 @@ mp.register_script_message("archive-find-next-episode", function(cur_url)
 	probe_f2m_ep()
 end)
 
+-- ============================================================================
+-- Watchlist Update Tracker (100% Local Catalog Diff — Zero Playback Overhead)
+-- ============================================================================
+local function rank_movie_quality(str)
+	if not str or str == "" then return 0, "" end
+	local lo = tostring(str):lower()
+	local res_score = 0
+	local res_label = ""
+	if lo:find("2160p") or lo:find("4k") or lo:find("uhd") then
+		res_score = 40; res_label = "4K"
+	elseif lo:find("1080p") then
+		res_score = 30; res_label = "1080p"
+	elseif lo:find("720p") then
+		res_score = 20; res_label = "720p"
+	elseif lo:find("480p") or lo:find("360p") then
+		res_score = 10; res_label = "480p"
+	end
+
+	local src_score = 0
+	local src_label = ""
+	if lo:find("remux") then
+		src_score = 6; src_label = "REMUX"
+	elseif lo:find("bluray") or lo:find("blu%-ray") or lo:find("bdrip") or lo:find("brrip") then
+		src_score = 5; src_label = "BluRay"
+	elseif lo:find("web%-dl") or lo:find("webdl") then
+		src_score = 4; src_label = "WEB-DL"
+	elseif lo:find("webrip") or lo:find("hdrip") then
+		src_score = 3; src_label = "WEBRip"
+	elseif lo:find("hdts") or lo:find("telesync") or lo:find("%fts%f") or lo:find("telecine") or lo:find("hdrip%-tc") then
+		src_score = 2; src_label = "TS"
+	elseif lo:find("hdcam") or lo:find("camrip") or lo:find("cam") then
+		src_score = 1; src_label = "CAM"
+	end
+
+	local rank = res_score + src_score
+	local lbl = ""
+	if res_label ~= "" and src_label ~= "" then lbl = res_label .. " " .. src_label
+	elseif src_label ~= "" then lbl = src_label
+	elseif res_label ~= "" then lbl = res_label end
+	return rank, lbl
+end
+
+local function find_catalog_index_for_watchlist(item)
+	if #catalog == 0 or not item then return nil end
+	local idx = tonumber(item.idx)
+	if idx and catalog[idx] then
+		local e = catalog[idx]
+		if not item.title or is_strict_title_match(item.title, e.title, item.year, e.year) then
+			return idx
+		end
+	end
+	if item.imdb and item.imdb ~= "" then
+		local target_imdb = tostring(item.imdb):lower()
+		for i = 1, #catalog do
+			local e = catalog[i]
+			if e and e.imdb and tostring(e.imdb):lower() == target_imdb then
+				return i
+			end
+		end
+	end
+	if item.title and item.title ~= "" then
+		local want_type = (item.subtype == "series") and "series" or "movie"
+		local matches = search_catalog(item.title, 8)
+		for _, cidx in ipairs(matches) do
+			local e = catalog[cidx]
+			if e and e.type == want_type and is_strict_title_match(item.title, e.title, item.year, e.year) then
+				return cidx
+			end
+		end
+	end
+	return nil
+end
+
+local function snapshot_catalog_entry(cidx, subtype)
+	if not cidx or not catalog[cidx] then return nil end
+	local slice = read_detail_slice(catalog[cidx].detail_pos)
+	if not slice or slice == "" then return nil end
+	if subtype == "series" then
+		local seasons = parse_series_links(slice)
+		local max_s = 0
+		local max_s_eps = 0
+		local total_eps = 0
+		for sn, list in pairs(seasons) do
+			local s_best_eps = 0
+			for _, obj in ipairs(list) do
+				local n = tonumber(obj.number_of_episodes) or 0
+				if n > s_best_eps then s_best_eps = n end
+			end
+			total_eps = total_eps + s_best_eps
+			if sn > max_s then
+				max_s = sn
+				max_s_eps = s_best_eps
+			end
+		end
+		if max_s <= 0 then return nil end
+		return { max_season = max_s, max_ep_count = max_s_eps, total_eps = total_eps }
+	else
+		local items = parse_movie_links(slice)
+		local best_rank = 0
+		local best_label = ""
+		for _, obj in ipairs(items) do
+			local text = tostring(obj.version or "") .. " " .. tostring(obj.quality or "") .. " " .. tostring(obj.file or "")
+			local r, lbl = rank_movie_quality(text)
+			if r > best_rank then
+				best_rank = r
+				best_label = lbl
+			end
+		end
+		if best_rank <= 0 then return nil end
+		return { quality_rank = best_rank, quality_label = best_label }
+	end
+end
+
+local function check_watchlist_updates(show_osd)
+	local wl_path = archive_dir .. "/watchlist.json"
+	local f = io.open(wl_path, "r")
+	if not f then
+		if show_osd then mp.osd_message("Watchlist is empty", 1.8) end
+		return
+	end
+	local raw = f:read("*a")
+	f:close()
+	local ok, wl = pcall(utils.parse_json, raw or "")
+	if not ok or type(wl) ~= "table" or #wl == 0 then
+		if show_osd then mp.osd_message("Watchlist is empty", 1.8) end
+		return
+	end
+
+	local function run_diff()
+		local changed = false
+		local update_count = 0
+		for _, it in ipairs(wl) do
+			local cidx = find_catalog_index_for_watchlist(it)
+			if cidx then
+				if not it.idx then
+					it.idx = cidx
+					changed = true
+				end
+				local snap = snapshot_catalog_entry(cidx, it.subtype or "movie")
+				if snap then
+					if it.subtype == "series" then
+						local prev_s = tonumber(it.last_season)
+						local prev_tot = tonumber(it.last_total_eps)
+						local prev_ep = tonumber(it.last_ep_count)
+						if not prev_s then
+							-- First-time baseline (no false NEW badge)
+							it.last_season = snap.max_season
+							it.last_ep_count = snap.max_ep_count
+							it.last_total_eps = snap.total_eps
+							changed = true
+						elseif snap.max_season > prev_s then
+							it.update_kind = "season"
+							it.update_badge = string.format("NEW S%02d", snap.max_season)
+							it.pending_season = snap.max_season
+							it.pending_ep_count = snap.max_ep_count
+							it.pending_total_eps = snap.total_eps
+							changed = true
+						elseif (prev_tot and snap.total_eps > prev_tot) or (prev_ep and snap.max_season == prev_s and snap.max_ep_count > prev_ep) then
+							local diff = (prev_tot and snap.total_eps > prev_tot) and (snap.total_eps - prev_tot) or (snap.max_ep_count - (prev_ep or 0))
+							it.update_kind = "episode"
+							it.update_badge = string.format("+%d EP", math.max(1, diff))
+							it.pending_season = snap.max_season
+							it.pending_ep_count = snap.max_ep_count
+							it.pending_total_eps = snap.total_eps
+							changed = true
+						end
+					else
+						local prev_r = tonumber(it.best_quality_rank)
+						if not prev_r then
+							it.best_quality_rank = snap.quality_rank
+							it.best_quality_label = snap.quality_label
+							changed = true
+						elseif snap.quality_rank > prev_r then
+							it.update_kind = "quality"
+							it.update_badge = "▲ " .. snap.quality_label
+							it.pending_quality_rank = snap.quality_rank
+							it.pending_quality_label = snap.quality_label
+							changed = true
+						end
+					end
+				end
+			end
+			if it.update_badge and it.update_badge ~= "" then
+				update_count = update_count + 1
+			end
+		end
+
+		if changed then
+			local wok, json_str = pcall(utils.format_json, wl)
+			if wok and json_str then
+				local tmp = wl_path .. ".tmp"
+				local wf = io.open(tmp, "w")
+				if wf then
+					wf:write(json_str)
+					wf:close()
+					os.rename(tmp, wl_path)
+				end
+			end
+		end
+
+		mp.set_property_number("user-data/rmn/watchlist-update-count", update_count)
+		mp.commandv("script-message", "rmn-watchlist-updated", tostring(update_count))
+		if show_osd then
+			if update_count > 0 then
+				mp.osd_message(string.format("Watchlist: %d new update(s) found!", update_count), 2.5)
+			else
+				mp.osd_message("Watchlist is up to date", 2.0)
+			end
+		end
+	end
+
+	if #catalog == 0 then
+		ensure_archive_ready(function(ready)
+			if ready then run_diff() end
+		end, false)
+	else
+		run_diff()
+	end
+end
+
+mp.register_script_message("archive-check-watchlist", function(mode)
+	check_watchlist_updates(mode == "osd")
+end)
+
 msg.info("online-archive.lua loaded successfully")
