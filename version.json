@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.5",
-  "version_code": 365,
+  "version": "3.6.6",
+  "version_code": 366,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Remove #! comment from input.conf that hid the entire default uosc menu, and add Home Dashboard cleanly at the top of create_default_menu_items() in uosc/main.lua so all menu items appear again.",
+  "changelog": "Fix: Hide ephemeral /tmp/ entries from Dashboard local history so stale missing files don't mask real online streams with 'File not found'.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

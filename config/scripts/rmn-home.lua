@@ -93,7 +93,7 @@ local notice_level = nil        -- "info" | "warn" | "error" | nil
 local notice_text = nil
 local notice_timer = nil
 local poster_slots = {}
-local app_version = "3.6.5"
+local app_version = "3.6.6"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -806,8 +806,8 @@ local function load_state()
         for idx, v in ipairs(rf) do
             if type(v) == "table" and type(v.path) == "string" and v.path ~= "" then
                 local norm_p = v.path:gsub("\\", "/"):lower()
-                -- Skip raw progressive stream cache hashes; their real title/URL lives in stream-watch-history.json
-                if not norm_p:find("/temp_stream_cache/", 1, true) then
+                -- Skip raw progressive stream cache hashes and ephemeral /tmp test files
+                if not norm_p:find("/temp_stream_cache/", 1, true) and not norm_p:find("^/tmp/") then
                     local title, badge = clean_title(v.title or v.path)
                     local s_num, e_num = badge:match("^S(%d+)E(%d+)$")
                     raw_list[#raw_list + 1] = {
