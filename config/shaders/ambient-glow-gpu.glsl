@@ -9,8 +9,7 @@
 //!BUFFER AMB_GLOW_HIST
 //!VAR vec4 prev1[1296];
 //!VAR vec4 prev2[1296];
-//!VAR vec4 seam_votes;
-//!VAR vec4 seam_locked;
+//!VAR vec4 seam_state[2];
 //!STORAGE
 
 //!HOOK MAIN
@@ -168,7 +167,7 @@ void hook() {
         float hits[4] = float[](0.0, 0.0, 0.0, 0.0);
         const float pts[6] = float[](0.15, 0.30, 0.45, 0.55, 0.70, 0.85);
         const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
-        if (seam_locked.x < 0.5 || seam_locked.y < 0.5) {
+        if (seam_state[1].x < 0.5 || seam_state[1].y < 0.5) {
             for (int i = 0; i < 6; i++) {
                 float x = pts[i];
                 float lt_e = dot(HOOKED_tex(vec2(x, rim_y)).rgb, lw);
@@ -179,12 +178,12 @@ void hook() {
                 float lb_i = dot(HOOKED_tex(vec2(x, 1.0 - inn_y)).rgb, lw);
                 if ((lb_e < 0.055 && lb_i > 0.14) || (lb_e > 0.90 && lb_i < 0.72)) hits[1] += 1.0;
             }
-            if (hits[0] >= 5.0) seam_votes.x += 1.0;
-            if (hits[1] >= 5.0) seam_votes.y += 1.0;
-            if (seam_votes.x >= 8.0) seam_locked.x = 1.0;
-            if (seam_votes.y >= 8.0) seam_locked.y = 1.0;
+            if (hits[0] >= 5.0) seam_state[0].x += 1.0;
+            if (hits[1] >= 5.0) seam_state[0].y += 1.0;
+            if (seam_state[0].x >= 8.0) seam_state[1].x = 1.0;
+            if (seam_state[0].y >= 8.0) seam_state[1].y = 1.0;
         }
-        if (seam_locked.z < 0.5 || seam_locked.w < 0.5) {
+        if (seam_state[1].z < 0.5 || seam_state[1].w < 0.5) {
             for (int i = 0; i < 6; i++) {
                 float y = pts[i];
                 float ll_e = dot(HOOKED_tex(vec2(rim_x, y)).rgb, lw);
@@ -195,10 +194,10 @@ void hook() {
                 float lr_i = dot(HOOKED_tex(vec2(1.0 - inn_x, y)).rgb, lw);
                 if ((lr_e < 0.055 && lr_i > 0.14) || (lr_e > 0.90 && lr_i < 0.72)) hits[3] += 1.0;
             }
-            if (hits[2] >= 5.0) seam_votes.z += 1.0;
-            if (hits[3] >= 5.0) seam_votes.w += 1.0;
-            if (seam_votes.z >= 8.0) seam_locked.z = 1.0;
-            if (seam_votes.w >= 8.0) seam_locked.w = 1.0;
+            if (hits[2] >= 5.0) seam_state[0].z += 1.0;
+            if (hits[3] >= 5.0) seam_state[0].w += 1.0;
+            if (seam_state[0].z >= 8.0) seam_state[1].z = 1.0;
+            if (seam_state[0].w >= 8.0) seam_state[1].w = 1.0;
         }
     }
 }
@@ -262,8 +261,8 @@ vec4 hook() {
         if (pos.y >= bar && pos.y <= (1.0 - bar)) {
             float v = (pos.y - bar) / h_frac;
             float trim = 2.0 / HOOKED_size.y;
-            bool seam = (seam_locked.x > 0.5 && v < trim)
-                     || (seam_locked.y > 0.5 && v > (1.0 - trim));
+            bool seam = (seam_state[1].x > 0.5 && v < trim)
+                     || (seam_state[1].y > 0.5 && v > (1.0 - trim));
             if (!seam) {
                 return HOOKED_tex(vec2(pos.x, v));
             }
@@ -274,8 +273,8 @@ vec4 hook() {
         if (pos.x >= bar && pos.x <= (1.0 - bar)) {
             float u = (pos.x - bar) / w_frac;
             float trim = 2.0 / HOOKED_size.x;
-            bool seam = (seam_locked.z > 0.5 && u < trim)
-                     || (seam_locked.w > 0.5 && u > (1.0 - trim));
+            bool seam = (seam_state[1].z > 0.5 && u < trim)
+                     || (seam_state[1].w > 0.5 && u > (1.0 - trim));
             if (!seam) {
                 return HOOKED_tex(vec2(u, pos.y));
             }

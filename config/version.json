@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.13.2",
-  "version_code": 3132,
+  "version": "3.13.3",
+  "version_code": 3133,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Latch detected 1-2px edge seams per video in GPU SSBO storage so trimmed borders stay permanently locked with zero flicker on dark scenes or seeks, resetting cleanly on new file load.",
+  "changelog": "Fix libplacebo SSBO array syntax (seam_state[2]) in ambient-solid-gpu.glsl and ambient-glow-gpu.glsl so per-video 1-2px edge seam latching compiles with zero warnings or errors.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
