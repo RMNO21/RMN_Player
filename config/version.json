@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.21.0",
-  "version_code": 3210,
+  "version": "3.21.1",
+  "version_code": 3211,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add Watch Together Safe Typing Mode (auto-chat on first keypress, preserves typed letter, protects settings while in a room), 1-click Reset Video & Playback Defaults, and set default Picture Profile to Balanced / Cinema and Room Gamma to Normal (+4).",
+  "changelog": "Move Reset Video & Playback Defaults to a single clean spot inside Power, Sleep & Updates (remove duplicate from Watch Together and fix Screenshot separator in Video & Shaders).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

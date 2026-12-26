@@ -1144,8 +1144,7 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Screenshot'), hint = 'S', value = 'async screenshot', separator = true},
-				{title = t('Screenshot (Video Only)'), hint = 'Shift+S', value = 'async screenshot video', separator = true},
-				{title = t('Reset Video & Playback Defaults'), icon = 'restart_alt', value = 'script-message reset-rmn-defaults'},
+				{title = t('Screenshot (Video Only)'), hint = 'Shift+S', value = 'async screenshot video'},
 			},
 		},
 		{
@@ -1287,8 +1286,7 @@ function create_default_menu_items()
 						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right' and '● ' or '') .. t('Bottom Right (Above Sub)'), value = 'script-message wt-set-chat-pos bottom-right', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right')},
 					},
 				},
-				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off'), separator = true},
-				{title = t('Reset Video & Playback Defaults'), icon = 'restart_alt', value = 'script-message reset-rmn-defaults'},
+				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off')},
 			},
 		},
 		{
@@ -1325,6 +1323,7 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
+				{title = t('Reset Video & Playback Defaults'), icon = 'restart_alt', value = 'script-message reset-rmn-defaults', separator = true},
 				{
 					title = t('UI Theme'),
 					hint = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light') and t('Light') or t('Dark'),
