@@ -37,6 +37,7 @@ local state = {
     tone_mapping = "auto",       -- "auto" | "spline" | "bt.2390" | "mobius" | "reinhard"
     gamma_mode = "dark",         -- "dark" | "normal" | "daylight"
     icc_auto = false,
+    chroma_enhance = true,       -- JointBilateral luma-guided chroma upscaler for 4:2:0 streams
     anime_mode = "auto",         -- "auto" | "on" | "off"
 }
 
@@ -290,7 +291,7 @@ local function apply_video_preset(preset, show_osd)
 end
 
 apply_sharpen_mode = function(mode, show_osd)
-    if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "adaptive" then
+    if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "gsr" and mode ~= "ssim" and mode ~= "adaptive" then
         mode = "auto"
     end
     state.sharpen_mode = mode
@@ -299,6 +300,10 @@ apply_sharpen_mode = function(mode, show_osd)
     local desired_shader = nil
     local label = "Off"
     local resolved = "off"
+    local prof = get_current_video_profile()
+    local disp_h = mp.get_property_number("display-height", 0) or 0
+    local use_acme_half = (not state.low_battery_mode) and prof.is_4k and (disp_h > 0 and disp_h <= 1200) and ((mp.get_property_number("video-params/h", 0) or 0) >= 2000)
+
     if state.low_battery_mode then
         desired_shader = nil
         label = "Off (Low Battery)"
@@ -311,28 +316,35 @@ apply_sharpen_mode = function(mode, show_osd)
         desired_shader = "~~/shaders/CAS.glsl"
         label = "CAS (Light)"
         resolved = "cas"
+    elseif mode == "gsr" then
+        desired_shader = "~~/shaders/SnapdragonGSR.glsl"
+        label = "Snapdragon GSR (Upscale)"
+        resolved = "gsr"
+    elseif mode == "ssim" then
+        desired_shader = "~~/shaders/SSimSuperRes.glsl"
+        label = "SSimSuperRes"
+        resolved = "ssim"
     elseif mode == "adaptive" then
         desired_shader = "~~/shaders/adaptive-sharpen.glsl"
         label = "Adaptive Sharpen (Strong)"
         resolved = "adaptive"
     else
-        local prof = get_current_video_profile()
         if prof.is_hdr then
             desired_shader = nil
             label = "Auto (Off — HDR)"
-            resolved = "off • HDR"
+            resolved = use_acme_half and "acme-0.5x • HDR" or "off • HDR"
         elseif prof.is_4k then
             desired_shader = nil
-            label = "Auto (Off — 4K/1440p)"
-            resolved = "off • 4K"
+            label = use_acme_half and "Auto (acme-0.5x — 4K→1080p)" or "Auto (Off — 4K/1440p)"
+            resolved = use_acme_half and "acme-0.5x • 4K" or "off • 4K"
         elseif prof.is_anime then
             desired_shader = nil
             label = "Auto (Off — Anime shader active)"
             resolved = "anime-crisp"
         elseif prof.is_low_res or prof.is_low_bitrate then
-            desired_shader = "~~/shaders/adaptive-sharpen.glsl"
-            label = "Auto (Adaptive — Soft/Low-Bitrate)"
-            resolved = "adaptive"
+            desired_shader = "~~/shaders/SnapdragonGSR.glsl"
+            label = "Auto (Snapdragon GSR — Soft/Low-Bitrate)"
+            resolved = "gsr"
         else
             desired_shader = "~~/shaders/CAS.glsl"
             label = "Auto (CAS — 1080p SDR)"
@@ -341,20 +353,34 @@ apply_sharpen_mode = function(mode, show_osd)
     end
     mp.set_property("user-data/rmn/sharpen-resolved", resolved)
 
-    -- Replace only sharpening shaders while preserving ambient & anime shaders
+    -- Replace only sharpening/scaling shaders while preserving ambient & anime shaders
     local cur = mp.get_property_native("glsl-shaders") or {}
     local kept = {}
     for _, sh in ipairs(cur) do
         local lo = tostring(sh):lower()
-        if not lo:find("cas%.glsl") and not lo:find("adaptive%-sharpen%.glsl") then
+        if not lo:find("cas%.glsl")
+            and not lo:find("adaptive%-sharpen%.glsl")
+            and not lo:find("snapdragongsr%.glsl")
+            and not lo:find("ssimsuperres%.glsl")
+            and not lo:find("acme%-0%.5x%.glsl")
+            and not lo:find("jointbilateral%.glsl") then
             kept[#kept + 1] = sh
         end
+    end
+    -- Fast 4K->1080p downscaler (reduces GPU & battery load)
+    if use_acme_half then
+        kept[#kept + 1] = "~~/shaders/acme-0.5x.glsl"
+    end
+    -- Luma-guided chroma upscaler for 4:2:0 streams (cleaner reds/blues, tiny cost)
+    if (not state.low_battery_mode) and state.chroma_enhance and (not use_acme_half) then
+        kept[#kept + 1] = "~~/shaders/JointBilateral.glsl"
     end
     if desired_shader then
         kept[#kept + 1] = desired_shader
     end
     mp.set_property_native("glsl-shaders", kept)
-    if show_osd then mp.osd_message("Sharpening: " .. label, 2.2) end
+    mp.set_property("user-data/rmn/chroma-enhance", state.chroma_enhance and "yes" or "no")
+    if show_osd then mp.osd_message("Sharpening / Upscale: " .. label, 2.2) end
 end
 
 apply_deband_level = function(level, show_osd)
@@ -510,8 +536,11 @@ local function load_settings()
         if data.audio_preset == "neutral" or data.audio_preset == "studio" or data.audio_preset == "night" then
             state.audio_preset = data.audio_preset
         end
-        if data.sharpen_mode == "auto" or data.sharpen_mode == "off" or data.sharpen_mode == "cas" or data.sharpen_mode == "adaptive" then
+        if data.sharpen_mode == "auto" or data.sharpen_mode == "off" or data.sharpen_mode == "cas" or data.sharpen_mode == "gsr" or data.sharpen_mode == "ssim" or data.sharpen_mode == "adaptive" then
             state.sharpen_mode = data.sharpen_mode
+        end
+        if type(data.chroma_enhance) == "boolean" then
+            state.chroma_enhance = data.chroma_enhance
         end
         if data.deband_level == "auto" or data.deband_level == "off" or data.deband_level == "light" or data.deband_level == "medium" or data.deband_level == "strong" then
             state.deband_level = data.deband_level
@@ -810,6 +839,13 @@ end)
 
 mp.register_script_message("toggle-icc-auto", function()
     apply_icc_auto(not state.icc_auto, true)
+    save_settings()
+end)
+
+mp.register_script_message("toggle-chroma-enhance", function()
+    state.chroma_enhance = not state.chroma_enhance
+    apply_sharpen_mode(state.sharpen_mode, false)
+    mp.osd_message("Chroma Upscaler (JointBilateral): " .. (state.chroma_enhance and "ON" or "OFF"), 2)
     save_settings()
 end)
 

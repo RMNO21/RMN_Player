@@ -976,6 +976,8 @@ function create_default_menu_items()
 	local cur_gamma_mode = get_rmn_str('user-data/rmn/gamma-mode', 'dark')
 	local raw_icc = mp.get_property_native('user-data/rmn/icc-auto')
 	local cur_icc_auto = (raw_icc == true or raw_icc == 'yes' or raw_icc == '"yes"')
+	local raw_ce = mp.get_property_native('user-data/rmn/chroma-enhance')
+	local cur_chroma_enhance = (raw_ce == nil) or (raw_ce == true or raw_ce == 'yes' or raw_ce == '"yes"')
 	local cur_anime_mode = get_rmn_str('user-data/rmn/anime-mode', 'auto')
 	local raw_aa = mp.get_property_native('user-data/rmn/anime-active')
 	local cur_anime_active = (raw_aa == true or raw_aa == 'yes' or raw_aa == '"yes"')
@@ -995,6 +997,8 @@ function create_default_menu_items()
 		auto = t('Auto') .. ' (' .. cur_sharpen_res .. ')',
 		off = t('Off'),
 		cas = t('CAS'),
+		gsr = t('Snapdragon GSR'),
+		ssim = t('SSimSuperRes'),
 		adaptive = t('Adaptive'),
 	}
 	local deband_labels = {
@@ -1055,14 +1059,16 @@ function create_default_menu_items()
 					},
 				},
 				{
-					title = t('Sharpening'),
+					title = t('Sharpening & Upscale'),
 					hint = sharpen_labels[cur_sharpen_mode] or t('Auto'),
 					icon = 'deblur',
 					items = {
-						{title = (cur_sharpen_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_sharpen_mode == 'auto' and ('ACTIVE: ' .. cur_sharpen_res .. ' • ') or '') .. t('Adapts to 4K/HDR/Bitrate/Anime'), value = 'script-message set-sharpen-mode auto', active = (cur_sharpen_mode == 'auto')},
+						{title = (cur_sharpen_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_sharpen_mode == 'auto' and ('ACTIVE: ' .. cur_sharpen_res .. ' • ') or '') .. t('GSR/CAS/acme-0.5x/HDR-safe'), value = 'script-message set-sharpen-mode auto', active = (cur_sharpen_mode == 'auto')},
 						{title = (cur_sharpen_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_sharpen_mode == 'off' and 'ACTIVE • ' or '') .. t('No sharpening'), value = 'script-message set-sharpen-mode off', active = (cur_sharpen_mode == 'off')},
 						{title = (cur_sharpen_mode == 'cas' and '● ' or '') .. t('CAS (Light)'), hint = (cur_sharpen_mode == 'cas' and 'ACTIVE • ' or '') .. t('Natural, halo-free'), value = 'script-message set-sharpen-mode cas', active = (cur_sharpen_mode == 'cas')},
-						{title = (cur_sharpen_mode == 'adaptive' and '● ' or '') .. t('Adaptive Sharpen (Strong)'), hint = (cur_sharpen_mode == 'adaptive' and 'ACTIVE • ' or '') .. t('For soft 720p streams'), value = 'script-message set-sharpen-mode adaptive', active = (cur_sharpen_mode == 'adaptive')},
+						{title = (cur_sharpen_mode == 'gsr' and '● ' or '') .. t('Snapdragon GSR (Fast Upscale)'), hint = (cur_sharpen_mode == 'gsr' and 'ACTIVE • ' or '') .. t('Best for 720p & soft streams'), value = 'script-message set-sharpen-mode gsr', active = (cur_sharpen_mode == 'gsr')},
+						{title = (cur_sharpen_mode == 'ssim' and '● ' or '') .. t('SSimSuperRes'), hint = (cur_sharpen_mode == 'ssim' and 'ACTIVE • ' or '') .. t('Clean anti-ringing upscale'), value = 'script-message set-sharpen-mode ssim', active = (cur_sharpen_mode == 'ssim')},
+						{title = (cur_sharpen_mode == 'adaptive' and '● ' or '') .. t('Adaptive Sharpen (Strong)'), hint = (cur_sharpen_mode == 'adaptive' and 'ACTIVE • ' or '') .. t('Maximum edge crispness'), value = 'script-message set-sharpen-mode adaptive', active = (cur_sharpen_mode == 'adaptive')},
 					},
 				},
 				{
@@ -1089,6 +1095,7 @@ function create_default_menu_items()
 						{title = (cur_tone_mapping == 'reinhard' and '● ' or '') .. 'Reinhard', hint = (cur_tone_mapping == 'reinhard' and 'ACTIVE • ' or '') .. t('Soft contrast'), value = 'script-message set-tone-mapping reinhard', active = (cur_tone_mapping == 'reinhard')},
 					},
 				},
+				{title = t('Chroma Upscaler (JointBilateral)'), hint = cur_chroma_enhance and 'ON' or 'OFF', icon = 'lens_blur', value = 'script-message toggle-chroma-enhance', active = cur_chroma_enhance},
 				{title = t('Color Management (ICC)'), hint = cur_icc_auto and 'ON' or 'OFF', icon = 'palette', value = 'script-message toggle-icc-auto', active = cur_icc_auto},
 				{
 					title = t('Anime Enhance'),

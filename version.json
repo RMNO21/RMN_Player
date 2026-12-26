@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.9.3",
-  "version_code": 393,
+  "version": "3.10.0",
+  "version_code": 3100,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Smart per-file Auto video tuning: Sharpening & Debanding now adapt dynamically to 4K/HDR, bitrate (<2.2 Mbps), resolution, and AniList anime detection while strictly preserving any manual non-Auto setting permanently.",
+  "changelog": "awesome-mpv integration: Bundle Snapdragon GSR v1, SSimSuperRes, JointBilateral chroma upscaler & automatic acme-0.5x 4K->1080p downscaler, plus evafast-style hold-F (2.0x -> 3.0x) fast-forward.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
