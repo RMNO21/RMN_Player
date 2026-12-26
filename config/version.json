@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.18.2",
-  "version_code": 3182,
+  "version": "3.18.3",
+  "version_code": 3183,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Watch Together input lock bug (0.30s watchdog vs 0.35s suppress_events_until) by replacing time-based suppression with exact expected-value filtering (expect_pause, expect_speed, expect_seek_until). Verified 5/5 PASS (Δ=0.00s pause, Δ=0.04s conflict, ep1->ep2 auto-switch) on a local ntfy-compatible relay with 2 real mpv instances.",
+  "changelog": "Eliminate all remaining Co-Host echo/authority bugs: pending_remote_seeks counter (no short timeout race on slow streams), exact last_remote_url matching on file-loaded, synchronous authority claim on real user input (never reverted by 0.30s watchdog), and remove nudge_active block on real user speed changes. Verified 10/10 PASS (TOTAL_FAILS=0) on 33s jitter-injected 2-player torture test.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

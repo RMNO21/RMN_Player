@@ -214,13 +214,12 @@ local last_seek_time = 0
 local applying_remote = false
 local nudge_active = false
 local last_drift = 0
--- Exact expected remote values so we ONLY ignore our own programmatic writes,
--- NEVER blocking real user pause/play/seek input!
+-- Exact echo-suppression tracking (zero short-timeout races on slow HTTP streams!)
 local expect_pause = nil
 local expect_speed = nil
-local expect_seek_until = 0
+local pending_remote_seeks = 0
+local last_remote_seek_ts = 0
 local last_remote_url = nil
-local loading_remote_url_until = 0
 
 local function sync_user_data()
     local role_str = active and ((owner_pid == my_pid) and "host" or "guest") or "off"
@@ -271,9 +270,9 @@ local function stop_session(silent)
     last_drift = 0
     expect_pause = nil
     expect_speed = nil
-    expect_seek_until = 0
+    pending_remote_seeks = 0
+    last_remote_seek_ts = 0
     last_remote_url = nil
-    loading_remote_url_until = 0
     cleanup_sse()
     if heartbeat_timer then heartbeat_timer:kill(); heartbeat_timer = nil end
     if broadcast_timer then broadcast_timer:kill(); broadcast_timer = nil end
@@ -348,6 +347,7 @@ local function publish_local_state(reason, take_authority)
         lamport = lamport + 1
         owner_pid = my_pid
         remote_state = nil
+        last_remote_url = nil
         nudge_active = false
         last_drift = 0
     elseif owner_pid ~= my_pid then
@@ -376,6 +376,18 @@ end
 
 local function schedule_local_broadcast(reason)
     if not active then return end
+    -- Immediately claim local authority synchronously so the 0.30s watchdog can NEVER
+    -- revert a real user click (Pause/Play/Seek/Speed) before the FIFO POST fires!
+    if owner_pid ~= my_pid then
+        lamport = lamport + 1
+        owner_pid = my_pid
+        remote_state = nil
+        last_remote_url = nil
+        nudge_active = false
+        last_drift = 0
+        publish_local_state(reason, false)
+        return
+    end
     if broadcast_timer then broadcast_timer:kill() end
     broadcast_timer = mp.add_timeout(0.05, function()
         broadcast_timer = nil
@@ -424,16 +436,18 @@ local function enforce_remote_state(force_seek)
 
             if rs.pause then
                 nudge_active = false
-                if abs_d > 0.50 and can_seek then
+                if abs_d > 0.40 and can_seek then
                     last_seek_time = now
-                    expect_seek_until = now + 0.35
+                    pending_remote_seeks = pending_remote_seeks + 1
+                    last_remote_seek_ts = now
                     mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
                 end
             else
                 if abs_d > 0.65 and can_seek then
                     nudge_active = false
                     last_seek_time = now
-                    expect_seek_until = now + 0.35
+                    pending_remote_seeks = pending_remote_seeks + 1
+                    last_remote_seek_ts = now
                     mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
                 elseif abs_d > 0.20 and abs_d <= 0.65 then
                     nudge_active = true
@@ -503,7 +517,6 @@ local function apply_remote_cmd(cmd)
             local cur_online = get_active_online_url()
             if cur_online ~= u and last_loaded_url ~= u then
                 last_loaded_url = u
-                loading_remote_url_until = (mp.get_time() or 0) + 2.0
                 mp.commandv("script-message", "rmn-leave-home-for-wt")
                 mp.commandv("loadfile", u, "replace")
                 mp.osd_message("Watch Together: Loading " .. tostring(cmd.title or "stream") .. "...", 2.8)
@@ -686,15 +699,19 @@ mp.observe_property("speed", "number", function(_, val)
         return -- ignore our own programmatic speed/nudge write
     end
     expect_speed = nil
-    if not nudge_active then
-        schedule_local_broadcast("speed")
-    end
+    schedule_local_broadcast("speed")
 end)
 
 mp.register_event("seek", function()
     if not active then return end
-    if (mp.get_time() or 0) < expect_seek_until then
-        return -- ignore our own programmatic seek
+    local now = mp.get_time() or 0
+    -- Safety expiry if a queued seek was coalesced by mpv
+    if pending_remote_seeks > 0 and (now - last_remote_seek_ts) > 5.0 then
+        pending_remote_seeks = 0
+    end
+    if pending_remote_seeks > 0 then
+        pending_remote_seeks = pending_remote_seeks - 1
+        return -- ignore our own programmatic remote seek echo
     end
     schedule_local_broadcast("seek")
 end)
@@ -702,15 +719,20 @@ end)
 mp.register_event("file-loaded", function()
     if not active then return end
     local cur_url = get_active_online_url()
-    if cur_url and cur_url == last_remote_url and (mp.get_time() or 0) < loading_remote_url_until then
-        -- We just loaded the stream requested by the other co-host -> sync to their state!
-        mp.add_timeout(0.25, function() enforce_remote_state(true) end)
+    if cur_url and last_remote_url and cur_url == last_remote_url then
+        -- We loaded the stream requested by the other co-host -> sync strictly, never steal control!
+        mp.add_timeout(0.20, function() enforce_remote_state(true) end)
         return
     end
     if cur_url and cur_url ~= last_remote_url then
-        -- Local user switched to a NEW episode/stream -> take control & share with peer!
         last_loaded_url = cur_url
         schedule_local_broadcast("file")
+    end
+end)
+
+mp.register_event("playback-restart", function()
+    if active and owner_pid ~= my_pid and remote_state then
+        mp.add_timeout(0.05, function() enforce_remote_state(false) end)
     end
 end)
 
@@ -760,7 +782,7 @@ mp.register_script_message("wt-open-shared-media", function()
     if pending_stream_url and pending_stream_url:match("^https?://") then
         local u = pending_stream_url
         last_loaded_url = u
-        loading_remote_url_until = (mp.get_time() or 0) + 2.0
+        last_remote_url = u
         mp.commandv("script-message", "rmn-leave-home-for-wt")
         mp.commandv("loadfile", u, "replace")
         mp.osd_message("Opening shared stream...", 2.5)
