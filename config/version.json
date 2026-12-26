@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.20.5",
-  "version_code": 3205,
+  "version": "3.21.0",
+  "version_code": 3210,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "CRITICAL Windows fix: rename reserved read-only PowerShell parameter $pid -> $pktId in wt_mqtt_bridge.ps1 (Build-Subscribe crashed immediately on Windows, leaving Watch Together stuck on Connecting... forever).",
+  "changelog": "Add Watch Together Safe Typing Mode (auto-chat on first keypress, preserves typed letter, protects settings while in a room), 1-click Reset Video & Playback Defaults, and set default Picture Profile to Balanced / Cinema and Room Gamma to Normal (+4).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

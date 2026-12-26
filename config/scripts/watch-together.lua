@@ -34,6 +34,15 @@ local brokers_csv = "broker.emqx.io,broker.hivemq.com"
 local broker_port = 8883
 local active_broker = ""
 local chat_pos = "top-right" -- "top-right" | "top-center" | "top-left" | "bottom-left" | "bottom-right"
+local safe_typing_mode = true
+local safe_bindings_active = false
+
+local SAFE_TYPING_KEYS = {
+    "a", "b", "c", "d", "e", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "v", "w", "x", "y", "z",
+    "A", "B", "C", "D", "E", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q", "R", "S", "U", "V", "W", "X", "Y", "Z",
+    "ض", "ص", "ث", "ق", "غ", "ع", "ه", "خ", "ح", "ج", "چ", "ش", "س", "ی", "ب", "ل", "ا", "ت", "ن", "م", "ک", "گ",
+    "ظ", "ط", "ز", "ر", "ذ", "د", "پ", "و",
+}
 
 local VALID_CHAT_POS = {
     ["top-right"] = true,
@@ -60,6 +69,9 @@ local function load_settings()
         if type(d.chat_pos) == "string" and VALID_CHAT_POS[d.chat_pos] then
             chat_pos = d.chat_pos
         end
+        if type(d.safe_typing) == "boolean" then
+            safe_typing_mode = d.safe_typing
+        end
     end
 end
 
@@ -68,6 +80,7 @@ local function save_settings()
         brokers = brokers_csv,
         port = broker_port,
         chat_pos = chat_pos,
+        safe_typing = safe_typing_mode,
     }
     local ok, s = pcall(utils.format_json, payload)
     if not ok or not s then return end
@@ -401,6 +414,7 @@ local function sync_user_data()
     mp.set_property("user-data/rmn/wt-code", room_code and format_code_display(room_code) or "")
     mp.set_property("user-data/rmn/wt-has-pending-media", pending_stream_url and "yes" or "no")
     mp.set_property("user-data/rmn/wt-chat-pos", chat_pos)
+    mp.set_property("user-data/rmn/wt-safe-typing", safe_typing_mode and "yes" or "no")
     if active then
         local pos = mp.get_property_number("time-pos", 0) or 0
         local p = mp.get_property_bool("pause", false)
@@ -424,10 +438,19 @@ local function cleanup_bridge()
     active_broker = ""
 end
 
+local function clear_safe_typing_keys()
+    if not safe_bindings_active then return end
+    for i = 1, #SAFE_TYPING_KEYS do
+        pcall(mp.remove_key_binding, "wt_safe_key_" .. i)
+    end
+    safe_bindings_active = false
+end
+
 local function stop_session(silent)
     local was_active = active
     session_gen = session_gen + 1
     active = false
+    clear_safe_typing_keys()
     room_code = nil
     room_topic = nil
     owner_pid = nil
@@ -827,6 +850,7 @@ local function create_room(existing_code)
     start_mqtt_bridge(session_gen)
     start_room_timers()
     start_chat_timer()
+    apply_safe_typing_keys()
     publish_local_state("start", false)
 end
 
@@ -851,12 +875,13 @@ local function join_room(invite_code)
     sync_user_data()
 
     local disp = format_code_display(clean)
-    mp.osd_message("Watch Together: Connecting to " .. disp .. "...", 3.0)
+    mp.osd_message("Watch Together: Connecting to " .. disp .. "...\n(Press T to chat • Safe Typing ON)", 3.2)
     msg.info("Watch Together joined MQTT room (code=" .. disp .. ", pid=" .. my_pid .. ")")
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
     start_chat_timer()
+    apply_safe_typing_keys()
 end
 
 -- ============================================================================
@@ -1030,7 +1055,7 @@ local function send_chat_message(text)
     end
 end
 
-local function open_chat_input()
+local function open_chat_input(initial_text)
     if not active then return end
     if not has_input or not mp_input or not mp_input.get then
         mp.osd_message("Chat input requires mpv input module", 2.0)
@@ -1040,6 +1065,8 @@ local function open_chat_input()
     render_chat_overlay()
     mp_input.get({
         prompt = "Chat > ",
+        default_text = (type(initial_text) == "string") and initial_text or "",
+        cursor_position = (type(initial_text) == "string") and (#initial_text + 1) or 1,
         submit = function(text)
             chat_input_open = false
             mp_input.terminate()
@@ -1052,6 +1079,26 @@ local function open_chat_input()
         end,
     })
 end
+
+local function apply_safe_typing_keys()
+    clear_safe_typing_keys()
+    if not active or not safe_typing_mode then return end
+    for i, key in ipairs(SAFE_TYPING_KEYS) do
+        local k = key
+        mp.add_forced_key_binding(k, "wt_safe_key_" .. i, function()
+            open_chat_input(k)
+        end)
+    end
+    safe_bindings_active = true
+end
+
+mp.register_script_message("wt-toggle-safe-typing", function()
+    safe_typing_mode = not safe_typing_mode
+    save_settings()
+    sync_user_data()
+    apply_safe_typing_keys()
+    mp.osd_message("Safe Typing Mode: " .. (safe_typing_mode and "ON (Auto-Chat)" or "OFF"), 2.0)
+end)
 
 mp.register_script_message("wt-set-chat-pos", function(pos)
     if VALID_CHAT_POS[pos] then

@@ -30,12 +30,12 @@ local local_hook_script = config_dir .. "/local-battery-hook.sh"
 -- ============================================================================
 local state = {
     low_battery_mode = false,
-    video_preset = "oled_punch", -- "neutral" | "balanced" | "oled_punch"
+    video_preset = "balanced",   -- "neutral" | "balanced" | "oled_punch"
     audio_preset = "studio",     -- "studio" | "neutral" | "night"
     sharpen_mode = "auto",       -- "auto" | "off" | "cas" | "adaptive"
     deband_level = "auto",       -- "auto" | "off" | "light" | "medium" | "strong"
     tone_mapping = "auto",       -- "auto" | "spline" | "bt.2390" | "mobius" | "reinhard"
-    gamma_mode = "dark",         -- "dark" | "normal" | "daylight"
+    gamma_mode = "normal",       -- "dark" | "normal" | "daylight"
     icc_auto = false,
     chroma_enhance = true,       -- JointBilateral luma-guided chroma upscaler for 4:2:0 streams
     anime_mode = "auto",         -- "auto" | "on" | "off"
@@ -889,6 +889,29 @@ end)
 mp.register_script_message("set-anime-mode", function(mode)
     apply_anime_mode(mode, true)
     save_settings()
+end)
+
+mp.register_script_message("reset-rmn-defaults", function()
+    state.video_preset = "balanced"
+    state.gamma_mode = "normal"
+    state.audio_preset = "studio"
+    state.sharpen_mode = "auto"
+    state.deband_level = "auto"
+    state.tone_mapping = "auto"
+    state.chroma_enhance = true
+    apply_video_preset("balanced", false)
+    apply_gamma_mode("normal", false)
+    apply_audio_preset("studio", false)
+    apply_sharpen_mode("auto", false)
+    apply_deband_level("auto", false)
+    apply_tone_mapping("auto", false)
+    mp.set_property_number("speed", 1.0)
+    mp.set_property_number("sub-delay", 0)
+    mp.set_property_number("audio-delay", 0)
+    mp.set_property("video-aspect-override", "no")
+    mp.commandv("script-message", "set-ambient-fill-mode", "off")
+    save_settings()
+    mp.osd_message("Reset to Defaults (Balanced / Cinema • Normal Room)", 2.5)
 end)
 
 mp.register_event("file-loaded", function()
