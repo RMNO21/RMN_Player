@@ -170,7 +170,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.15.0"
+local app_version = "3.15.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1497,6 +1497,7 @@ render = function(menu_type_override)
         { id = "nav_archive",  label = "⌕   Archive",  hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
         { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
         { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
+        { id = "nav_wt_join",  label = "⇄   Join Host", hint = "WT", active = false, fn = function() mp.commandv("script-message", "wt-join-clipboard") end },
     }
     -- Theme toggle button pinned neatly near the bottom of the rail
     local t_btn_y = wh - 86 * s
@@ -2298,6 +2299,10 @@ mp.register_script_message("rmn-update-status", function(...)
     local txt = table.concat({...}, " ")
     update_status_text = (txt ~= "") and txt or nil
     if active then render() end
+end)
+
+mp.register_script_message("rmn-leave-home-for-wt", function()
+    if active then set_active(false) end
 end)
 
 mp.register_script_message("rmn-go-home", function()

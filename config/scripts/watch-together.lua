@@ -162,7 +162,31 @@ local last_guest_warn_ts = 0
 local last_sent_ts = 0
 local host_seq = 0
 local guest_last_seq = -1
+local guest_first_poll = true
 local pending_stream_url = nil
+local guest_loaded_url = nil
+
+-- Resolves active playback path to its real HTTP/HTTPS stream URL (supports temp_stream_cache!)
+local function get_active_online_url()
+    local path = mp.get_property("path") or ""
+    if path == "" then return nil end
+    if path:match("^https?://") then return path end
+    local norm = path:gsub("\\", "/")
+    local key = norm:match("/temp_stream_cache/([%x]+)%.[^/]+$")
+    if key then
+        local meta_path = config_dir .. "/temp_stream_cache/" .. key .. ".meta.json"
+        local f = io.open(meta_path, "r")
+        if f then
+            local raw = f:read("*a")
+            f:close()
+            local ok, d = pcall(utils.parse_json, raw or "")
+            if ok and type(d) == "table" and type(d.url) == "string" and d.url:match("^https?://") then
+                return d.url
+            end
+        end
+    end
+    return nil
+end
 
 local function sync_user_data()
     mp.set_property("user-data/rmn/wt-role", role)
@@ -185,7 +209,9 @@ local function stop_session(silent)
     room_topic = nil
     last_host_state = nil
     pending_stream_url = nil
+    guest_loaded_url = nil
     guest_last_seq = -1
+    guest_first_poll = true
     applying_remote = false
     abort_poll()
     if heartbeat_timer then
@@ -224,16 +250,21 @@ end
 
 local function send_host_state(reason)
     if role ~= "host" or not room_topic then return end
+    local stream_url = get_active_online_url()
+    if not stream_url then return end
     local pos = mp.get_property_number("time-pos", nil)
     if pos == nil then pos = 0 end
     local paused = mp.get_property_bool("pause", true)
     local speed = mp.get_property_number("speed", 1.0) or 1.0
+    local title = mp.get_property("media-title") or mp.get_property("filename") or "Stream"
     publish_payload({
         t = "state",
         r = reason or "sync",
         p = paused,
         pos = math.floor(pos * 100) / 100,
         sp = math.floor(speed * 100) / 100,
+        url = stream_url,
+        title = title,
     })
 end
 
@@ -247,6 +278,11 @@ local function schedule_host_broadcast(reason)
 end
 
 local function start_host(existing_code)
+    local stream_url = get_active_online_url()
+    if not stream_url then
+        mp.osd_message("Watch Together: Play an online stream first to Host", 3.0)
+        return
+    end
     stop_session(true)
     local clean = normalize_code(existing_code) or normalize_code(generate_invite_code())
     role = "host"
@@ -257,14 +293,14 @@ local function start_host(existing_code)
 
     local disp = format_code_display(clean)
     set_clipboard(disp)
-    mp.osd_message("Watch Together HOST: " .. disp .. "\n(Invite code copied to clipboard)", 4.5)
+    mp.osd_message("Watch Together HOST: " .. disp .. "\n(Code copied • Stream shared automatically)", 4.5)
     msg.info("Watch Together hosting started (code=" .. disp .. ")")
 
     send_host_state("start")
-    heartbeat_timer = mp.add_periodic_timer(10.0, function()
+    heartbeat_timer = mp.add_periodic_timer(8.0, function()
         if role ~= "host" then return end
         local now = mp.get_time() or 0
-        if (now - last_sent_ts) >= 9.0 then
+        if (now - last_sent_ts) >= 7.0 then
             send_host_state("hb")
         end
     end)
@@ -272,22 +308,16 @@ end
 
 local function host_share_current_media()
     if role ~= "host" then
-        mp.osd_message("Start Hosting first to share a stream", 2.2)
+        mp.osd_message("Play an online stream & Start Hosting first", 2.5)
         return
     end
-    local path = mp.get_property("path") or ""
-    if not path:match("^https?://") then
+    local stream_url = get_active_online_url()
+    if not stream_url then
         mp.osd_message("Only online HTTP/HTTPS streams can be shared", 2.5)
         return
     end
-    local title = mp.get_property("media-title") or mp.get_property("filename") or "Stream"
-    publish_payload({
-        t = "media",
-        url = path,
-        title = title,
-        pos = math.floor((mp.get_property_number("time-pos", 0) or 0) * 100) / 100,
-    })
-    mp.osd_message("Sent current stream link to Guest!", 2.5)
+    send_host_state("media")
+    mp.osd_message("Shared current stream & timestamp with Guest!", 2.5)
 end
 
 -- ============================================================================
@@ -348,28 +378,36 @@ local function handle_guest_message(raw_line)
         guest_last_seq = seq
     end
 
-    if cmd.t == "state" then
-        last_host_state = {
-            pause = (cmd.p == true),
-            pos = tonumber(cmd.pos) or 0,
-            speed = tonumber(cmd.sp) or 1.0,
-            recv_time = mp.get_time() or 0,
-        }
-        enforce_host_state()
-    elseif cmd.t == "media" then
+    if cmd.t == "state" or cmd.t == "media" then
         local u = cmd.url
         if type(u) == "string" and u:match("^https?://") then
             pending_stream_url = u
             sync_user_data()
-            local lbl = tostring(cmd.title or "Host stream")
-            mp.osd_message("Host shared stream: " .. lbl .. "\n(Menu → Watch Together → Open Host Stream)", 5.0)
+            local cur_online = get_active_online_url()
+            if cur_online ~= u and guest_loaded_url ~= u then
+                guest_loaded_url = u
+                mp.commandv("script-message", "rmn-leave-home-for-wt")
+                mp.commandv("loadfile", u, "replace")
+                mp.osd_message("Watch Together: Loading Host stream (" .. tostring(cmd.title or "Stream") .. ")...", 3.0)
+            end
+        end
+        if cmd.t == "state" then
+            last_host_state = {
+                pause = (cmd.p == true),
+                pos = tonumber(cmd.pos) or 0,
+                speed = tonumber(cmd.sp) or 1.0,
+                recv_time = mp.get_time() or 0,
+            }
+            enforce_host_state()
         end
     end
 end
 
 local function start_guest_poll(my_gen)
     if role ~= "guest" or my_gen ~= session_gen or not room_topic then return end
-    local url = relay_url .. "/" .. room_topic .. "/json?since=30s&poll=1"
+    local since_q = guest_first_poll and "all" or "120s"
+    guest_first_poll = false
+    local url = relay_url .. "/" .. room_topic .. "/json?since=" .. since_q .. "&poll=1"
     poll_handle = mp.command_native_async({
         name = "subprocess",
         playback_only = false,
@@ -380,6 +418,7 @@ local function start_guest_poll(my_gen)
         poll_handle = nil
         if my_gen ~= session_gen or role ~= "guest" then return end
         if ok and res and res.status == 0 and res.stdout and res.stdout ~= "" then
+            -- Parse all lines and apply latest host state cleanly
             for line in res.stdout:gmatch("[^\r\n]+") do
                 handle_guest_message(line)
             end
@@ -401,11 +440,13 @@ local function start_guest(invite_code)
     room_code = clean
     room_topic = code_to_topic(clean)
     guest_last_seq = -1
+    guest_first_poll = true
+    guest_loaded_url = nil
     last_host_state = nil
     sync_user_data()
 
     local disp = format_code_display(clean)
-    mp.osd_message("Watch Together GUEST: " .. disp .. "\n(Following Host playback)", 3.5)
+    mp.osd_message("Watch Together GUEST: " .. disp .. "\n(Syncing Host stream...)", 3.5)
     msg.info("Watch Together joined as Guest (code=" .. disp .. ")")
     start_guest_poll(session_gen)
 end
@@ -443,6 +484,14 @@ mp.register_event("seek", function()
     elseif role == "guest" and last_host_state and not applying_remote then
         warn_guest_locked()
         mp.add_timeout(0.05, enforce_host_state)
+    end
+end)
+
+mp.register_event("file-loaded", function()
+    if role == "host" then
+        schedule_host_broadcast("file")
+    elseif role == "guest" and last_host_state then
+        mp.add_timeout(0.6, enforce_host_state)
     end
 end)
 

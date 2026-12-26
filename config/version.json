@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.15.0",
-  "version_code": 3150,
-  "release_date": "2026-12-26",
+  "version": "3.15.1",
+  "version_code": 3151,
+  "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add zero-server-cost invite-only Watch Together (watch-together.lua): Host creates a 60-bit random invite code and controls play/pause/seek/speed/stream link; Guest pastes code and strictly follows Host until leaving. Uses configurable HTTPS relay (default: ntfy.sh) via curl.",
+  "changelog": "Restrict Watch Together hosting to online streams (including temp_stream_cache lookup), auto-include stream URL in every host state/heartbeat, auto-load & sync stream on Guest join, and add a Join Host button to the Home Dashboard sidebar.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
