@@ -97,9 +97,14 @@ local function check_and_update()
         stop_polling(status_file)
 
         if not success or not res or res.status ~= 0 then
-            set_ui_status("Update failed", 4)
-            msg.warn("Update check failed")
-            mp.add_timeout(4.0, function() mp.commandv("script-message", "rmn-update-status", "") end)
+            local raw_out = (res and res.stdout or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            local raw_err = (res and res.stderr or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            local reason = raw_out:match("^ERROR:%s*(.+)") or raw_err:match("([^\r\n]+)") or ""
+            if #reason > 90 then reason = reason:sub(1, 90) .. "..." end
+            local ui_msg = reason ~= "" and ("Update failed: " .. reason) or "Update failed"
+            set_ui_status(ui_msg, 5)
+            msg.warn("Update check failed: " .. (reason ~= "" and reason or ("status=" .. tostring(res and res.status))))
+            mp.add_timeout(5.0, function() mp.commandv("script-message", "rmn-update-status", "") end)
             return
         end
 

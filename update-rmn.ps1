@@ -3,6 +3,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 $ConfigDir = "$env:APPDATA\RMN-Player"
 $LocalVersionFile = Join-Path $ConfigDir "version.json"
 $StatusFile = Join-Path $ConfigDir "update-status.txt"
@@ -26,10 +29,10 @@ if (Test-Path $LocalVersionFile) {
 
 # Fetch remote version
 try {
-    $remote = Invoke-RestMethod -Uri $RemoteUrl -Headers @{"User-Agent"="RMN-Player"} -TimeoutSec 7 -UseBasicParsing
+    $remote = Invoke-RestMethod -Uri $RemoteUrl -Headers @{"User-Agent"="RMN-Player"} -TimeoutSec 15 -UseBasicParsing
     $remoteVersion = $remote.version
 } catch {
-    Write-Output "ERROR: Connection failed"
+    Write-Output ("ERROR: Connection failed (" + $_.Exception.Message + ")")
     exit 1
 }
 
@@ -75,39 +78,43 @@ try {
 
     if (Test-Path $srcConfig) {
         if (Test-Path "$srcConfig\scripts") {
-            Copy-Item "$srcConfig\scripts\*" "$ConfigDir\scripts" -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path "$ConfigDir\scripts" -Force | Out-Null
+            Copy-Item "$srcConfig\scripts\*" "$ConfigDir\scripts" -Recurse -Force
         }
         if (Test-Path "$srcConfig\script-modules") {
             New-Item -ItemType Directory -Path "$ConfigDir\script-modules" -Force | Out-Null
-            Copy-Item "$srcConfig\script-modules\*" "$ConfigDir\script-modules" -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$srcConfig\script-modules\*" "$ConfigDir\script-modules" -Recurse -Force
         }
         if (Test-Path "$srcConfig\shaders") {
-            Copy-Item "$srcConfig\shaders\*" "$ConfigDir\shaders" -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path "$ConfigDir\shaders" -Force | Out-Null
+            Copy-Item "$srcConfig\shaders\*" "$ConfigDir\shaders" -Recurse -Force
         }
         if (Test-Path "$srcConfig\fonts") {
+            New-Item -ItemType Directory -Path "$ConfigDir\fonts" -Force | Out-Null
             Copy-Item "$srcConfig\fonts\*" "$ConfigDir\fonts" -Recurse -Force -ErrorAction SilentlyContinue
         }
         if (Test-Path "$srcConfig\script-opts") {
-            Copy-Item "$srcConfig\script-opts\*" "$ConfigDir\script-opts" -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path "$ConfigDir\script-opts" -Force | Out-Null
+            Copy-Item "$srcConfig\script-opts\*" "$ConfigDir\script-opts" -Recurse -Force
         }
         if (Test-Path "$srcConfig\input.conf") {
-            Copy-Item "$srcConfig\input.conf" "$ConfigDir\input.conf" -Force -ErrorAction SilentlyContinue
+            Copy-Item "$srcConfig\input.conf" "$ConfigDir\input.conf" -Force
         }
         if (Test-Path "$srcConfig\mpv.conf") {
-            Copy-Item "$srcConfig\mpv.conf" "$ConfigDir\mpv.conf" -Force -ErrorAction SilentlyContinue
+            Copy-Item "$srcConfig\mpv.conf" "$ConfigDir\mpv.conf" -Force
         }
         if (Test-Path "$srcConfig\archive-sources.json") {
-            Copy-Item "$srcConfig\archive-sources.json" "$ConfigDir\archive-sources.json" -Force -ErrorAction SilentlyContinue
+            Copy-Item "$srcConfig\archive-sources.json" "$ConfigDir\archive-sources.json" -Force
         }
         if (Test-Path "$srcConfig\rmn-icon.png") {
             Copy-Item "$srcConfig\rmn-icon.png" "$ConfigDir\rmn-icon.png" -Force -ErrorAction SilentlyContinue
         }
         if (Test-Path "$srcConfig\version.json") {
-            Copy-Item "$srcConfig\version.json" "$ConfigDir\version.json" -Force -ErrorAction SilentlyContinue
+            Copy-Item "$srcConfig\version.json" "$ConfigDir\version.json" -Force
         }
     }
     if (Test-Path (Join-Path $root.FullName "update-rmn.ps1")) {
-        Copy-Item (Join-Path $root.FullName "update-rmn.ps1") "$ConfigDir\update-rmn.ps1" -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $root.FullName "update-rmn.ps1") "$ConfigDir\update-rmn.ps1" -Force
     }
 
     Write-Output "UPDATED:$remoteVersion"

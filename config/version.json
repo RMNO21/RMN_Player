@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.22.2",
-  "version_code": 3222,
+  "version": "3.22.3",
+  "version_code": 3223,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Watch Together forward-referenced apply_safe_typing_keys crash, log MQTT bridge exit errors, and only reveal/copy room invite code after confirmed TLS broker connection.",
+  "changelog": "Force TLS 1.2 in Windows updater, stop hiding Copy-Item failures, increase version check timeout to 15s, and surface actual error text in rmn-updater.lua.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
