@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.8",
-  "version_code": 368,
+  "version": "3.6.9",
+  "version_code": 369,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Add failover_gen generation guard & archive-cancel-failover so switching titles or pressing Home never lets stale async failovers hijack playback, add curl -g (--globoff) for URLs with brackets, add pure-Lua UTF-16 LE/BE Persian subtitle decoding, and purge orphaned .meta.json files in prune_cache().",
+  "changelog": "Fix: Ensure rmn-go-home cancels in-flight failover/loading even when Dashboard is already visible, and guard all nested async search/page callbacks in online-archive.lua with is_stale().",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

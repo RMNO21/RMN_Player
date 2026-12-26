@@ -93,7 +93,7 @@ local notice_level = nil        -- "info" | "warn" | "error" | nil
 local notice_text = nil
 local notice_timer = nil
 local poster_slots = {}
-local app_version = "3.6.8"
+local app_version = "3.6.9"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1960,13 +1960,13 @@ mp.register_script_message("rmn-update-status", function(...)
 end)
 
 mp.register_script_message("rmn-go-home", function()
+    mp.commandv("script-message", "open-url-stop-loading")
+    mp.commandv("script-message", "archive-cancel-failover")
     if active then return end
     local has_file = mp.get_property("path")
     if has_file and has_file ~= "" then
         pcall(capture_current_frame, true)
     end
-    mp.commandv("script-message", "open-url-stop-loading")
-    mp.commandv("script-message", "archive-cancel-failover")
     mp.commandv("stop")
     set_active(true)
 end)

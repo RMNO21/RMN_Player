@@ -2756,6 +2756,7 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 				capture_stderr = true,
 				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, api_url },
 			}, function(ok, res)
+				if is_stale() then return end
 				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
 					try_f2m_search(idx + 1)
 					return
@@ -2793,6 +2794,7 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 					capture_stderr = true,
 					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, chosen.url },
 				}, function(ok2, res2)
+					if is_stale() then return end
 					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then
 						fallback_to_ds_alts("Stream link is broken or unavailable on all sources")
 						return
