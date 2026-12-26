@@ -193,7 +193,15 @@ end
 mp.register_script_message("cycle-ambient-fill", cycle_ambient_fill)
 mp.register_script_message("toggle-ambient-fill", cycle_ambient_fill)
 mp.register_script_message("set-ambient-fill-mode", set_ambient_fill_mode)
-mp.register_event("file-loaded", apply_effect)
+mp.register_event("file-loaded", function()
+    -- Reset persistent shader seam-latch state for each new file
+    if active_shader then
+        local sh = active_shader
+        pcall(mp.commandv, "change-list", "glsl-shaders", "remove", sh)
+        active_shader = nil
+    end
+    apply_effect()
+end)
 mp.observe_property("fullscreen", "bool", apply_effect)
 mp.observe_property("video-params", "native", apply_effect)
 set_ambient_active(false)

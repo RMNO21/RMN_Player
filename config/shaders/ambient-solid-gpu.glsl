@@ -6,6 +6,8 @@
 
 //!BUFFER AMB_SOLID_STATE
 //!VAR vec4 ring[16];
+//!VAR vec4 seam_votes;
+//!VAR vec4 seam_locked;
 //!STORAGE
 
 //!HOOK MAIN
@@ -79,46 +81,57 @@ void hook() {
     }
     vec3 smooth_col = clamp(sum_col / 9554.0, 0.0, 1.0);
     imageStore(out_image, ivec2(0, 0), vec4(smooth_col, 1.0));
+
+    // 5. One-shot latched 1-2px dead-edge seam detector (top, bottom, left, right).
+    // Runs on 1 GPU thread per frame; once locked (>=8 confirmed bright frames), stays FIXED forever.
+    float rim_y = 1.5 / HOOKED_size.y;
+    float inn_y = 4.5 / HOOKED_size.y;
+    float rim_x = 1.5 / HOOKED_size.x;
+    float inn_x = 4.5 / HOOKED_size.x;
+    float hits[4] = float[](0.0, 0.0, 0.0, 0.0);
+    const float pts[6] = float[](0.15, 0.30, 0.45, 0.55, 0.70, 0.85);
+    const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+    if (seam_locked.x < 0.5 || seam_locked.y < 0.5) {
+        for (int i = 0; i < 6; i++) {
+            float x = pts[i];
+            float lt_e = dot(HOOKED_tex(vec2(x, rim_y)).rgb, lw);
+            float lt_i = dot(HOOKED_tex(vec2(x, inn_y)).rgb, lw);
+            if ((lt_e < 0.055 && lt_i > 0.14) || (lt_e > 0.90 && lt_i < 0.72)) hits[0] += 1.0;
+
+            float lb_e = dot(HOOKED_tex(vec2(x, 1.0 - rim_y)).rgb, lw);
+            float lb_i = dot(HOOKED_tex(vec2(x, 1.0 - inn_y)).rgb, lw);
+            if ((lb_e < 0.055 && lb_i > 0.14) || (lb_e > 0.90 && lb_i < 0.72)) hits[1] += 1.0;
+        }
+        if (hits[0] >= 5.0) seam_votes.x += 1.0;
+        if (hits[1] >= 5.0) seam_votes.y += 1.0;
+        if (seam_votes.x >= 8.0) seam_locked.x = 1.0;
+        if (seam_votes.y >= 8.0) seam_locked.y = 1.0;
+    }
+    if (seam_locked.z < 0.5 || seam_locked.w < 0.5) {
+        for (int i = 0; i < 6; i++) {
+            float y = pts[i];
+            float ll_e = dot(HOOKED_tex(vec2(rim_x, y)).rgb, lw);
+            float ll_i = dot(HOOKED_tex(vec2(inn_x, y)).rgb, lw);
+            if ((ll_e < 0.055 && ll_i > 0.14) || (ll_e > 0.90 && ll_i < 0.72)) hits[2] += 1.0;
+
+            float lr_e = dot(HOOKED_tex(vec2(1.0 - rim_x, y)).rgb, lw);
+            float lr_i = dot(HOOKED_tex(vec2(1.0 - inn_x, y)).rgb, lw);
+            if ((lr_e < 0.055 && lr_i > 0.14) || (lr_e > 0.90 && lr_i < 0.72)) hits[3] += 1.0;
+        }
+        if (hits[2] >= 5.0) seam_votes.z += 1.0;
+        if (hits[3] >= 5.0) seam_votes.w += 1.0;
+        if (seam_votes.z >= 8.0) seam_locked.z = 1.0;
+        if (seam_votes.w >= 8.0) seam_locked.w = 1.0;
+    }
 }
 
 //!HOOK MAIN
 //!BIND HOOKED
 //!BIND AMB_SOLID
+//!BIND AMB_SOLID_STATE
 //!DESC RMN Solid Ambient Fill Composite (Pure Color, Zero Banding)
 //!WIDTH OUTPUT.w
 //!HEIGHT OUTPUT.h
-
-float amb_luma(vec3 c) {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
-
-// Detects a thin 1-2px dead black/white encoding seam on horizontal edge (top/bottom).
-// Runs ONLY on the outer 2.5px rim (<0.3% of screen). Never triggers on dark scenes.
-bool is_dead_edge_h(float v_edge, float v_inner) {
-    float black_hits = 0.0;
-    float white_hits = 0.0;
-    const float xs[4] = float[](0.20, 0.40, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-        float le = amb_luma(HOOKED_tex(vec2(xs[i], v_edge)).rgb);
-        float li = amb_luma(HOOKED_tex(vec2(xs[i], v_inner)).rgb);
-        if (le < 0.055 && li > 0.12) black_hits += 1.0;
-        if (le > 0.90  && li < 0.72) white_hits += 1.0;
-    }
-    return (black_hits >= 3.0) || (white_hits >= 3.0);
-}
-
-bool is_dead_edge_v(float u_edge, float u_inner) {
-    float black_hits = 0.0;
-    float white_hits = 0.0;
-    const float ys[4] = float[](0.20, 0.40, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-        float le = amb_luma(HOOKED_tex(vec2(u_edge, ys[i])).rgb);
-        float li = amb_luma(HOOKED_tex(vec2(u_inner, ys[i])).rgb);
-        if (le < 0.055 && li > 0.12) black_hits += 1.0;
-        if (le > 0.90  && li < 0.72) white_hits += 1.0;
-    }
-    return (black_hits >= 3.0) || (white_hits >= 3.0);
-}
 
 vec4 hook() {
     vec2 pos = HOOKED_pos;
@@ -134,10 +147,9 @@ vec4 hook() {
         float bar = (1.0 - h_frac) * 0.5;
         if (pos.y >= bar && pos.y <= (1.0 - bar)) {
             float v = (pos.y - bar) / h_frac;
-            float rim = 2.5 / HOOKED_size.y;
-            float inn = 4.5 / HOOKED_size.y;
-            bool seam = (v < rim && is_dead_edge_h(v, inn))
-                     || (v > (1.0 - rim) && is_dead_edge_h(v, 1.0 - inn));
+            float trim = 2.0 / HOOKED_size.y;
+            bool seam = (seam_locked.x > 0.5 && v < trim)
+                     || (seam_locked.y > 0.5 && v > (1.0 - trim));
             if (!seam) {
                 return HOOKED_tex(vec2(pos.x, v));
             }
@@ -148,10 +160,9 @@ vec4 hook() {
         float bar = (1.0 - w_frac) * 0.5;
         if (pos.x >= bar && pos.x <= (1.0 - bar)) {
             float u = (pos.x - bar) / w_frac;
-            float rim = 2.5 / HOOKED_size.x;
-            float inn = 4.5 / HOOKED_size.x;
-            bool seam = (u < rim && is_dead_edge_v(u, inn))
-                     || (u > (1.0 - rim) && is_dead_edge_v(u, 1.0 - inn));
+            float trim = 2.0 / HOOKED_size.x;
+            bool seam = (seam_locked.z > 0.5 && u < trim)
+                     || (seam_locked.w > 0.5 && u > (1.0 - trim));
             if (!seam) {
                 return HOOKED_tex(vec2(u, pos.y));
             }

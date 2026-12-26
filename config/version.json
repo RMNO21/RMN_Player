@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.13.1",
-  "version_code": 3131,
+  "version": "3.13.2",
+  "version_code": 3132,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Zero-overhead GPU seam cleaner in ambient-solid-gpu.glsl and ambient-glow-gpu.glsl: eliminates 1-2px dead black/white border lines between the video and ambient background without cropping, zooming, CPU cost, or false triggers on dark scenes.",
+  "changelog": "Latch detected 1-2px edge seams per video in GPU SSBO storage so trimmed borders stay permanently locked with zero flicker on dark scenes or seeks, resetting cleanly on new file load.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
