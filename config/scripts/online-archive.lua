@@ -3702,65 +3702,167 @@ mp.add_timeout(1.8, function()
 	end
 end)
 
-mp.register_script_message("archive-find-next-season", function(cur_url, next_s_str)
-	local next_s = tonumber(next_s_str)
+local next_season_busy = false
+
+local function load_next_season_impl(cur_url, next_s, mode)
 	if not cur_url or not next_s or next_s < 2 then return end
+	if next_season_busy then return end
+	local auto_play = (mode == "play")
 	local ctx = infer_play_ctx_from_url(cur_url)
-	if not ctx or not ctx.is_series or not ctx.title or ctx.title == "" then return end
+	if not ctx or not ctx.is_series or not ctx.title or ctx.title == "" then
+		if auto_play then mp.osd_message("Next season: could not detect series", 2.5) end
+		return
+	end
+
+	-- If S(next_s)E01 is already in the playlist, jump to it directly on play
+	local cur_pl = mp.get_property_native("playlist") or {}
+	for i, item in ipairs(cur_pl) do
+		if item.filename then
+			local ps, pe = extract_ep_sort_nums(item.filename)
+			if ps == next_s and pe == 1 then
+				if auto_play then
+					mp.set_property_number("playlist-pos", i - 1)
+					mp.set_property_bool("pause", false)
+					mp.osd_message(string.format("Playing Season %02d Episode 01", next_s), 2.5)
+				end
+				return
+			end
+		end
+	end
+
+	next_season_busy = true
+	if auto_play then
+		mp.osd_message(string.format("Searching for %s — Season %02d...", ctx.title, next_s), 3)
+	end
 
 	local cur_s = next_s - 1
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local cand_url = cur_url:gsub(string.format("/[sS]%02d([/%.])", cur_s), string.format("/S%02d%%1", next_s))
 	                        :gsub(string.format("[sS]%02d[eE]%02d", cur_s, ctx.episode or 1), string.format("S%02dE01", next_s))
 
-	local function append_next_ep(ep_url, label_str)
-		if not ep_url or ep_url == "" then return end
-		local pl = mp.get_property_native("playlist") or {}
-		local norm_new = ep_url:gsub("[?#].*$", ""):lower()
-		for _, item in ipairs(pl) do
-			if item.filename and item.filename:gsub("[?#].*$", ""):lower() == norm_new then
-				return
-			end
-		end
-		mp.commandv("loadfile", ep_url, "append")
-		mp.osd_message(label_str or string.format("Next season queued: S%02dE01", next_s), 3)
-		msg.info("Next season auto-detected: " .. tostring(ctx.title) .. " " .. (label_str or string.format("S%02dE01", next_s)))
+	local function finish_busy()
+		next_season_busy = false
 	end
 
-	local function verify_and_append(ep_url, on_fail)
+	local function fail_not_found()
+		finish_busy()
+		if auto_play then
+			mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3)
+		end
+	end
+
+	local function commit_season_urls(urls, label_str)
+		finish_busy()
+		if not urls or #urls == 0 then
+			if auto_play then
+				mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3)
+			end
+			return
+		end
+		local pl = mp.get_property_native("playlist") or {}
+		local seen = {}
+		for _, item in ipairs(pl) do
+			if item.filename then
+				seen[item.filename:gsub("[?#].*$", ""):lower()] = true
+			end
+		end
+		local added = 0
+		if auto_play then
+			local first = urls[1]
+			mp.commandv("script-message", "open-url-load", first)
+			if #urls > 1 then
+				mp.add_timeout(0.8, function()
+					local q_seen = { [first:gsub("[?#].*$", ""):lower()] = true }
+					for i = 2, #urls do
+						local u = urls[i]
+						local k = u:gsub("[?#].*$", ""):lower()
+						if not q_seen[k] then
+							q_seen[k] = true
+							mp.commandv("loadfile", u, "append")
+						end
+					end
+				end)
+			end
+			mp.osd_message(label_str or string.format("%s — Season %02d (%d ep%s)", ctx.title, next_s, #urls, #urls == 1 and "" or "s"), 3)
+		else
+			for _, u in ipairs(urls) do
+				local k = u:gsub("[?#].*$", ""):lower()
+				if not seen[k] then
+					seen[k] = true
+					mp.commandv("loadfile", u, "append")
+					added = added + 1
+				end
+			end
+			if added > 0 then
+				mp.osd_message(label_str or string.format("Season %02d queued (%d ep%s)", next_s, added, added == 1 and "" or "s"), 3)
+			end
+		end
+		msg.info(string.format("Next season loaded (%s): %s S%02d (%d eps)", mode or "append", tostring(ctx.title), next_s, #urls))
+	end
+
+	local function verify_and_commit(urls, on_fail)
+		if not urls or #urls == 0 then
+			if on_fail then on_fail() else fail_not_found() end
+			return
+		end
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
 			capture_stdout = true,
 			capture_stderr = true,
-			args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, ep_url },
+			args = { curl_bin, "-g", "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, urls[1] },
 		}, function(ok, res)
 			if ok and res and res.status == 0 and parse_last_head_ok(res.stdout) then
-				append_next_ep(ep_url)
+				commit_season_urls(urls)
 			elseif on_fail then
 				on_fail()
+			else
+				fail_not_found()
 			end
 		end)
 	end
 
-	-- 2) Film2Media mirrors search
+	local function pick_best_season_folder(s_list)
+		if not s_list or #s_list == 0 then return nil end
+		local want_q = (ctx.quality or ""):lower()
+		local want_a = (ctx.audio or ""):lower()
+		local best, best_sc = nil, -999
+		for _, item in ipairs(s_list) do
+			if item.folder then
+				local sc = 0
+				local iq = (item.quality or ""):lower()
+				local ia = (item.version or ""):lower()
+				if want_q ~= "" and iq:find(want_q, 1, true) then sc = sc + 50 end
+				if want_a ~= "" and ia:find(want_a, 1, true) then sc = sc + 20 end
+				if iq:find("1080", 1, true) then sc = sc + 10
+				elseif iq:find("720", 1, true) then sc = sc + 5 end
+				if sc > best_sc then
+					best_sc = sc
+					best = item
+				end
+			end
+		end
+		return best or s_list[1]
+	end
+
+	-- 2) Film2Media mirrors search (collect all episodes for next_s matching quality/audio)
 	local function probe_f2m()
 		local encoded = url_encode(ctx.title)
 		local function try_m(idx)
-			if idx > #f2m_mirrors then return end
+			if idx > #f2m_mirrors then fail_not_found(); return end
 			local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
 			mp.command_native_async({
 				name = "subprocess",
 				playback_only = false,
 				capture_stdout = true,
 				capture_stderr = true,
-				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
+				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
 			}, function(ok, res)
 				if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
 					try_m(idx + 1); return
 				end
 				local pok, data = pcall(utils.parse_json, res.stdout)
-				if not pok or type(data) ~= "table" then return end
+				if not pok or type(data) ~= "table" then fail_not_found(); return end
 				local chosen = nil
 				for _, row in ipairs(data) do
 					if type(row) == "table" and row.url and row.title and row.subtype == "series" then
@@ -3770,27 +3872,47 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 						end
 					end
 				end
-				if not chosen then return end
+				if not chosen then fail_not_found(); return end
 				mp.command_native_async({
 					name = "subprocess",
 					playback_only = false,
 					capture_stdout = true,
 					capture_stderr = true,
-					args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, chosen.url },
+					args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, chosen.url },
 				}, function(ok2, res2)
-					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then return end
+					if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then fail_not_found(); return end
 					local links = parse_f2m_media_links(res2.stdout)
-					local best = pick_best_matching_link(links, ctx.quality, ctx.audio, true, next_s, 1)
-					if best and best.season == next_s and best.episode == 1 then
-						verify_and_append(best.url)
+					local ep_map = {}
+					local want_q = (ctx.quality or ""):lower()
+					local want_a = (ctx.audio or ""):lower()
+					for _, l in ipairs(links or {}) do
+						if l.season == next_s and l.episode and l.url then
+							local lq = (l.quality or ""):lower()
+							local la = (l.audio or ""):lower()
+							local sc = 0
+							if want_q ~= "" and lq:find(want_q, 1, true) then sc = sc + 50 end
+							if want_a ~= "" and la:find(want_a, 1, true) then sc = sc + 20 end
+							if lq:find("1080", 1, true) then sc = sc + 10
+							elseif lq:find("720", 1, true) then sc = sc + 5 end
+							local cur_best = ep_map[l.episode]
+							if not cur_best or sc > cur_best.sc then
+								ep_map[l.episode] = { ep = l.episode, url = l.url, sc = sc }
+							end
+						end
 					end
+					local sorted_eps = {}
+					for _, v in pairs(ep_map) do sorted_eps[#sorted_eps + 1] = v end
+					table.sort(sorted_eps, function(a, b) return a.ep < b.ep end)
+					local urls = {}
+					for _, v in ipairs(sorted_eps) do urls[#urls + 1] = v.url end
+					verify_and_commit(urls, fail_not_found)
 				end)
 			end)
 		end
 		try_m(1)
 	end
 
-	-- 1.5) DonyayeSerial local catalog lookup for S(next_s)E01
+	-- 1.5) DonyayeSerial local catalog lookup for full Season next_s
 	local function probe_donyaye_next_season()
 		if #catalog == 0 then probe_f2m(); return end
 		local matches = search_catalog(ctx.title, 8)
@@ -3805,37 +3927,55 @@ mp.register_script_message("archive-find-next-season", function(cur_url, next_s_
 		local slice = read_detail_slice(catalog[picked].detail_pos)
 		local seasons = slice and parse_series_links(slice) or nil
 		local s_list = seasons and seasons[next_s] or nil
-		if not s_list or #s_list == 0 or not s_list[1].folder then
+		local chosen_folder = pick_best_season_folder(s_list)
+		if not chosen_folder or not chosen_folder.folder then
 			probe_f2m(); return
 		end
-		local folder_url = s_list[1].folder
+		local folder_url = chosen_folder.folder
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
 			capture_stdout = true,
 			capture_stderr = true,
-			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, folder_url },
+			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, folder_url },
 		}, function(okf, resf)
 			if okf and resf and resf.status == 0 and resf.stdout then
 				local eps = parse_episode_list_from_html(resf.stdout, folder_url)
-				for _, ep in ipairs(eps) do
+				local ep_list = {}
+				for _, ep in ipairs(eps or {}) do
 					local sn, en = extract_ep_sort_nums(ep.filename or ep.label or "")
-					if sn == next_s and en == 1 and ep.url then
-						verify_and_append(ep.url, probe_f2m)
-						return
+					if sn == next_s and en and ep.url then
+						ep_list[#ep_list + 1] = { ep = en, url = ep.url }
 					end
+				end
+				table.sort(ep_list, function(a, b) return a.ep < b.ep end)
+				local urls = {}
+				for _, v in ipairs(ep_list) do urls[#urls + 1] = v.url end
+				if #urls > 0 then
+					verify_and_commit(urls, probe_f2m)
+					return
 				end
 			end
 			probe_f2m()
 		end)
 	end
 
-	-- 1) Fast direct URL pattern probe (0 overhead if same server layout)
-	if cand_url ~= cur_url then
-		verify_and_append(cand_url, probe_donyaye_next_season)
-	else
+	-- 1) Prefer full-season catalog lookup first so all episodes of Season N+1 are queued together
+	if #catalog > 0 then
 		probe_donyaye_next_season()
+	elseif cand_url ~= cur_url then
+		verify_and_commit({ cand_url }, probe_f2m)
+	else
+		probe_f2m()
 	end
+end
+
+mp.register_script_message("archive-load-next-season", function(cur_url, next_s_str, mode)
+	load_next_season_impl(cur_url, tonumber(next_s_str), mode or "play")
+end)
+
+mp.register_script_message("archive-find-next-season", function(cur_url, next_s_str)
+	load_next_season_impl(cur_url, tonumber(next_s_str), "append")
 end)
 
 -- Cross-provider lookup for missing next episode SxxE(yy+1) when URL pattern fails

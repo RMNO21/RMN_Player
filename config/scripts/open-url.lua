@@ -2472,9 +2472,50 @@ mp.register_script_message("open-url-cache-status", function()
 	mp.osd_message(string.format("Stream Cache: %d MB (%d files)", math.floor(mb + 0.5), count), 3.0)
 end)
 
--- Minimal Next Episode countdown OSD (last 15s of a playlist item) + Next-Season auto-detection
+-- Minimal Next Episode countdown OSD (last 15s of a playlist item) + Next-Season auto-detection & auto-play
 local last_next_ep_sec = -1
 local next_season_probed_key = nil
+local next_season_autoplayed_key = nil
+
+local function trigger_auto_next_season_play()
+	local pl_pos = mp.get_property_number("playlist-pos", -1)
+	local pl_cnt = mp.get_property_number("playlist-count", 0)
+	if pl_pos < 0 or pl_cnt < 1 then return end
+	if pl_pos + 1 < pl_cnt then
+		-- Next episode (or pre-queued next season) is already in playlist; advance cleanly
+		mp.commandv("playlist-next", "weak")
+		mp.set_property_bool("pause", false)
+		return
+	end
+	local cur_url = resolve_effective_url(mp.get_property("path") or "")
+	if cur_url == "" or not is_web_url(cur_url) then return end
+	local sn, en = nil, nil
+	if has_rmn_common and rmn_common.extract_ep_nums then
+		sn, en = rmn_common.extract_ep_nums(cur_url)
+	else
+		local s_str, e_str = cur_url:match("[sS](%d+)[eE][pP]?(%d+)")
+		sn, en = tonumber(s_str), tonumber(e_str)
+	end
+	if sn and en and sn >= 1 then
+		local akey = string.format("%s|S%02d", cur_url:gsub("[?#].*$", ""), sn + 1)
+		if next_season_autoplayed_key ~= akey then
+			next_season_autoplayed_key = akey
+			mp.commandv("script-message", "archive-load-next-season", cur_url, tostring(sn + 1), "play")
+		end
+	end
+end
+
+-- Works even with keep-open=yes when the final episode finishes
+mp.observe_property("eof-reached", "bool", function(_, reached)
+	if reached then
+		local pl_pos = mp.get_property_number("playlist-pos", -1)
+		local pl_cnt = mp.get_property_number("playlist-count", 0)
+		if pl_pos >= 0 and pl_cnt >= 1 and pl_pos >= (pl_cnt - 1) then
+			trigger_auto_next_season_play()
+		end
+	end
+end)
+
 mp.add_periodic_timer(1.0, function()
 	if mp.get_property_bool("idle-active", false) or mp.get_property_bool("pause", false) then
 		last_next_ep_sec = -1
@@ -2487,7 +2528,7 @@ mp.add_periodic_timer(1.0, function()
 	if dur <= 60 or pos <= 0 then return end
 	local rem = math.ceil(dur - pos)
 
-	-- At last episode of a season, probe for Season N+1 Episode 01 automatically once
+	-- At last episode of a season, pre-queue Season N+1 episodes silently within last 90s
 	if pl_pos >= 0 and pl_cnt >= 1 and pl_pos >= (pl_cnt - 1) and rem <= 90 then
 		local cur_url = resolve_effective_url(mp.get_property("path") or "")
 		if cur_url ~= "" and is_web_url(cur_url) then
@@ -2503,6 +2544,9 @@ mp.add_periodic_timer(1.0, function()
 				if next_season_probed_key ~= pkey then
 					next_season_probed_key = pkey
 					mp.commandv("script-message", "archive-find-next-season", cur_url, tostring(sn + 1))
+				end
+				if rem <= 1 then
+					trigger_auto_next_season_play()
 				end
 			end
 		end

@@ -1782,6 +1782,7 @@ bind_command('playlist', create_self_updating_menu_opener({
 	serializer = function(playlist)
 		local items = {}
 		local force_filename = mp.get_property_native('osd-playlist-entry') == 'filename'
+		local max_season, last_series_url = nil, nil
 		for index, item in ipairs(playlist) do
 			local raw_title = type(item.title) == 'string' and #item.title > 0 and item.title or false
 			local display_title, display_hint = format_playlist_entry(item.filename, index)
@@ -1794,22 +1795,51 @@ bind_command('playlist', create_self_updating_menu_opener({
 				active = item.current,
 				value = index,
 			}
+			if type(item.filename) == 'string' and is_protocol(item.filename) then
+				local s_str = item.filename:match('[sS](%d+)[eE][pP]?%d+')
+				local s_num = tonumber(s_str)
+				if s_num and s_num >= 1 and (not max_season or s_num >= max_season) then
+					max_season = s_num
+					last_series_url = item.filename
+				end
+			end
+		end
+		if max_season and last_series_url then
+			items[#items + 1] = {
+				title = t('Next Season'),
+				hint = string.format('S%02d  ▸', max_season + 1),
+				icon = 'skip_next',
+				separator = true,
+				bold = true,
+				value = { action = 'next_season', url = last_series_url, next_s = max_season + 1 },
+			}
 		end
 		return items
 	end,
-	on_activate = function(event) mp.commandv('set', 'playlist-pos-1', tostring(event.value)) end,
+	on_activate = function(event)
+		if type(event.value) == 'table' and event.value.action == 'next_season' then
+			mp.commandv('script-message', 'archive-load-next-season', event.value.url, tostring(event.value.next_s), 'play')
+		else
+			mp.commandv('set', 'playlist-pos-1', tostring(event.value))
+		end
+	end,
 	on_paste = function(event) mp.commandv('loadfile', tostring(event.value), 'append') end,
 	on_key = function(event)
-		if event.id == 'ctrl+c' and event.selected_item then
+		if event.id == 'ctrl+c' and event.selected_item and type(event.selected_item.value) == 'number' then
 			local payload = mp.get_property_native('playlist/' .. (event.selected_item.value - 1) .. '/filename')
 			set_clipboard(payload)
 		end
 	end,
 	on_move = function(event)
+		if event.from_index > state.playlist_count or event.to_index > state.playlist_count then return end
 		local from, to = event.from_index, event.to_index
 		mp.commandv('playlist-move', tostring(from - 1), tostring(to - (to > from and 0 or 1)))
 	end,
-	on_remove = function(event) mp.commandv('playlist-remove', tostring(event.value - 1)) end,
+	on_remove = function(event)
+		if type(event.value) == 'number' then
+			mp.commandv('playlist-remove', tostring(event.value - 1))
+		end
+	end,
 }))
 bind_command('chapters', create_self_updating_menu_opener({
 	title = t('Chapters'),

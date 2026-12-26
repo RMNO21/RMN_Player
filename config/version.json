@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.8.3",
-  "version_code": 383,
+  "version": "3.8.4",
+  "version_code": 384,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add Balanced / Cinema picture profile between Neutral and OLED Punch, show active/selected & default indicators across settings menus, and overhaul Audio Boost 200+ DSP chain for clean distortion-free hi-fi loudness.",
+  "changelog": "Add distinct Next Season button at the bottom of the Playlist menu, load full Season N+1 episodes across DonyayeSerial & Film2Media mirrors, and auto-advance to Next Season on eof-reached (even with keep-open=yes).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
