@@ -969,7 +969,9 @@ function create_default_menu_items()
 	local cur_video_preset = get_rmn_str('user-data/rmn/video-preset', 'oled_punch')
 	local cur_audio_preset = get_rmn_str('user-data/rmn/audio-preset', 'studio')
 	local cur_sharpen_mode = get_rmn_str('user-data/rmn/sharpen-mode', 'auto')
-	local cur_deband_level = get_rmn_str('user-data/rmn/deband-level', 'medium')
+	local cur_sharpen_res = get_rmn_str('user-data/rmn/sharpen-resolved', 'cas')
+	local cur_deband_level = get_rmn_str('user-data/rmn/deband-level', 'auto')
+	local cur_deband_res = get_rmn_str('user-data/rmn/deband-resolved', 'medium')
 	local cur_tone_mapping = get_rmn_str('user-data/rmn/tone-mapping', 'auto')
 	local cur_gamma_mode = get_rmn_str('user-data/rmn/gamma-mode', 'dark')
 	local raw_icc = mp.get_property_native('user-data/rmn/icc-auto')
@@ -990,12 +992,13 @@ function create_default_menu_items()
 		night = t('Night Mode'),
 	}
 	local sharpen_labels = {
-		auto = t('Auto'),
+		auto = t('Auto') .. ' (' .. cur_sharpen_res .. ')',
 		off = t('Off'),
 		cas = t('CAS'),
 		adaptive = t('Adaptive'),
 	}
 	local deband_labels = {
+		auto = t('Auto') .. ' (' .. cur_deband_res .. ')',
 		off = t('Off'),
 		light = t('Light'),
 		medium = t('Medium'),
@@ -1056,7 +1059,7 @@ function create_default_menu_items()
 					hint = sharpen_labels[cur_sharpen_mode] or t('Auto'),
 					icon = 'deblur',
 					items = {
-						{title = (cur_sharpen_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_sharpen_mode == 'auto' and 'ACTIVE • ' or '') .. t('CAS on HD/SD, Off on 4K/HDR'), value = 'script-message set-sharpen-mode auto', active = (cur_sharpen_mode == 'auto')},
+						{title = (cur_sharpen_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_sharpen_mode == 'auto' and ('ACTIVE: ' .. cur_sharpen_res .. ' • ') or '') .. t('Adapts to 4K/HDR/Bitrate/Anime'), value = 'script-message set-sharpen-mode auto', active = (cur_sharpen_mode == 'auto')},
 						{title = (cur_sharpen_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_sharpen_mode == 'off' and 'ACTIVE • ' or '') .. t('No sharpening'), value = 'script-message set-sharpen-mode off', active = (cur_sharpen_mode == 'off')},
 						{title = (cur_sharpen_mode == 'cas' and '● ' or '') .. t('CAS (Light)'), hint = (cur_sharpen_mode == 'cas' and 'ACTIVE • ' or '') .. t('Natural, halo-free'), value = 'script-message set-sharpen-mode cas', active = (cur_sharpen_mode == 'cas')},
 						{title = (cur_sharpen_mode == 'adaptive' and '● ' or '') .. t('Adaptive Sharpen (Strong)'), hint = (cur_sharpen_mode == 'adaptive' and 'ACTIVE • ' or '') .. t('For soft 720p streams'), value = 'script-message set-sharpen-mode adaptive', active = (cur_sharpen_mode == 'adaptive')},
@@ -1064,12 +1067,13 @@ function create_default_menu_items()
 				},
 				{
 					title = t('Debanding'),
-					hint = deband_labels[cur_deband_level] or t('Medium'),
+					hint = deband_labels[cur_deband_level] or t('Auto'),
 					icon = 'gradient',
 					items = {
+						{title = (cur_deband_level == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_deband_level == 'auto' and ('ACTIVE: ' .. cur_deband_res .. ' • ') or '') .. t('Adapts to 4K/HDR/Bitrate/Anime'), value = 'script-message set-deband-level auto', active = (cur_deband_level == 'auto')},
 						{title = (cur_deband_level == 'off' and '● ' or '') .. t('Off'), value = 'script-message set-deband-level off', active = (cur_deband_level == 'off')},
 						{title = (cur_deband_level == 'light' and '● ' or '') .. t('Light'), hint = (cur_deband_level == 'light' and 'ACTIVE • ' or '') .. t('Preserves fine grain'), value = 'script-message set-deband-level light', active = (cur_deband_level == 'light')},
-						{title = (cur_deband_level == 'medium' and '● ' or '') .. t('Medium (Default)'), hint = (cur_deband_level == 'medium' and 'ACTIVE • ' or '') .. t('Balanced'), value = 'script-message set-deband-level medium', active = (cur_deband_level == 'medium')},
+						{title = (cur_deband_level == 'medium' and '● ' or '') .. t('Medium'), hint = (cur_deband_level == 'medium' and 'ACTIVE • ' or '') .. t('Balanced'), value = 'script-message set-deband-level medium', active = (cur_deband_level == 'medium')},
 						{title = (cur_deband_level == 'strong' and '● ' or '') .. t('Strong (Streaming)'), hint = (cur_deband_level == 'strong' and 'ACTIVE • ' or '') .. t('Fixes blocky dark scenes'), value = 'script-message set-deband-level strong', active = (cur_deband_level == 'strong')},
 					},
 				},

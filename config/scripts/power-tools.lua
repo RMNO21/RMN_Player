@@ -33,7 +33,7 @@ local state = {
     video_preset = "oled_punch", -- "neutral" | "balanced" | "oled_punch"
     audio_preset = "studio",     -- "studio" | "neutral" | "night"
     sharpen_mode = "auto",       -- "auto" | "off" | "cas" | "adaptive"
-    deband_level = "medium",     -- "off" | "light" | "medium" | "strong"
+    deband_level = "auto",       -- "auto" | "off" | "light" | "medium" | "strong"
     tone_mapping = "auto",       -- "auto" | "spline" | "bt.2390" | "mobius" | "reinhard"
     gamma_mode = "dark",         -- "dark" | "normal" | "daylight"
     icc_auto = false,
@@ -191,6 +191,7 @@ local function detect_anime_and_apply()
         if norm_anime_title(extract_clean_media_title()) == nt then
             anime_detected_current = is_anime
             apply_anime_shader_state(false)
+            refresh_auto_video_settings()
             if is_anime then
                 msg.info("AniList detected ANIME: " .. title .. " — anime-crisp.glsl enabled")
             end
@@ -219,12 +220,46 @@ local function get_gamma_value(mode)
     else return 0 end
 end
 
-local function is_current_video_hdr_or_4k()
+local function get_current_video_profile()
     local vp = mp.get_property_native("video-params")
-    if type(vp) ~= "table" then return false, false end
-    local is_hdr = (vp.gamma == "pq" or vp.gamma == "hlg" or vp.primaries == "bt.2020")
-    local is_4k = (tonumber(vp.h) or 0) >= 1440 or (tonumber(vp.w) or 0) >= 2560
-    return is_hdr, is_4k
+    local h = (type(vp) == "table" and tonumber(vp.h)) or 0
+    local w = (type(vp) == "table" and tonumber(vp.w)) or 0
+    local is_hdr = type(vp) == "table" and (vp.gamma == "pq" or vp.gamma == "hlg" or vp.primaries == "bt.2020") or false
+    local is_4k = (h >= 1440 or w >= 2560)
+    local is_low_res = (h > 0 and h <= 720)
+    -- Estimate total bitrate (Mbps) from file-size / duration if video-bitrate isn't reported yet
+    local mbps = 0
+    local vb = mp.get_property_number("video-bitrate", 0) or 0
+    if vb > 0 then
+        mbps = vb / 1000000
+    else
+        local fs = mp.get_property_number("file-size", 0) or 0
+        local dur = mp.get_property_number("duration", 0) or 0
+        if fs > 0 and dur > 30 then
+            mbps = (fs * 8) / dur / 1000000
+        end
+    end
+    local is_low_bitrate = (mbps > 0 and mbps < 2.2)
+    return {
+        is_hdr = is_hdr,
+        is_4k = is_4k,
+        is_low_res = is_low_res,
+        is_low_bitrate = is_low_bitrate,
+        mbps = mbps,
+        is_anime = anime_detected_current,
+    }
+end
+
+local apply_sharpen_mode
+local apply_deband_level
+
+local function refresh_auto_video_settings()
+    if state.sharpen_mode == "auto" and apply_sharpen_mode then
+        apply_sharpen_mode("auto", false)
+    end
+    if state.deband_level == "auto" and apply_deband_level then
+        apply_deband_level("auto", false)
+    end
 end
 
 local function apply_video_preset(preset, show_osd)
@@ -253,7 +288,7 @@ local function apply_video_preset(preset, show_osd)
     mp.set_property("user-data/rmn/video-preset", preset)
 end
 
-local function apply_sharpen_mode(mode, show_osd)
+apply_sharpen_mode = function(mode, show_osd)
     if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "adaptive" then
         mode = "auto"
     end
@@ -262,30 +297,50 @@ local function apply_sharpen_mode(mode, show_osd)
 
     local desired_shader = nil
     local label = "Off"
+    local resolved = "off"
     if state.low_battery_mode then
         desired_shader = nil
         label = "Off (Low Battery)"
+        resolved = "off (battery)"
     elseif mode == "off" then
         desired_shader = nil
         label = "Off"
+        resolved = "off"
     elseif mode == "cas" then
         desired_shader = "~~/shaders/CAS.glsl"
         label = "CAS (Light)"
+        resolved = "cas"
     elseif mode == "adaptive" then
         desired_shader = "~~/shaders/adaptive-sharpen.glsl"
         label = "Adaptive Sharpen (Strong)"
+        resolved = "adaptive"
     else
-        local is_hdr, is_4k = is_current_video_hdr_or_4k()
-        if is_hdr or is_4k then
+        local prof = get_current_video_profile()
+        if prof.is_hdr then
             desired_shader = nil
-            label = is_hdr and "Auto (Off — HDR)" or "Auto (Off — 4K/1440p)"
+            label = "Auto (Off — HDR)"
+            resolved = "off • HDR"
+        elseif prof.is_4k then
+            desired_shader = nil
+            label = "Auto (Off — 4K/1440p)"
+            resolved = "off • 4K"
+        elseif prof.is_anime then
+            desired_shader = nil
+            label = "Auto (Off — Anime shader active)"
+            resolved = "anime-crisp"
+        elseif prof.is_low_res or prof.is_low_bitrate then
+            desired_shader = "~~/shaders/adaptive-sharpen.glsl"
+            label = "Auto (Adaptive — Soft/Low-Bitrate)"
+            resolved = "adaptive"
         else
             desired_shader = "~~/shaders/CAS.glsl"
-            label = "Auto (CAS — HD/SD)"
+            label = "Auto (CAS — 1080p SDR)"
+            resolved = "cas"
         end
     end
+    mp.set_property("user-data/rmn/sharpen-resolved", resolved)
 
-    -- Replace only sharpening shaders while preserving any ambient shaders
+    -- Replace only sharpening shaders while preserving ambient & anime shaders
     local cur = mp.get_property_native("glsl-shaders") or {}
     local kept = {}
     for _, sh in ipairs(cur) do
@@ -298,40 +353,60 @@ local function apply_sharpen_mode(mode, show_osd)
         kept[#kept + 1] = desired_shader
     end
     mp.set_property_native("glsl-shaders", kept)
-    if show_osd then mp.osd_message("Sharpening: " .. label, 2) end
+    if show_osd then mp.osd_message("Sharpening: " .. label, 2.2) end
 end
 
-local function apply_deband_level(level, show_osd)
-    if level ~= "off" and level ~= "light" and level ~= "medium" and level ~= "strong" then
-        level = "medium"
+apply_deband_level = function(level, show_osd)
+    if level ~= "auto" and level ~= "off" and level ~= "light" and level ~= "medium" and level ~= "strong" then
+        level = "auto"
     end
     state.deband_level = level
     mp.set_property("user-data/rmn/deband-level", level)
 
-    if state.low_battery_mode or level == "off" then
+    local eff = level
+    local label = level
+    if state.low_battery_mode then
+        eff = "off"
+        label = "Off (Low Battery)"
+    elseif level == "auto" then
+        local prof = get_current_video_profile()
+        if prof.is_hdr or prof.is_4k then
+            eff = "light"
+            label = "Auto (Light — 4K/HDR)"
+        elseif prof.is_anime or prof.is_low_bitrate or prof.is_low_res then
+            eff = "strong"
+            label = prof.is_anime and "Auto (Strong — Anime)" or "Auto (Strong — Low-Bitrate)"
+        else
+            eff = "medium"
+            label = "Auto (Medium — 1080p)"
+        end
+    end
+    mp.set_property("user-data/rmn/deband-resolved", eff)
+
+    if eff == "off" then
         mp.set_property("deband", "no")
-        if show_osd then mp.osd_message("Debanding: Off", 2) end
+        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Off"), 2) end
         return
     end
     mp.set_property("deband", "yes")
-    if level == "light" then
+    if eff == "light" then
         mp.set_property_number("deband-iterations", 1)
         mp.set_property_number("deband-threshold", 20)
         mp.set_property_number("deband-range", 12)
         mp.set_property_number("deband-grain", 3)
-        if show_osd then mp.osd_message("Debanding: Light", 2) end
-    elseif level == "strong" then
+        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Light"), 2) end
+    elseif eff == "strong" then
         mp.set_property_number("deband-iterations", 3)
         mp.set_property_number("deband-threshold", 48)
         mp.set_property_number("deband-range", 20)
         mp.set_property_number("deband-grain", 10)
-        if show_osd then mp.osd_message("Debanding: Strong (Streaming)", 2) end
+        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Strong (Streaming)"), 2) end
     else
         mp.set_property_number("deband-iterations", 2)
         mp.set_property_number("deband-threshold", 24)
         mp.set_property_number("deband-range", 16)
         mp.set_property_number("deband-grain", 5)
-        if show_osd then mp.osd_message("Debanding: Medium (Default)", 2) end
+        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Medium"), 2) end
     end
 end
 
@@ -437,7 +512,7 @@ local function load_settings()
         if data.sharpen_mode == "auto" or data.sharpen_mode == "off" or data.sharpen_mode == "cas" or data.sharpen_mode == "adaptive" then
             state.sharpen_mode = data.sharpen_mode
         end
-        if data.deband_level == "off" or data.deband_level == "light" or data.deband_level == "medium" or data.deband_level == "strong" then
+        if data.deband_level == "auto" or data.deband_level == "off" or data.deband_level == "light" or data.deband_level == "medium" or data.deband_level == "strong" then
             state.deband_level = data.deband_level
         end
         if data.tone_mapping == "auto" or data.tone_mapping == "spline" or data.tone_mapping == "bt.2390" or data.tone_mapping == "mobius" or data.tone_mapping == "reinhard" then
@@ -743,16 +818,15 @@ mp.register_script_message("set-anime-mode", function(mode)
 end)
 
 mp.register_event("file-loaded", function()
-    mp.add_timeout(0.25, function()
-        if state.sharpen_mode == "auto" then
-            apply_sharpen_mode("auto", false)
-        end
-        if state.anime_mode == "auto" then
-            detect_anime_and_apply()
-        else
-            apply_anime_shader_state(false)
-        end
-    end)
+    anime_detected_current = false
+    if state.anime_mode == "auto" then
+        detect_anime_and_apply()
+    else
+        apply_anime_shader_state(false)
+    end
+    -- Re-evaluate ONLY settings set to "auto" once video-params & bitrate are populated
+    mp.add_timeout(0.4, function() refresh_auto_video_settings() end)
+    mp.add_timeout(1.8, function() refresh_auto_video_settings() end)
 end)
 
 mp.register_script_message("toggle-mini-player", function()

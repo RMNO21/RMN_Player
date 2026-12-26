@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.9.2",
-  "version_code": 392,
+  "version": "3.9.3",
+  "version_code": 393,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Upgrade anime-crisp.glsl to v2: Sobel-based edge reconstruction with strong line sharpening (1.85x), ink darkening, and flat-fill noise cleanup in a single fast GPU pass.",
+  "changelog": "Smart per-file Auto video tuning: Sharpening & Debanding now adapt dynamically to 4K/HDR, bitrate (<2.2 Mbps), resolution, and AniList anime detection while strictly preserving any manual non-Auto setting permanently.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
