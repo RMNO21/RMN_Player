@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.8.5",
-  "version_code": 385,
+  "version": "3.9.0",
+  "version_code": 390,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Read user-data/rmn/* with get_property_native() (fixing JSON-quoted strings that broke active highlights in Picture Profile, Audio Profile & Low Battery menus) and add explicit ● / ACTIVE / ON / OFF indicators.",
+  "changelog": "Video quality suite: Smart Auto-Sharpening (CAS on HD/SD, Off on 4K/HDR) + Adaptive Sharpen, 4-level Debanding (Off/Light/Medium/Strong), HDR Tone Mapping selector, Room Gamma (Dark/Normal/Daylight), and ICC Color Management toggle — all persisted with active/default menu indicators.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
