@@ -44,6 +44,12 @@ local function get_config_dir()
 end
 
 local config_file = get_config_dir() .. '/subtitle-settings.json'
+local delays_file = get_config_dir() .. '/sub-delays.json'
+local MAX_SUB_DELAYS = 300
+local sub_delays = {}
+local delay_save_timer = nil
+local applying_delay = false
+local active_delay_key = nil
 
 -- JSON serialization fallback if mp.utils is restricted
 local function format_json(val)
@@ -146,6 +152,74 @@ local function apply_settings()
     end
 end
 
+local function save_delays_to_disk()
+    local ok, s = pcall(utils.format_json, sub_delays)
+    if not ok or not s then return end
+    local tmp = delays_file .. '.tmp'
+    local f = io.open(tmp, 'w')
+    if f then
+        f:write(s)
+        f:close()
+        os.rename(tmp, delays_file)
+    end
+end
+
+local function schedule_delay_save()
+    if delay_save_timer then delay_save_timer:kill() end
+    delay_save_timer = mp.add_timeout(0.5, function()
+        delay_save_timer = nil
+        save_delays_to_disk()
+    end)
+end
+
+local function prune_sub_delays()
+    local keys = {}
+    for k, v in pairs(sub_delays) do
+        if type(v) == 'table' and tonumber(v.delay) then
+            keys[#keys + 1] = { k = k, ts = tonumber(v.ts) or 0 }
+        end
+    end
+    if #keys <= MAX_SUB_DELAYS then return end
+    table.sort(keys, function(a, b) return a.ts < b.ts end)
+    for i = 1, #keys - MAX_SUB_DELAYS do
+        sub_delays[keys[i].k] = nil
+    end
+end
+
+local function load_delays_from_disk()
+    local f = io.open(delays_file, 'r')
+    if not f then return end
+    local raw = f:read('*a')
+    f:close()
+    local data = parse_json(raw)
+    if type(data) == 'table' then sub_delays = data end
+end
+
+local function get_delay_key()
+    local path = mp.get_property('path') or ''
+    if path == '' then return nil end
+    local fn = mp.get_property('filename') or path
+    local norm = (path:match('^https?://') and (path:gsub('[?#].*$', ''))) or fn
+    return norm:lower()
+end
+
+local function restore_sub_delay_for_file()
+    active_delay_key = get_delay_key()
+    if not active_delay_key then return end
+    local entry = sub_delays[active_delay_key]
+    local target = (type(entry) == 'table' and tonumber(entry.delay)) or 0
+    if math.abs(target) < 0.001 then target = 0 end
+    applying_delay = true
+    local cur = mp.get_property_number('sub-delay', 0) or 0
+    if math.abs(cur - target) >= 0.001 then
+        mp.set_property_number('sub-delay', target)
+        if target ~= 0 then
+            mp.osd_message(string.format('Subtitle Delay restored: %+.1fs', target), 1.8)
+        end
+    end
+    mp.add_timeout(0.15, function() applying_delay = false end)
+end
+
 -- Load from disk
 local function load_from_disk()
     local f = io.open(config_file, 'r')
@@ -165,6 +239,7 @@ end
 
 -- Initialization: Load settings once at script load
 local loaded = load_from_disk()
+load_delays_from_disk()
 
 -- If no settings existed yet, record current MPV subtitle state as base
 if not loaded then
@@ -259,6 +334,28 @@ end)
 -- Ensure saved subtitle settings are strictly re-applied when any file is loaded
 mp.register_event('file-loaded', function()
     apply_settings()
+    restore_sub_delay_for_file()
+end)
+
+-- Persist per-file subtitle delay automatically when adjusted
+mp.observe_property('sub-delay', 'number', function(_, val)
+    if applying_delay or is_applying then return end
+    if val == nil or not active_delay_key then return end
+    local rounded = math.floor(val * 100 + 0.5) / 100
+    if math.abs(rounded) < 0.01 then
+        if sub_delays[active_delay_key] ~= nil then
+            sub_delays[active_delay_key] = nil
+            schedule_delay_save()
+        end
+        return
+    end
+    local prev = sub_delays[active_delay_key]
+    if type(prev) == 'table' and math.abs((tonumber(prev.delay) or 0) - rounded) < 0.005 then
+        return
+    end
+    sub_delays[active_delay_key] = { delay = rounded, ts = os.time() }
+    prune_sub_delays()
+    schedule_delay_save()
 end)
 
 -- Automatically sync subtitle decoder once per file shortly after playback starts
@@ -290,6 +387,11 @@ mp.register_event('shutdown', function()
     if save_timer then
         save_timer:kill()
         save_timer = nil
+    end
+    if delay_save_timer then
+        delay_save_timer:kill()
+        delay_save_timer = nil
+        save_delays_to_disk()
     end
     save_to_disk()
 end)

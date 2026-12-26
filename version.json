@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.10.1",
-  "version_code": 3101,
+  "version": "3.11.0",
+  "version_code": 3110,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Make Hold-F Fast Forward configurable with fixed (1.5x/2.0x/2.5x/3.0x) and ramp (1.5x->3.0x, 2.0x->3.0x, 2.0x->4.0x) presets saved across restarts.",
+  "changelog": "Fix Ambient Fill (B) aspect ratio conflict with LUMA prescalers, optimize Ambient Glow bilinear taps & skip redundant shader/deband rebuilds, add stream trickle-stall detection (Ctrl+R), per-file subtitle delay memory, Auto-Skip Intro/Outro chapters, Bluetooth Auto A/V Sync, and AMD FidelityFX FSR / NVIDIA Image Scaling (NVScaler & NVSharpen) shaders.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

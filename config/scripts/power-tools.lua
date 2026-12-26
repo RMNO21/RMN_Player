@@ -291,7 +291,9 @@ local function apply_video_preset(preset, show_osd)
 end
 
 apply_sharpen_mode = function(mode, show_osd)
-    if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "gsr" and mode ~= "ssim" and mode ~= "adaptive" then
+    if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "gsr"
+        and mode ~= "fsr" and mode ~= "nvscaler" and mode ~= "nvsharpen"
+        and mode ~= "ssim" and mode ~= "adaptive" then
         mode = "auto"
     end
     state.sharpen_mode = mode
@@ -320,6 +322,18 @@ apply_sharpen_mode = function(mode, show_osd)
         desired_shader = "~~/shaders/SnapdragonGSR.glsl"
         label = "Snapdragon GSR (Upscale)"
         resolved = "gsr"
+    elseif mode == "fsr" then
+        desired_shader = "~~/shaders/FSR.glsl"
+        label = "AMD FidelityFX FSR (Upscale)"
+        resolved = "fsr"
+    elseif mode == "nvscaler" then
+        desired_shader = "~~/shaders/NVScaler.glsl"
+        label = "NVIDIA Image Scaling (NVScaler)"
+        resolved = "nvscaler"
+    elseif mode == "nvsharpen" then
+        desired_shader = "~~/shaders/NVSharpen.glsl"
+        label = "NVIDIA Sharpen (NVSharpen)"
+        resolved = "nvsharpen"
     elseif mode == "ssim" then
         desired_shader = "~~/shaders/SSimSuperRes.glsl"
         label = "SSimSuperRes"
@@ -351,6 +365,16 @@ apply_sharpen_mode = function(mode, show_osd)
             resolved = "cas"
         end
     end
+    -- Ambient fill overrides video-aspect-override and expects MAIN at the true video aspect.
+    -- SnapdragonGSR/FSR/NVScaler hook LUMA with OUTPUT.w/h, which stretches MAIN before ambient-*-gpu.glsl runs.
+    local ambient_raw = mp.get_property_native("user-data/rmn/ambient-fill-active")
+    local ambient_active = (type(ambient_raw) == "string" and ambient_raw:gsub('^"(.*)"$', '%1') == "yes")
+    if ambient_active and (desired_shader == "~~/shaders/SnapdragonGSR.glsl"
+        or desired_shader == "~~/shaders/FSR.glsl"
+        or desired_shader == "~~/shaders/NVScaler.glsl") then
+        desired_shader = "~~/shaders/CAS.glsl"
+        resolved = "cas • Ambient"
+    end
     mp.set_property("user-data/rmn/sharpen-resolved", resolved)
 
     -- Replace only sharpening/scaling shaders while preserving ambient & anime shaders
@@ -361,6 +385,9 @@ apply_sharpen_mode = function(mode, show_osd)
         if not lo:find("cas%.glsl")
             and not lo:find("adaptive%-sharpen%.glsl")
             and not lo:find("snapdragongsr%.glsl")
+            and not lo:find("fsr%.glsl")
+            and not lo:find("nvscaler%.glsl")
+            and not lo:find("nvsharpen%.glsl")
             and not lo:find("ssimsuperres%.glsl")
             and not lo:find("acme%-0%.5x%.glsl")
             and not lo:find("jointbilateral%.glsl") then
@@ -378,7 +405,18 @@ apply_sharpen_mode = function(mode, show_osd)
     if desired_shader then
         kept[#kept + 1] = desired_shader
     end
-    mp.set_property_native("glsl-shaders", kept)
+    local cur_matches = (#cur == #kept)
+    if cur_matches then
+        for i = 1, #cur do
+            if cur[i] ~= kept[i] then
+                cur_matches = false
+                break
+            end
+        end
+    end
+    if not cur_matches then
+        mp.set_property_native("glsl-shaders", kept)
+    end
     mp.set_property("user-data/rmn/chroma-enhance", state.chroma_enhance and "yes" or "no")
     if show_osd then mp.osd_message("Sharpening / Upscale: " .. label, 2.2) end
 end
@@ -410,31 +448,30 @@ apply_deband_level = function(level, show_osd)
     end
     mp.set_property("user-data/rmn/deband-resolved", eff)
 
+    local target_iter, target_thr, target_rng, target_grn, target_msg
     if eff == "off" then
-        mp.set_property("deband", "no")
+        if mp.get_property("deband") ~= "no" then
+            mp.set_property("deband", "no")
+        end
         if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Off"), 2) end
         return
     end
-    mp.set_property("deband", "yes")
     if eff == "light" then
-        mp.set_property_number("deband-iterations", 1)
-        mp.set_property_number("deband-threshold", 20)
-        mp.set_property_number("deband-range", 12)
-        mp.set_property_number("deband-grain", 1)
-        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Light"), 2) end
+        target_iter, target_thr, target_rng, target_grn = 1, 20, 12, 1
+        target_msg = "Debanding: " .. (level == "auto" and label or "Light")
     elseif eff == "strong" then
-        mp.set_property_number("deband-iterations", 3)
-        mp.set_property_number("deband-threshold", 40)
-        mp.set_property_number("deband-range", 18)
-        mp.set_property_number("deband-grain", 3)
-        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Strong (Streaming)"), 2) end
+        target_iter, target_thr, target_rng, target_grn = 2, 44, 20, 3
+        target_msg = "Debanding: " .. (level == "auto" and label or "Strong (Streaming)")
     else
-        mp.set_property_number("deband-iterations", 2)
-        mp.set_property_number("deband-threshold", 24)
-        mp.set_property_number("deband-range", 16)
-        mp.set_property_number("deband-grain", 2)
-        if show_osd then mp.osd_message("Debanding: " .. (level == "auto" and label or "Medium"), 2) end
+        target_iter, target_thr, target_rng, target_grn = 2, 24, 16, 2
+        target_msg = "Debanding: " .. (level == "auto" and label or "Medium")
     end
+    if mp.get_property("deband") ~= "yes" then mp.set_property("deband", "yes") end
+    if mp.get_property_number("deband-iterations") ~= target_iter then mp.set_property_number("deband-iterations", target_iter) end
+    if mp.get_property_number("deband-threshold") ~= target_thr then mp.set_property_number("deband-threshold", target_thr) end
+    if mp.get_property_number("deband-range") ~= target_rng then mp.set_property_number("deband-range", target_rng) end
+    if mp.get_property_number("deband-grain") ~= target_grn then mp.set_property_number("deband-grain", target_grn) end
+    if show_osd then mp.osd_message(target_msg, 2) end
 end
 
 local function apply_tone_mapping(tm, show_osd)
@@ -864,6 +901,14 @@ mp.register_event("file-loaded", function()
     -- Re-evaluate ONLY settings set to "auto" once video-params & bitrate are populated
     mp.add_timeout(0.4, function() refresh_auto_video_settings() end)
     mp.add_timeout(1.8, function() refresh_auto_video_settings() end)
+end)
+
+local last_ambient_fill_flag = nil
+mp.observe_property("user-data/rmn/ambient-fill-active", "native", function(_, val)
+    local active = (type(val) == "string" and val:gsub('^"(.*)"$', '%1') == "yes")
+    if last_ambient_fill_flag == active then return end
+    last_ambient_fill_flag = active
+    apply_sharpen_mode(state.sharpen_mode, false)
 end)
 
 mp.register_script_message("toggle-mini-player", function()

@@ -998,9 +998,15 @@ function create_default_menu_items()
 		off = t('Off'),
 		cas = t('CAS'),
 		gsr = t('Snapdragon GSR'),
+		fsr = t('FidelityFX FSR'),
+		nvscaler = t('NVIDIA NVScaler'),
+		nvsharpen = t('NVIDIA NVSharpen'),
 		ssim = t('SSimSuperRes'),
 		adaptive = t('Adaptive'),
 	}
+	local cur_chapter_skip = get_rmn_str('user-data/rmn/chapter-skip', 'no') == 'yes'
+	local cur_bt_enabled = get_rmn_str('user-data/rmn/bt-delay-enabled', 'no') == 'yes'
+	local cur_bt_value = get_rmn_str('user-data/rmn/bt-delay-value', '-0.18')
 	local deband_labels = {
 		auto = t('Auto') .. ' (' .. cur_deband_res .. ')',
 		off = t('Off'),
@@ -1077,6 +1083,9 @@ function create_default_menu_items()
 						{title = (cur_sharpen_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_sharpen_mode == 'off' and 'ACTIVE • ' or '') .. t('No sharpening'), value = 'script-message set-sharpen-mode off', active = (cur_sharpen_mode == 'off')},
 						{title = (cur_sharpen_mode == 'cas' and '● ' or '') .. t('CAS (Light)'), hint = (cur_sharpen_mode == 'cas' and 'ACTIVE • ' or '') .. t('Natural, halo-free'), value = 'script-message set-sharpen-mode cas', active = (cur_sharpen_mode == 'cas')},
 						{title = (cur_sharpen_mode == 'gsr' and '● ' or '') .. t('Snapdragon GSR (Fast Upscale)'), hint = (cur_sharpen_mode == 'gsr' and 'ACTIVE • ' or '') .. t('Best for 720p & soft streams'), value = 'script-message set-sharpen-mode gsr', active = (cur_sharpen_mode == 'gsr')},
+						{title = (cur_sharpen_mode == 'fsr' and '● ' or '') .. t('AMD FidelityFX FSR (Upscale)'), hint = (cur_sharpen_mode == 'fsr' and 'ACTIVE • ' or '') .. t('Spatial edge upscaler'), value = 'script-message set-sharpen-mode fsr', active = (cur_sharpen_mode == 'fsr')},
+						{title = (cur_sharpen_mode == 'nvscaler' and '● ' or '') .. t('NVIDIA Image Scaling (NVScaler)'), hint = (cur_sharpen_mode == 'nvscaler' and 'ACTIVE • ' or '') .. t('Directional 6-tap upscale'), value = 'script-message set-sharpen-mode nvscaler', active = (cur_sharpen_mode == 'nvscaler')},
+						{title = (cur_sharpen_mode == 'nvsharpen' and '● ' or '') .. t('NVIDIA Sharpen (NVSharpen)'), hint = (cur_sharpen_mode == 'nvsharpen' and 'ACTIVE • ' or '') .. t('Adaptive sharpen (Ambient-safe)'), value = 'script-message set-sharpen-mode nvsharpen', active = (cur_sharpen_mode == 'nvsharpen')},
 						{title = (cur_sharpen_mode == 'ssim' and '● ' or '') .. t('SSimSuperRes'), hint = (cur_sharpen_mode == 'ssim' and 'ACTIVE • ' or '') .. t('Clean anti-ringing upscale'), value = 'script-message set-sharpen-mode ssim', active = (cur_sharpen_mode == 'ssim')},
 						{title = (cur_sharpen_mode == 'adaptive' and '● ' or '') .. t('Adaptive Sharpen (Strong)'), hint = (cur_sharpen_mode == 'adaptive' and 'ACTIVE • ' or '') .. t('Maximum edge crispness'), value = 'script-message set-sharpen-mode adaptive', active = (cur_sharpen_mode == 'adaptive')},
 					},
@@ -1170,6 +1179,18 @@ function create_default_menu_items()
 				},
 				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio', separator = true},
 				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device', separator = true},
+				{
+					title = t('Bluetooth Auto A/V Sync'),
+					hint = cur_bt_enabled and ('ON • ' .. cur_bt_value .. 's') or 'OFF',
+					icon = 'bluetooth_audio',
+					items = {
+						{title = (not cur_bt_enabled and '● ' or '') .. t('Off'), value = 'script-message set-bt-delay off', active = not cur_bt_enabled},
+						{title = (cur_bt_enabled and cur_bt_value == '-0.10' and '● ' or '') .. '-0.10s', value = 'script-message set-bt-delay -0.10', active = (cur_bt_enabled and cur_bt_value == '-0.10')},
+						{title = (cur_bt_enabled and cur_bt_value == '-0.18' and '● ' or '') .. '-0.18s (' .. t('Default') .. ')', value = 'script-message set-bt-delay -0.18', active = (cur_bt_enabled and cur_bt_value == '-0.18')},
+						{title = (cur_bt_enabled and cur_bt_value == '-0.25' and '● ' or '') .. '-0.25s', value = 'script-message set-bt-delay -0.25', active = (cur_bt_enabled and cur_bt_value == '-0.25')},
+						{title = (cur_bt_enabled and cur_bt_value == '-0.35' and '● ' or '') .. '-0.35s', value = 'script-message set-bt-delay -0.35', active = (cur_bt_enabled and cur_bt_value == '-0.35')},
+					},
+				},
 				{title = t('Toggle Mute'), hint = cur_mute and 'MUTED • M' or 'M', value = 'cycle mute', active = cur_mute},
 				{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1'},
 				{title = t('Audio Delay (+0.1s)'), hint = 'Shift+X', value = 'add audio-delay 0.1'},
@@ -1195,6 +1216,8 @@ function create_default_menu_items()
 						{title = t('Reset speed (1.0x)'), value = 'set speed 1.0; show-text "Speed: 1.0x"'},
 					},
 				},
+				{title = t('Auto-Skip Intro / Outro'), hint = cur_chapter_skip and 'ON' or 'OFF', icon = 'skip_next', value = 'script-message toggle-chapter-skip', active = cur_chapter_skip},
+				{title = t('Reload Stream'), hint = '^R', icon = 'refresh', value = 'script-message stream-reconnect'},
 				{
 					title = t('Hold-F Fast Forward'),
 					hint = ff_labels[cur_ff_mode] or '2.0x → 3.0x',

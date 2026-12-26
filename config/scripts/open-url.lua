@@ -2634,7 +2634,7 @@ mp.add_periodic_timer(2.0, function()
 			cache_stall_start = mp.get_time()
 		else
 			local stalled_sec = mp.get_time() - cache_stall_start
-			if stalled_sec > stall_limit and speed <= 0 and buf_pct <= 0 then
+			if stalled_sec > stall_limit and speed <= 1024 and buf_pct <= 0 then
 				msg.warn(string.format("Stream download stalled for %.1fs (opening=%s, speed=%d, buf=%d%%).", stalled_sec, tostring(still_opening), speed, buf_pct))
 				cache_stall_start = nil
 				if still_opening then

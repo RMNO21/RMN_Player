@@ -34,7 +34,7 @@ vec4 hook() {
 //!HOOK MAIN
 //!BIND AMB_SRC
 //!SAVE AMB_BOX_H
-//!DESC RMN Ambilight Box Blur Horizontal (sizeX=13)
+//!DESC RMN Ambilight Box Blur Horizontal (sizeX=13, bilinear-paired)
 //!WIDTH 48
 //!HEIGHT 27
 
@@ -43,17 +43,23 @@ vec4 hook() {
     float pt = 1.0 / 48.0;
     float lo = 0.5 * pt;
     float hi = 1.0 - 0.5 * pt;
-    vec3 acc = vec3(0.0);
-    for (int i = -13; i <= 13; i++) {
-        acc += AMB_SRC_tex(vec2(clamp(pos.x + float(i) * pt, lo, hi), clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0))).rgb;
+    float cy = clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0);
+    // Exact 27-tap box blur via 14 bilinear taps (center + 6 symmetric pairs + 1 pair)
+    vec3 acc = AMB_SRC_tex(vec2(clamp(pos.x, lo, hi), cy)).rgb;
+    for (int i = 1; i <= 11; i += 2) {
+        float off = (float(i) + 0.5) * pt;
+        acc += 2.0 * AMB_SRC_tex(vec2(clamp(pos.x + off, lo, hi), cy)).rgb;
+        acc += 2.0 * AMB_SRC_tex(vec2(clamp(pos.x - off, lo, hi), cy)).rgb;
     }
+    acc += AMB_SRC_tex(vec2(clamp(pos.x + 13.0 * pt, lo, hi), cy)).rgb;
+    acc += AMB_SRC_tex(vec2(clamp(pos.x - 13.0 * pt, lo, hi), cy)).rgb;
     return vec4(acc / 27.0, 1.0);
 }
 
 //!HOOK MAIN
 //!BIND AMB_BOX_H
 //!SAVE AMB_BOX
-//!DESC RMN Ambilight Box Blur Vertical (sizeY=7)
+//!DESC RMN Ambilight Box Blur Vertical (sizeY=7, bilinear-paired)
 //!WIDTH 48
 //!HEIGHT 27
 
@@ -62,17 +68,23 @@ vec4 hook() {
     float pt = 1.0 / 27.0;
     float lo = 0.5 * pt;
     float hi = 1.0 - 0.5 * pt;
-    vec3 acc = vec3(0.0);
-    for (int i = -7; i <= 7; i++) {
-        acc += AMB_BOX_H_tex(vec2(clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), clamp(pos.y + float(i) * pt, lo, hi))).rgb;
+    float cx = clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0);
+    // Exact 15-tap box blur via 8 bilinear taps
+    vec3 acc = AMB_BOX_H_tex(vec2(cx, clamp(pos.y, lo, hi))).rgb;
+    for (int i = 1; i <= 5; i += 2) {
+        float off = (float(i) + 0.5) * pt;
+        acc += 2.0 * AMB_BOX_H_tex(vec2(cx, clamp(pos.y + off, lo, hi))).rgb;
+        acc += 2.0 * AMB_BOX_H_tex(vec2(cx, clamp(pos.y - off, lo, hi))).rgb;
     }
+    acc += AMB_BOX_H_tex(vec2(cx, clamp(pos.y + 7.0 * pt, lo, hi))).rgb;
+    acc += AMB_BOX_H_tex(vec2(cx, clamp(pos.y - 7.0 * pt, lo, hi))).rgb;
     return vec4(acc / 15.0, 1.0);
 }
 
 //!HOOK MAIN
 //!BIND AMB_BOX
 //!SAVE AMB_GBLUR_H
-//!DESC RMN Ambilight Gaussian Blur Horizontal (sigma=4)
+//!DESC RMN Ambilight Gaussian Blur Horizontal (sigma=4, bilinear-paired)
 //!WIDTH 48
 //!HEIGHT 27
 
@@ -81,20 +93,24 @@ vec4 hook() {
     float pt = 1.0 / 48.0;
     float lo = 0.5 * pt;
     float hi = 1.0 - 0.5 * pt;
-    vec3 acc = vec3(0.0);
-    float wsum = 0.0;
-    for (int i = -10; i <= 10; i++) {
-        float w = exp(-0.5 * float(i * i) / 16.0);
-        acc += AMB_BOX_tex(vec2(clamp(pos.x + float(i) * pt, lo, hi), clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0))).rgb * w;
-        wsum += w;
+    float cy = clamp(pos.y, 0.5 / 27.0, 1.0 - 0.5 / 27.0);
+    // Precomputed sigma=4.0 bilinear-paired weights (replaces 21 exp() calls with 11 taps)
+    const float w0 = 0.100590;
+    const float wp[5] = float[](0.186265, 0.136940, 0.078710, 0.035367, 0.012422);
+    const float op[5] = float[](1.476580, 3.445530, 5.414899, 7.384912, 9.355775);
+    vec3 acc = AMB_BOX_tex(vec2(clamp(pos.x, lo, hi), cy)).rgb * w0;
+    for (int i = 0; i < 5; i++) {
+        float off = op[i] * pt;
+        acc += AMB_BOX_tex(vec2(clamp(pos.x + off, lo, hi), cy)).rgb * wp[i];
+        acc += AMB_BOX_tex(vec2(clamp(pos.x - off, lo, hi), cy)).rgb * wp[i];
     }
-    return vec4(acc / wsum, 1.0);
+    return vec4(acc, 1.0);
 }
 
 //!HOOK MAIN
 //!BIND AMB_GBLUR_H
 //!SAVE AMB_GBLUR
-//!DESC RMN Ambilight Gaussian Blur Vertical (sigma=4)
+//!DESC RMN Ambilight Gaussian Blur Vertical (sigma=4, bilinear-paired)
 //!WIDTH 48
 //!HEIGHT 27
 
@@ -103,14 +119,17 @@ vec4 hook() {
     float pt = 1.0 / 27.0;
     float lo = 0.5 * pt;
     float hi = 1.0 - 0.5 * pt;
-    vec3 acc = vec3(0.0);
-    float wsum = 0.0;
-    for (int i = -10; i <= 10; i++) {
-        float w = exp(-0.5 * float(i * i) / 16.0);
-        acc += AMB_GBLUR_H_tex(vec2(clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0), clamp(pos.y + float(i) * pt, lo, hi))).rgb * w;
-        wsum += w;
+    float cx = clamp(pos.x, 0.5 / 48.0, 1.0 - 0.5 / 48.0);
+    const float w0 = 0.100590;
+    const float wp[5] = float[](0.186265, 0.136940, 0.078710, 0.035367, 0.012422);
+    const float op[5] = float[](1.476580, 3.445530, 5.414899, 7.384912, 9.355775);
+    vec3 acc = AMB_GBLUR_H_tex(vec2(cx, clamp(pos.y, lo, hi))).rgb * w0;
+    for (int i = 0; i < 5; i++) {
+        float off = op[i] * pt;
+        acc += AMB_GBLUR_H_tex(vec2(cx, clamp(pos.y + off, lo, hi))).rgb * wp[i];
+        acc += AMB_GBLUR_H_tex(vec2(cx, clamp(pos.y - off, lo, hi))).rgb * wp[i];
     }
-    return vec4(acc / wsum, 1.0);
+    return vec4(acc, 1.0);
 }
 
 //!HOOK MAIN

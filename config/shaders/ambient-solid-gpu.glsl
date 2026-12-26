@@ -66,7 +66,7 @@ void hook() {
     ring[15] = vec4(denoised, float(write_idx) + 1.0);
 
     // 4. Exact 15-frame symmetric Gaussian tmix (sum = 9554)
-    float w[15] = float[](
+    const float w[15] = float[](
         216.0, 325.0, 458.0, 607.0, 755.0,
         883.0, 969.0, 1000.0, 969.0, 883.0,
         755.0, 607.0, 458.0, 325.0, 216.0

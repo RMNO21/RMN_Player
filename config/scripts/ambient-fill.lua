@@ -42,6 +42,34 @@ local MODES = {
 local current_mode = 1 -- default off
 local active_shader = nil
 local last_aspect_override = nil
+local last_ambient_active = nil
+
+local function set_ambient_active(active)
+    local want = active and "yes" or "no"
+    if last_ambient_active ~= want then
+        last_ambient_active = want
+        mp.set_property("user-data/rmn/ambient-fill-active", want)
+    end
+end
+
+local function strip_incompatible_prescalers()
+    -- SnapdragonGSR, FSR & NVScaler hook LUMA with WIDTH/HEIGHT OUTPUT.w/h, which stretches
+    -- MAIN to video-aspect-override before ambient-*-gpu.glsl can read the true aspect.
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    local kept = {}
+    local removed = false
+    for _, sh in ipairs(cur) do
+        local lo = tostring(sh):lower()
+        if lo:find("snapdragongsr%.glsl") or lo:find("fsr%.glsl") or lo:find("nvscaler%.glsl") then
+            removed = true
+        else
+            kept[#kept + 1] = sh
+        end
+    end
+    if removed then
+        mp.set_property_native("glsl-shaders", kept)
+    end
+end
 
 local function get_screen_aspect()
     if ffi_loaded and ffi.os == "Windows" and ffi.C then
@@ -93,6 +121,7 @@ local function clear_effect()
         pcall(mp.set_property, "video-aspect-mode", "container")
         last_aspect_override = nil
     end
+    set_ambient_active(false)
 end
 
 local function apply_effect()
@@ -114,6 +143,9 @@ local function apply_effect()
         clear_effect()
         return
     end
+
+    set_ambient_active(true)
+    strip_incompatible_prescalers()
 
     local aspect_str = string.format("%.6f", target_aspect)
     if last_aspect_override ~= aspect_str then
@@ -164,5 +196,6 @@ mp.register_script_message("set-ambient-fill-mode", set_ambient_fill_mode)
 mp.register_event("file-loaded", apply_effect)
 mp.observe_property("fullscreen", "bool", apply_effect)
 mp.observe_property("video-params", "native", apply_effect)
+set_ambient_active(false)
 
 msg.info("ambient-fill.lua initialized (100% GPU shaders, hwdec preserved).")
