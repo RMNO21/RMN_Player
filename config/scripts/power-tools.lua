@@ -44,6 +44,7 @@ local anime_cache_file = config_dir .. "/archive_cache/anime_detect_cache.json"
 local anime_cache = {}
 local anime_detected_current = false
 local anime_inflight = {}
+local refresh_auto_video_settings
 
 local function load_anime_cache()
     local f = io.open(anime_cache_file, "r")
@@ -253,7 +254,7 @@ end
 local apply_sharpen_mode
 local apply_deband_level
 
-local function refresh_auto_video_settings()
+refresh_auto_video_settings = function()
     if state.sharpen_mode == "auto" and apply_sharpen_mode then
         apply_sharpen_mode("auto", false)
     end
