@@ -623,6 +623,37 @@ local function parse_history_file(path)
 	return nil
 end
 
+local function titles_match_url(title_str, url_str)
+	if not title_str or title_str == "" or not url_str or url_str == "" then return true end
+	local _, fn = get_canonical_key(url_str)
+	local clean_fn = format_clean_title(fn) or fn
+	local stop = {
+		["the"]=true, ["and"]=true, ["for"]=true, ["with"]=true, ["from"]=true,
+		["mkv"]=true, ["mp4"]=true, ["avi"]=true, ["webm"]=true,
+		["1080p"]=true, ["720p"]=true, ["480p"]=true, ["2160p"]=true,
+		["bluray"]=true, ["web"]=true, ["webdl"]=true, ["softsub"]=true,
+		["dubbed"]=true, ["farsi"]=true, ["sub"]=true, ["dub"]=true,
+		["x264"]=true, ["x265"]=true, ["hevc"]=true, ["10bit"]=true,
+		["donyayeserial"]=true, ["film2media"]=true, ["yify"]=true, ["yts"]=true,
+	}
+	local fn_words = {}
+	for w in clean_fn:lower():gmatch("%w+") do
+		if #w >= 2 and not stop[w] and not w:match("^s%d+e%d+$") and not w:match("^%d%d%d%d$") then
+			fn_words[w] = true
+		end
+	end
+	if not next(fn_words) then return true end
+	local t_words = 0
+	for w in title_str:lower():gmatch("%w+") do
+		if #w >= 2 and not stop[w] and not w:match("^s%d+e%d+$") and not w:match("^%d%d%d%d$") then
+			t_words = t_words + 1
+			if fn_words[w] then return true end
+		end
+	end
+	if t_words == 0 then return true end
+	return false
+end
+
 local function load_history()
 	local data = parse_history_file(history_file)
 	local recovered_bak = false
@@ -635,20 +666,36 @@ local function load_history()
 	end
 	if data then
 		local clean = {}
+		local healed = 0
 		for k, v in pairs(data) do
 			if type(v) == "table" and is_web_url(v.url or k) and is_web_url(k) then
 				local pos = tonumber(v.position) or 0
 				local dur = tonumber(v.duration) or 0
-				if is_media_completed(pos, dur) then
-					v.position = 0
-					v.completed = true
+				local real_url = v.url or k
+				if not titles_match_url(v.title, real_url) then
+					healed = healed + 1
+					if dur <= 0 then
+						msg.warn(string.format("Dropped corrupted history entry (title='%s', url='%s', dur=0)", tostring(v.title), tostring(real_url)))
+						v = nil
+					else
+						local _, fn = get_canonical_key(real_url)
+						local fixed_t = format_clean_title(fn)
+						msg.warn(string.format("Auto-healed mismatched history title '%s' -> '%s'", tostring(v.title), tostring(fixed_t)))
+						v.title = fixed_t
+					end
 				end
-				clean[k] = v
+				if v then
+					if is_media_completed(pos, dur) then
+						v.position = 0
+						v.completed = true
+					end
+					clean[k] = v
+				end
 			end
 		end
 		stream_history = clean
 		prune_history_duplicates()
-		if recovered_bak then save_history() else save_history() end
+		if recovered_bak or healed > 0 then save_history() end
 		msg.debug("Loaded stream watch history (" .. #stream_history .. " entries)")
 		return
 	end
@@ -2042,8 +2089,9 @@ play_stream_url = function(url, target_pos)
 	mp.set_property("user-agent", user_agent)
 	-- Clear custom headers to avoid strict CORS/403 blocks from CDNs
 	mp.set_property("http-header-fields", "")
-	-- CRITICAL: Always reset start property so it NEVER inherits a stale offset
+	-- CRITICAL: Always reset start & force-media-title so new loads NEVER inherit stale state
 	mp.set_property("start", "none")
+	mp.set_property("force-media-title", "")
 
 	-- If previously playing an online stream, record its position before switching
 	record_current_position()

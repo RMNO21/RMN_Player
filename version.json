@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.3",
-  "version_code": 363,
+  "version": "3.6.4",
+  "version_code": 364,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Pure-Lua line-by-line Windows-1256 -> UTF-8 & Latin-1 mojibake normalizer for Persian subtitles (fixes mixed UTF-8 ad + CP1256 dialogue files), Arabic Yeh/Kaf normalization, and automatic download/attachment of 2 distinct subtitles per language (2 Persian + 2 English).",
+  "changelog": "Fix: Reset force-media-title before every stream load to prevent title bleed across switches, and auto-heal/drop mismatched history entries (e.g. 'Prison Break — S02E21' pointing to 'Home.Alone.1990') automatically on startup.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
