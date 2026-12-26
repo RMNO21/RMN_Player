@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.18.1",
-  "version_code": 3181,
+  "version": "3.18.2",
+  "version_code": 3182,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix silent HTTP 429 drops on ntfy.sh free quota (60 req/300s): tune Co-Host heartbeat to 15s (play) / 30s (pause) while keeping instant pause/play/seek push events, and add automatic 429 backoff retry so commands are never lost.",
+  "changelog": "Fix Watch Together input lock bug (0.30s watchdog vs 0.35s suppress_events_until) by replacing time-based suppression with exact expected-value filtering (expect_pause, expect_speed, expect_seek_until). Verified 5/5 PASS (Δ=0.00s pause, Δ=0.04s conflict, ep1->ep2 auto-switch) on a local ntfy-compatible relay with 2 real mpv instances.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
