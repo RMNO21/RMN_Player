@@ -32,34 +32,164 @@ local state = {
     low_battery_mode = false,
     video_preset = "oled_punch", -- "neutral" | "balanced" | "oled_punch"
     audio_preset = "studio",     -- "studio" | "neutral" | "night"
+    sharpen_mode = "auto",       -- "auto" | "off" | "cas" | "adaptive"
+    deband_level = "medium",     -- "off" | "light" | "medium" | "strong"
+    tone_mapping = "auto",       -- "auto" | "spline" | "bt.2390" | "mobius" | "reinhard"
+    gamma_mode = "dark",         -- "dark" | "normal" | "daylight"
+    icc_auto = false,
 }
 
 local STUDIO_AF = "lavfi=[highpass=f=45,equalizer=f=450:width_type=q:width=1.2:g=-1.5,equalizer=f=3000:width_type=q:width=1.0:g=2.0,equalizer=f=10000:width_type=q:width=0.8:g=1.5,alimiter=level_in=1:level_out=1:limit=0.99:attack=5:release=50:asc=0]"
 local NIGHT_AF  = "lavfi=[highpass=f=80,acompressor=threshold=-24dB:ratio=4:attack=5:release=50,equalizer=f=2800:width_type=q:width=1.0:g=3.5,alimiter=limit=0.95]"
 
+local function get_gamma_value(mode)
+    if mode == "daylight" then return 8
+    elseif mode == "normal" then return 4
+    else return 0 end
+end
+
+local function is_current_video_hdr_or_4k()
+    local vp = mp.get_property_native("video-params")
+    if type(vp) ~= "table" then return false, false end
+    local is_hdr = (vp.gamma == "pq" or vp.gamma == "hlg" or vp.primaries == "bt.2020")
+    local is_4k = (tonumber(vp.h) or 0) >= 1440 or (tonumber(vp.w) or 0) >= 2560
+    return is_hdr, is_4k
+end
+
 local function apply_video_preset(preset, show_osd)
+    local g = get_gamma_value(state.gamma_mode)
     if preset == "neutral" then
         mp.set_property_number("contrast", 0)
         mp.set_property_number("brightness", 0)
         mp.set_property_number("saturation", 0)
-        mp.set_property_number("gamma", 0)
+        mp.set_property_number("gamma", g)
         if show_osd then mp.osd_message("Picture Profile: Neutral / Reference", 2) end
     elseif preset == "balanced" then
         mp.set_property_number("contrast", 5)
         mp.set_property_number("brightness", -2)
         mp.set_property_number("saturation", 0)
-        mp.set_property_number("gamma", 0)
+        mp.set_property_number("gamma", g)
         if show_osd then mp.osd_message("Picture Profile: Balanced / Cinema", 2) end
     else
         preset = "oled_punch"
         mp.set_property_number("contrast", 10)
         mp.set_property_number("brightness", -4)
         mp.set_property_number("saturation", 0)
-        mp.set_property_number("gamma", 0)
+        mp.set_property_number("gamma", g)
         if show_osd then mp.osd_message("Picture Profile: OLED Punch (Default)", 2) end
     end
     state.video_preset = preset
     mp.set_property("user-data/rmn/video-preset", preset)
+end
+
+local function apply_sharpen_mode(mode, show_osd)
+    if mode ~= "auto" and mode ~= "off" and mode ~= "cas" and mode ~= "adaptive" then
+        mode = "auto"
+    end
+    state.sharpen_mode = mode
+    mp.set_property("user-data/rmn/sharpen-mode", mode)
+
+    local desired_shader = nil
+    local label = "Off"
+    if state.low_battery_mode then
+        desired_shader = nil
+        label = "Off (Low Battery)"
+    elseif mode == "off" then
+        desired_shader = nil
+        label = "Off"
+    elseif mode == "cas" then
+        desired_shader = "~~/shaders/CAS.glsl"
+        label = "CAS (Light)"
+    elseif mode == "adaptive" then
+        desired_shader = "~~/shaders/adaptive-sharpen.glsl"
+        label = "Adaptive Sharpen (Strong)"
+    else
+        local is_hdr, is_4k = is_current_video_hdr_or_4k()
+        if is_hdr or is_4k then
+            desired_shader = nil
+            label = is_hdr and "Auto (Off — HDR)" or "Auto (Off — 4K/1440p)"
+        else
+            desired_shader = "~~/shaders/CAS.glsl"
+            label = "Auto (CAS — HD/SD)"
+        end
+    end
+
+    -- Replace only sharpening shaders while preserving any ambient shaders
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    local kept = {}
+    for _, sh in ipairs(cur) do
+        local lo = tostring(sh):lower()
+        if not lo:find("cas%.glsl") and not lo:find("adaptive%-sharpen%.glsl") then
+            kept[#kept + 1] = sh
+        end
+    end
+    if desired_shader then
+        kept[#kept + 1] = desired_shader
+    end
+    mp.set_property_native("glsl-shaders", kept)
+    if show_osd then mp.osd_message("Sharpening: " .. label, 2) end
+end
+
+local function apply_deband_level(level, show_osd)
+    if level ~= "off" and level ~= "light" and level ~= "medium" and level ~= "strong" then
+        level = "medium"
+    end
+    state.deband_level = level
+    mp.set_property("user-data/rmn/deband-level", level)
+
+    if state.low_battery_mode or level == "off" then
+        mp.set_property("deband", "no")
+        if show_osd then mp.osd_message("Debanding: Off", 2) end
+        return
+    end
+    mp.set_property("deband", "yes")
+    if level == "light" then
+        mp.set_property_number("deband-iterations", 1)
+        mp.set_property_number("deband-threshold", 20)
+        mp.set_property_number("deband-range", 12)
+        mp.set_property_number("deband-grain", 3)
+        if show_osd then mp.osd_message("Debanding: Light", 2) end
+    elseif level == "strong" then
+        mp.set_property_number("deband-iterations", 3)
+        mp.set_property_number("deband-threshold", 48)
+        mp.set_property_number("deband-range", 20)
+        mp.set_property_number("deband-grain", 10)
+        if show_osd then mp.osd_message("Debanding: Strong (Streaming)", 2) end
+    else
+        mp.set_property_number("deband-iterations", 2)
+        mp.set_property_number("deband-threshold", 24)
+        mp.set_property_number("deband-range", 16)
+        mp.set_property_number("deband-grain", 5)
+        if show_osd then mp.osd_message("Debanding: Medium (Default)", 2) end
+    end
+end
+
+local function apply_tone_mapping(tm, show_osd)
+    if tm ~= "auto" and tm ~= "spline" and tm ~= "bt.2390" and tm ~= "mobius" and tm ~= "reinhard" then
+        tm = "auto"
+    end
+    state.tone_mapping = tm
+    mp.set_property("tone-mapping", tm)
+    mp.set_property("user-data/rmn/tone-mapping", tm)
+    if show_osd then mp.osd_message("HDR Tone Mapping: " .. tm, 2) end
+end
+
+local function apply_gamma_mode(mode, show_osd)
+    if mode ~= "dark" and mode ~= "normal" and mode ~= "daylight" then
+        mode = "dark"
+    end
+    state.gamma_mode = mode
+    mp.set_property_number("gamma", get_gamma_value(mode))
+    mp.set_property("user-data/rmn/gamma-mode", mode)
+    local labels = { dark = "Dark Room (0)", normal = "Normal (+4)", daylight = "Daylight (+8)" }
+    if show_osd then mp.osd_message("Room Gamma: " .. (labels[mode] or mode), 2) end
+end
+
+local function apply_icc_auto(enable, show_osd)
+    state.icc_auto = enable and true or false
+    mp.set_property("icc-profile-auto", state.icc_auto and "yes" or "no")
+    mp.set_property("user-data/rmn/icc-auto", state.icc_auto and "yes" or "no")
+    if show_osd then mp.osd_message("Color Management (ICC): " .. (state.icc_auto and "ON" or "OFF"), 2) end
 end
 
 local function apply_audio_preset(preset, show_osd)
@@ -132,6 +262,21 @@ local function load_settings()
         end
         if data.audio_preset == "neutral" or data.audio_preset == "studio" or data.audio_preset == "night" then
             state.audio_preset = data.audio_preset
+        end
+        if data.sharpen_mode == "auto" or data.sharpen_mode == "off" or data.sharpen_mode == "cas" or data.sharpen_mode == "adaptive" then
+            state.sharpen_mode = data.sharpen_mode
+        end
+        if data.deband_level == "off" or data.deband_level == "light" or data.deband_level == "medium" or data.deband_level == "strong" then
+            state.deband_level = data.deband_level
+        end
+        if data.tone_mapping == "auto" or data.tone_mapping == "spline" or data.tone_mapping == "bt.2390" or data.tone_mapping == "mobius" or data.tone_mapping == "reinhard" then
+            state.tone_mapping = data.tone_mapping
+        end
+        if data.gamma_mode == "dark" or data.gamma_mode == "normal" or data.gamma_mode == "daylight" then
+            state.gamma_mode = data.gamma_mode
+        end
+        if type(data.icc_auto) == "boolean" then
+            state.icc_auto = data.icc_auto
         end
     end
 end
@@ -393,6 +538,39 @@ mp.register_script_message("reapply-audio-preset", function()
     apply_audio_preset(state.audio_preset, false)
 end)
 
+mp.register_script_message("set-sharpen-mode", function(mode)
+    apply_sharpen_mode(mode, true)
+    save_settings()
+end)
+
+mp.register_script_message("set-deband-level", function(level)
+    apply_deband_level(level, true)
+    save_settings()
+end)
+
+mp.register_script_message("set-tone-mapping", function(tm)
+    apply_tone_mapping(tm, true)
+    save_settings()
+end)
+
+mp.register_script_message("set-gamma-mode", function(mode)
+    apply_gamma_mode(mode, true)
+    save_settings()
+end)
+
+mp.register_script_message("toggle-icc-auto", function()
+    apply_icc_auto(not state.icc_auto, true)
+    save_settings()
+end)
+
+mp.register_event("file-loaded", function()
+    mp.add_timeout(0.25, function()
+        if state.sharpen_mode == "auto" then
+            apply_sharpen_mode("auto", false)
+        end
+    end)
+end)
+
 mp.register_script_message("toggle-mini-player", function()
     toggle_mini_player()
 end)
@@ -401,6 +579,11 @@ end)
 load_settings()
 apply_video_preset(state.video_preset, false)
 apply_audio_preset(state.audio_preset, false)
+apply_sharpen_mode(state.sharpen_mode, false)
+apply_deband_level(state.deband_level, false)
+apply_tone_mapping(state.tone_mapping, false)
+apply_gamma_mode(state.gamma_mode, false)
+apply_icc_auto(state.icc_auto, false)
 if state.low_battery_mode then
     mp.add_timeout(0.3, function()
         apply_low_battery_mode(true, false, true)

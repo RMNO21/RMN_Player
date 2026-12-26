@@ -959,10 +959,21 @@ end
 
 -- Default menu items (Industrial Minimal Overlay Menu layout)
 function create_default_menu_items()
-	local raw_vp = mp.get_property_native('user-data/rmn/video-preset')
-	local raw_ap = mp.get_property_native('user-data/rmn/audio-preset')
-	local cur_video_preset = (type(raw_vp) == 'string' and raw_vp ~= '') and raw_vp:gsub('^"', ''):gsub('"$', '') or 'oled_punch'
-	local cur_audio_preset = (type(raw_ap) == 'string' and raw_ap ~= '') and raw_ap:gsub('^"', ''):gsub('"$', '') or 'studio'
+	local function get_rmn_str(prop, default_val)
+		local v = mp.get_property_native(prop)
+		if type(v) == 'string' and v ~= '' then
+			return v:gsub('^"', ''):gsub('"$', '')
+		end
+		return default_val
+	end
+	local cur_video_preset = get_rmn_str('user-data/rmn/video-preset', 'oled_punch')
+	local cur_audio_preset = get_rmn_str('user-data/rmn/audio-preset', 'studio')
+	local cur_sharpen_mode = get_rmn_str('user-data/rmn/sharpen-mode', 'auto')
+	local cur_deband_level = get_rmn_str('user-data/rmn/deband-level', 'medium')
+	local cur_tone_mapping = get_rmn_str('user-data/rmn/tone-mapping', 'auto')
+	local cur_gamma_mode = get_rmn_str('user-data/rmn/gamma-mode', 'dark')
+	local raw_icc = mp.get_property_native('user-data/rmn/icc-auto')
+	local cur_icc_auto = (raw_icc == true or raw_icc == 'yes' or raw_icc == '"yes"')
 	local raw_lb = mp.get_property_native('user-data/rmn/low-battery')
 	local cur_low_battery = (raw_lb == true or raw_lb == 'yes' or raw_lb == '"yes"')
 	local video_preset_labels = {
@@ -975,21 +986,29 @@ function create_default_menu_items()
 		neutral = t('Neutral / Raw'),
 		night = t('Night Mode'),
 	}
+	local sharpen_labels = {
+		auto = t('Auto'),
+		off = t('Off'),
+		cas = t('CAS'),
+		adaptive = t('Adaptive'),
+	}
+	local deband_labels = {
+		off = t('Off'),
+		light = t('Light'),
+		medium = t('Medium'),
+		strong = t('Strong'),
+	}
+	local gamma_labels = {
+		dark = t('Dark Room'),
+		normal = t('Normal'),
+		daylight = t('Daylight'),
+	}
 	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
 	local cur_speed = mp.get_property_number('speed', 1.0) or 1.0
-	local cur_deband = mp.get_property_bool('deband', false)
 	local cur_deint = mp.get_property_bool('deinterlace', false)
 	local cur_mute = mp.get_property_bool('mute', false)
 	local cur_sub_vis = mp.get_property_bool('sub-visibility', true)
 	local cur_shuffle = mp.get_property_bool('shuffle', false)
-	local cur_shaders = mp.get_property_native('glsl-shaders') or {}
-	local cur_cas = false
-	for _, sh in ipairs(cur_shaders) do
-		if type(sh) == 'string' and sh:lower():find('cas%.glsl') then
-			cur_cas = true
-			break
-		end
-	end
 
 	return {
 		-- 1. Discovery & Quick Open
@@ -1014,10 +1033,53 @@ function create_default_menu_items()
 						{title = (cur_video_preset == 'oled_punch' and '● ' or '') .. t('OLED Punch (Default)'), hint = (cur_video_preset == 'oled_punch' and 'ACTIVE • ' or '') .. t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
 					},
 				},
+				{
+					title = t('Room Gamma'),
+					hint = gamma_labels[cur_gamma_mode] or t('Dark Room'),
+					icon = 'brightness_6',
+					items = {
+						{title = (cur_gamma_mode == 'dark' and '● ' or '') .. t('Dark Room (Default)'), hint = (cur_gamma_mode == 'dark' and 'ACTIVE • ' or '') .. 'Gamma 0', value = 'script-message set-gamma-mode dark', active = (cur_gamma_mode == 'dark')},
+						{title = (cur_gamma_mode == 'normal' and '● ' or '') .. t('Normal Room'), hint = (cur_gamma_mode == 'normal' and 'ACTIVE • ' or '') .. 'Gamma +4', value = 'script-message set-gamma-mode normal', active = (cur_gamma_mode == 'normal')},
+						{title = (cur_gamma_mode == 'daylight' and '● ' or '') .. t('Daylight / Bright Room'), hint = (cur_gamma_mode == 'daylight' and 'ACTIVE • ' or '') .. 'Gamma +8', value = 'script-message set-gamma-mode daylight', active = (cur_gamma_mode == 'daylight')},
+					},
+				},
+				{
+					title = t('Sharpening'),
+					hint = sharpen_labels[cur_sharpen_mode] or t('Auto'),
+					icon = 'deblur',
+					items = {
+						{title = (cur_sharpen_mode == 'auto' and '● ' or '') .. t('Auto (Default)'), hint = (cur_sharpen_mode == 'auto' and 'ACTIVE • ' or '') .. t('CAS on HD/SD, Off on 4K/HDR'), value = 'script-message set-sharpen-mode auto', active = (cur_sharpen_mode == 'auto')},
+						{title = (cur_sharpen_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_sharpen_mode == 'off' and 'ACTIVE • ' or '') .. t('No sharpening'), value = 'script-message set-sharpen-mode off', active = (cur_sharpen_mode == 'off')},
+						{title = (cur_sharpen_mode == 'cas' and '● ' or '') .. t('CAS (Light)'), hint = (cur_sharpen_mode == 'cas' and 'ACTIVE • ' or '') .. t('Natural, halo-free'), value = 'script-message set-sharpen-mode cas', active = (cur_sharpen_mode == 'cas')},
+						{title = (cur_sharpen_mode == 'adaptive' and '● ' or '') .. t('Adaptive Sharpen (Strong)'), hint = (cur_sharpen_mode == 'adaptive' and 'ACTIVE • ' or '') .. t('For soft 720p streams'), value = 'script-message set-sharpen-mode adaptive', active = (cur_sharpen_mode == 'adaptive')},
+					},
+				},
+				{
+					title = t('Debanding'),
+					hint = deband_labels[cur_deband_level] or t('Medium'),
+					icon = 'gradient',
+					items = {
+						{title = (cur_deband_level == 'off' and '● ' or '') .. t('Off'), value = 'script-message set-deband-level off', active = (cur_deband_level == 'off')},
+						{title = (cur_deband_level == 'light' and '● ' or '') .. t('Light'), hint = (cur_deband_level == 'light' and 'ACTIVE • ' or '') .. t('Preserves fine grain'), value = 'script-message set-deband-level light', active = (cur_deband_level == 'light')},
+						{title = (cur_deband_level == 'medium' and '● ' or '') .. t('Medium (Default)'), hint = (cur_deband_level == 'medium' and 'ACTIVE • ' or '') .. t('Balanced'), value = 'script-message set-deband-level medium', active = (cur_deband_level == 'medium')},
+						{title = (cur_deband_level == 'strong' and '● ' or '') .. t('Strong (Streaming)'), hint = (cur_deband_level == 'strong' and 'ACTIVE • ' or '') .. t('Fixes blocky dark scenes'), value = 'script-message set-deband-level strong', active = (cur_deband_level == 'strong')},
+					},
+				},
+				{
+					title = t('HDR Tone Mapping'),
+					hint = cur_tone_mapping,
+					icon = 'hdr_auto',
+					items = {
+						{title = (cur_tone_mapping == 'auto' and '● ' or '') .. t('Auto (Default)'), value = 'script-message set-tone-mapping auto', active = (cur_tone_mapping == 'auto')},
+						{title = (cur_tone_mapping == 'spline' and '● ' or '') .. 'Spline', hint = (cur_tone_mapping == 'spline' and 'ACTIVE • ' or '') .. t('Smooth highlights'), value = 'script-message set-tone-mapping spline', active = (cur_tone_mapping == 'spline')},
+						{title = (cur_tone_mapping == 'bt.2390' and '● ' or '') .. 'BT.2390', hint = (cur_tone_mapping == 'bt.2390' and 'ACTIVE • ' or '') .. t('Reference broadcast'), value = 'script-message set-tone-mapping bt.2390', active = (cur_tone_mapping == 'bt.2390')},
+						{title = (cur_tone_mapping == 'mobius' and '● ' or '') .. 'Mobius', hint = (cur_tone_mapping == 'mobius' and 'ACTIVE • ' or '') .. t('Brighter shadows'), value = 'script-message set-tone-mapping mobius', active = (cur_tone_mapping == 'mobius')},
+						{title = (cur_tone_mapping == 'reinhard' and '● ' or '') .. 'Reinhard', hint = (cur_tone_mapping == 'reinhard' and 'ACTIVE • ' or '') .. t('Soft contrast'), value = 'script-message set-tone-mapping reinhard', active = (cur_tone_mapping == 'reinhard')},
+					},
+				},
+				{title = t('Color Management (ICC)'), hint = cur_icc_auto and 'ON' or 'OFF', icon = 'palette', value = 'script-message toggle-icc-auto', active = cur_icc_auto, separator = true},
 				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
-				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill', separator = true},
-				{title = t('OLED Deband'), hint = cur_deband and 'ON • D' or 'OFF • D', value = 'cycle deband', active = cur_deband},
-				{title = t('CAS Sharpening Shader'), hint = cur_cas and 'ON • P' or 'OFF • P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"', active = cur_cas},
+				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill'},
 				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
 				{title = t('Video Tracks'), value = 'script-binding uosc/video'},
 				{title = t('Stream Quality'), value = 'script-binding uosc/stream-quality'},
