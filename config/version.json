@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.15.1",
-  "version_code": 3151,
+  "version": "3.16.0",
+  "version_code": 3160,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Restrict Watch Together hosting to online streams (including temp_stream_cache lookup), auto-include stream URL in every host state/heartbeat, auto-load & sync stream on Guest join, and add a Join Host button to the Home Dashboard sidebar.",
+  "changelog": "Upgrade Watch Together to true realtime push sync: single persistent curl -N stream tailed every 150ms, server-time latency compensation, instant pause/seek, smooth +-5% speed nudge for tiny drift, and 50ms host broadcast.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
