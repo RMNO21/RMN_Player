@@ -36,6 +36,8 @@ local subs_dir = config_dir .. "/subtitles"
 local auto_subs_dir = subs_dir .. "/auto"
 local MAX_AUTO_SUBS = 40
 local OS_UA = "TemporaryUserAgent"
+local SUBF2M_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+local SEASON_ORDINALS = { "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth" }
 local last_results = {}
 local auto_gen = 0
 local auto_timer = nil
@@ -376,8 +378,9 @@ local function open_results_menu(title, season, episode, results, lang_note)
             local lang = s.LanguageName or s.ISO639 or ""
             local dl = tonumber(s.SubDownloadsCnt) or 0
             local hint_parts = {}
+            if s.source and s.source ~= "" then hint_parts[#hint_parts + 1] = s.source end
             if lang ~= "" then hint_parts[#hint_parts + 1] = lang end
-            if dl > 0 then hint_parts[#hint_parts + 1] = tostring(dl) .. " dl" end
+            if dl > 0 and s.source ~= "Subf2m" then hint_parts[#hint_parts + 1] = tostring(dl) .. " dl" end
             items[#items + 1] = {
                 title = s.SubFileName or ("Subtitle #" .. i),
                 hint = table.concat(hint_parts, " • "),
@@ -524,6 +527,216 @@ local function sort_subtitles_smart(data)
     end)
 end
 
+-- ============================================================================
+-- Multi-Source Provider #2: Subf2m.co (Fast, Zero-Key, Fresh Persian Releases)
+-- ============================================================================
+local function pick_subf2m_slug(html, req_title, req_season)
+    if not html or html == "" then return nil end
+    local norm_req = norm_match_text(req_title)
+    local req_compact = norm_req:gsub(" ", "")
+    local seen = {}
+    local best_slug, best_score = nil, -1
+
+    for slug in html:gmatch('href=["\']/subtitles/([a-z0-9%-]+)["\']') do
+        if slug ~= "searchbytitle" and not seen[slug] then
+            seen[slug] = true
+            local s_norm = slug:gsub("%-", " ")
+            local s_compact = s_norm:gsub(" ", "")
+            local title_ok = true
+            if req_compact ~= "" and not s_compact:find(req_compact, 1, true) then
+                for tok in norm_req:gmatch("%w+") do
+                    if #tok >= 3 and tok ~= "the" and tok ~= "and" then
+                        if not s_norm:find(tok, 1, true) and not s_compact:find(tok, 1, true) then
+                            title_ok = false
+                            break
+                        end
+                    end
+                end
+            end
+            if title_ok then
+                local sc = 10
+                if req_season and req_season > 0 then
+                    local ord = SEASON_ORDINALS[req_season]
+                    if s_norm:find("season " .. tostring(req_season), 1, true) then
+                        sc = sc + 100
+                    elseif ord and s_norm:find(ord .. " season", 1, true) then
+                        sc = sc + 100
+                    elseif s_norm:find("season %d") or s_norm:find("first season") or s_norm:find("second season") or s_norm:find("third season") then
+                        sc = sc - 50
+                    end
+                else
+                    if s_norm:find("season") then sc = sc - 30 end
+                end
+                if #slug < 40 then sc = sc + 5 end
+                if sc > best_score then
+                    best_score = sc
+                    best_slug = slug
+                end
+            end
+        end
+    end
+    return (best_score >= 50 or (not req_season and best_score >= 10)) and best_slug or nil
+end
+
+local function parse_subf2m_list(html, slug, os_lang, req_title, req_season, req_episode)
+    if not html or html == "" then return {} end
+    local lang_slug = (os_lang == "per") and "farsi_persian" or "english"
+    local iso = (os_lang == "per") and "fa" or "en"
+    local lang_name = (os_lang == "per") and "Persian" or "English"
+    local out = {}
+    local seen_ids = {}
+
+    local dl_pat = "href=['\"]/subtitles/" .. slug:gsub("%-", "%%-") .. "/" .. lang_slug .. "/(%d+)['\"]"
+    local pos = 1
+    while true do
+        local s_i, e_i, sub_id = html:find(dl_pat, pos)
+        if not s_i then break end
+        pos = e_i + 1
+        if not seen_ids[sub_id] then
+            seen_ids[sub_id] = true
+            local ctx_start = math.max(1, s_i - 1800)
+            local ctx = html:sub(ctx_start, s_i)
+            local rel = ""
+            for li in ctx:gmatch("<li>%s*([^<]-)%s*</li>") do
+                if li and #li > 3 then
+                    rel = li:gsub("^%s+", ""):gsub("%s+$", "")
+                end
+            end
+            if rel ~= "" then
+                local cand = {
+                    SubFileName = rel .. ".srt",
+                    MovieReleaseName = rel,
+                    MovieName = req_title,
+                    SubDownloadLink = string.format("https://subf2m.co/subtitles/%s/%s/%s/download", slug, lang_slug, sub_id),
+                    IDSubtitleFile = "sf2m_" .. sub_id,
+                    ISO639 = iso,
+                    LanguageName = lang_name,
+                    SubDownloadsCnt = 100,
+                    source = "Subf2m",
+                    is_zip = true,
+                }
+                if req_season and req_episode then
+                    local fs, fe
+                    if has_rmn_common and rmn_common.extract_ep_nums then
+                        fs, fe = rmn_common.extract_ep_nums(rel)
+                    else
+                        local s_s, e_s = rel:match("[sS](%d+)[eE][pP]?(%d+)")
+                        fs, fe = tonumber(s_s), tonumber(e_s)
+                    end
+                    if fs == req_season and fe == req_episode then
+                        cand.SeriesSeason = tostring(fs)
+                        cand.SeriesEpisode = tostring(fe)
+                        out[#out + 1] = cand
+                    end
+                else
+                    out[#out + 1] = cand
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function fetch_subf2m_candidates(title, season, episode, os_lang, cb)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local search_url = "https://subf2m.co/subtitles/searchbytitle?query=" .. url_encode(title)
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+        args = { curl_bin, "-sS", "-L", "--connect-timeout", "7", "--max-time", "12", "-A", SUBF2M_UA, search_url },
+    }, function(ok, res)
+        if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout == "" then
+            cb({})
+            return
+        end
+        local slug = pick_subf2m_slug(res.stdout, title, season)
+        if not slug then
+            cb({})
+            return
+        end
+        local lang_slug = (os_lang == "per") and "farsi_persian" or "english"
+        local list_url = string.format("https://subf2m.co/subtitles/%s/%s", slug, lang_slug)
+        mp.command_native_async({
+            name = "subprocess",
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+            args = { curl_bin, "-sS", "-L", "--connect-timeout", "7", "--max-time", "12", "-A", SUBF2M_UA, list_url },
+        }, function(ok2, res2)
+            if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout or res2.stdout == "" then
+                cb({})
+                return
+            end
+            cb(parse_subf2m_list(res2.stdout, slug, os_lang, title, season, episode))
+        end)
+    end)
+end
+
+local function extract_sub_archive_args(archive_path, out_path, is_zip, req_season, req_episode)
+    if not is_zip then
+        if is_windows() then
+            local g_win = archive_path:gsub("/", "\\"):gsub("'", "''")
+            local o_win = out_path:gsub("/", "\\"):gsub("'", "''")
+            local ps = string.format([[
+$in = [System.IO.File]::OpenRead('%s')
+$gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+$out = [System.IO.File]::Create('%s')
+$gz.CopyTo($out)
+$out.Dispose(); $gz.Dispose(); $in.Dispose()
+]], g_win, o_win)
+            return { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
+        else
+            return { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", archive_path, out_path }
+        end
+    end
+
+    local ep_tag = (req_season and req_episode) and string.format("s%02de%02d", req_season, req_episode) or ""
+    if is_windows() then
+        local z_win = archive_path:gsub("/", "\\"):gsub("'", "''")
+        local o_win = out_path:gsub("/", "\\"):gsub("'", "''")
+        local ps = string.format([[
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead('%s')
+$tag = '%s'
+$pick = $null
+foreach ($e in $zip.Entries) {
+  $n = $e.Name.ToLower()
+  if ($n.EndsWith('.srt') -or $n.EndsWith('.ass')) {
+    if ($tag -ne '' -and $n.Contains($tag)) { $pick = $e; break }
+    if (-not $pick) { $pick = $e }
+  }
+}
+if ($pick) {
+  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($pick, '%s', $true)
+  $zip.Dispose()
+} else {
+  $zip.Dispose()
+  exit 1
+}
+]], z_win, ep_tag, o_win)
+        return { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
+    else
+        local py = [[
+import sys, zipfile, re
+zp, op, tag = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+with zipfile.ZipFile(zp, 'r') as z:
+    cands = [n for n in z.namelist() if n.lower().endswith(('.srt', '.ass'))]
+    if not cands: sys.exit(1)
+    pick = None
+    if tag:
+        for n in cands:
+            if tag in n.lower().replace('.', '').replace('_', '') or re.search(tag, n.lower()):
+                pick = n; break
+    if not pick: pick = cands[0]
+    with z.open(pick) as src, open(op, 'wb') as dst:
+        dst.write(src.read())
+]]
+        return { "python3", "-c", py, archive_path, out_path, ep_tag }
+    end
+end
+
 local function search_subtitles(custom_query)
     local title, season, episode = parse_media_query()
     if custom_query and custom_query ~= "" then
@@ -547,32 +760,55 @@ local function search_subtitles(custom_query)
             capture_stderr = true,
             args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "8", "--max-time", "15", "-A", OS_UA, api_url },
         }, function(ok, res)
+            local function finish_with_results(all_data, note)
+                sort_subtitles_smart(all_data)
+                local top = {}
+                for i = 1, math.min(12, #all_data) do
+                    local r = all_data[i]
+                    if type(r) == "table" and r.SubDownloadLink then
+                        top[#top + 1] = r
+                    end
+                end
+                if #top > 0 then
+                    last_results = top
+                    open_results_menu(title, season, episode, top, note)
+                    return true
+                end
+                return false
+            end
+
+            local os_matches = {}
             if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
                 local pok, data = pcall(utils.parse_json, res.stdout)
                 if pok and type(data) == "table" and #data > 0 then
-                    data = filter_strict_matches(data, title, season, episode)
-                    if #data > 0 then
-                        sort_subtitles_smart(data)
-                        local top = {}
-                        for i = 1, math.min(12, #data) do
-                            local r = data[i]
-                            if type(r) == "table" and r.SubDownloadLink then
-                                top[#top + 1] = r
-                            end
-                        end
-                        if #top > 0 then
-                            last_results = top
-                            local note = (lang == "per") and "Persian subtitles" or "Persian & English subtitles"
-                            open_results_menu(title, season, episode, top, note)
-                            return
-                        end
-                    end
+                    os_matches = filter_strict_matches(data, title, season, episode)
                 end
+            end
+
+            if lang == "per" and #os_matches < 4 then
+                fetch_subf2m_candidates(title, season, episode, "per", function(sf_matches)
+                    local merged = {}
+                    for _, r in ipairs(os_matches) do merged[#merged + 1] = r end
+                    for _, r in ipairs(sf_matches or {}) do merged[#merged + 1] = r end
+                    if finish_with_results(merged, (#sf_matches > 0) and "OpenSubtitles + Subf2m (Persian)" or "Persian subtitles") then
+                        return
+                    end
+                    if allow_fallback then
+                        run_query("per,eng", false)
+                    else
+                        mp.osd_message("No exact subtitles found for " .. title, 3)
+                    end
+                end)
+                return
+            end
+
+            if finish_with_results(os_matches, (lang == "per") and "Persian subtitles" or "Persian & English subtitles") then
+                return
             end
             if allow_fallback then
                 run_query("per,eng", false)
             else
-                mp.osd_message("No subtitles found for " .. title, 3)
+                mp.osd_message("No exact subtitles found for " .. title, 3)
             end
         end)
     end
@@ -589,8 +825,10 @@ local function download_and_load(idx)
     if not safe:lower():match("%.srt$") and not safe:lower():match("%.ass$") then
         safe = safe .. ".srt"
     end
-    local gz_path = subs_dir .. "/" .. safe .. ".gz"
+    local ext = item.is_zip and ".zip" or ".gz"
+    local gz_path = subs_dir .. "/" .. safe .. ext
     local out_path = subs_dir .. "/" .. safe
+    local ua = item.is_zip and SUBF2M_UA or OS_UA
 
     mp.osd_message("Downloading subtitle...", 4)
     local curl_bin = is_windows() and "curl.exe" or "curl"
@@ -598,7 +836,7 @@ local function download_and_load(idx)
         name = "subprocess",
         playback_only = false,
         capture_stderr = true,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "8", "--max-time", "20", "-A", OS_UA, "-o", gz_path, item.SubDownloadLink },
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "8", "--max-time", "20", "-A", ua, "-o", gz_path, item.SubDownloadLink },
     }, function(ok, res)
         local info = utils.file_info(gz_path)
         if not ok or not res or res.status ~= 0 or not info or (info.size or 0) < 20 then
@@ -607,21 +845,7 @@ local function download_and_load(idx)
             return
         end
 
-        local decomp_args
-        if is_windows() then
-            local g_win = gz_path:gsub("/", "\\"):gsub("'", "''")
-            local o_win = out_path:gsub("/", "\\"):gsub("'", "''")
-            local ps = string.format([[
-$in = [System.IO.File]::OpenRead('%s')
-$gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
-$out = [System.IO.File]::Create('%s')
-$gz.CopyTo($out)
-$out.Dispose(); $gz.Dispose(); $in.Dispose()
-]], g_win, o_win)
-            decomp_args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
-        else
-            decomp_args = { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", gz_path, out_path }
-        end
+        local decomp_args = extract_sub_archive_args(gz_path, out_path, item.is_zip == true, tonumber(item.SeriesSeason), tonumber(item.SeriesEpisode))
 
         mp.command_native_async({
             name = "subprocess",
@@ -757,107 +981,109 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
         args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "12", "-A", OS_UA, api_url },
     }, function(ok, res)
         if gen ~= auto_gen then return end
-        if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
-            return
-        end
-        local pok, data = pcall(utils.parse_json, res.stdout)
-        if not pok or type(data) ~= "table" or #data == 0 then return end
-        data = filter_strict_matches(data, title, season, episode)
-        if #data == 0 then
-            msg.info(string.format("No exact %s subtitle match for '%s' S%sE%s (rejected mismatched releases)",
-                os_lang, tostring(title), tostring(season or "-"), tostring(episode or "-")))
-            return
-        end
-        sort_subtitles_smart(data)
-
-        -- Pick up to max_count DISTINCT subtitle releases (dedup by link, ID, hash)
-        local picks = {}
-        local seen_links, seen_ids, seen_hashes = {}, {}, {}
-        for _, r in ipairs(data) do
-            if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
-                local lk = r.SubDownloadLink
-                local sid = tostring(r.IDSubtitleFile or "")
-                local sh = tostring(r.SubHash or "")
-                local dup = seen_links[lk] or (sid ~= "" and seen_ids[sid]) or (sh ~= "" and sh ~= "0" and seen_hashes[sh])
-                if not dup then
-                    seen_links[lk] = true
-                    if sid ~= "" then seen_ids[sid] = true end
-                    if sh ~= "" and sh ~= "0" then seen_hashes[sh] = true end
-                    picks[#picks + 1] = r
-                    if #picks >= max_count then break end
-                end
+        local os_data = {}
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+            local pok, data = pcall(utils.parse_json, res.stdout)
+            if pok and type(data) == "table" and #data > 0 then
+                os_data = filter_strict_matches(data, title, season, episode)
             end
         end
-        if #picks == 0 then return end
 
-        ensure_dir(auto_subs_dir)
-        local function download_slot(slot_idx)
-            if slot_idx > #missing_slots then return end
-            local i = missing_slots[slot_idx]
-            local best = picks[i]
-            if not best then
-                download_slot(slot_idx + 1)
+        local function proceed_with_candidates(all_data)
+            if gen ~= auto_gen then return end
+            if not all_data or #all_data == 0 then
+                msg.info(string.format("No exact %s subtitle match for '%s' S%sE%s across providers",
+                    os_lang, tostring(title), tostring(season or "-"), tostring(episode or "-")))
                 return
             end
-            local cache_path = paths[i]
-            local label = labels[i]
-            local gz_path = cache_path .. ".gz"
-            mp.command_native_async({
-                name = "subprocess",
-                playback_only = false,
-                capture_stderr = true,
-                args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "15", "-A", OS_UA, "-o", gz_path, best.SubDownloadLink },
-            }, function(ok2, res2)
-                if gen ~= auto_gen then
-                    pcall(os.remove, gz_path)
-                    return
+            sort_subtitles_smart(all_data)
+
+            local picks = {}
+            local seen_links, seen_ids, seen_hashes = {}, {}, {}
+            for _, r in ipairs(all_data) do
+                if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
+                    local lk = r.SubDownloadLink
+                    local sid = tostring(r.IDSubtitleFile or "")
+                    local sh = tostring(r.SubHash or "")
+                    local dup = seen_links[lk] or (sid ~= "" and seen_ids[sid]) or (sh ~= "" and sh ~= "0" and seen_hashes[sh])
+                    if not dup then
+                        seen_links[lk] = true
+                        if sid ~= "" then seen_ids[sid] = true end
+                        if sh ~= "" and sh ~= "0" then seen_hashes[sh] = true end
+                        picks[#picks + 1] = r
+                        if #picks >= max_count then break end
+                    end
                 end
-                local ginfo = utils.file_info(gz_path)
-                if not ok2 or not res2 or res2.status ~= 0 or not ginfo or (ginfo.size or 0) < 20 then
-                    pcall(os.remove, gz_path)
+            end
+            if #picks == 0 then return end
+
+            ensure_dir(auto_subs_dir)
+            local function download_slot(slot_idx)
+                if slot_idx > #missing_slots then return end
+                local i = missing_slots[slot_idx]
+                local best = picks[i]
+                if not best then
                     download_slot(slot_idx + 1)
                     return
                 end
-
-                local decomp_args
-                if is_windows() then
-                    local g_win = gz_path:gsub("/", "\\"):gsub("'", "''")
-                    local o_win = cache_path:gsub("/", "\\"):gsub("'", "''")
-                    local ps = string.format([[
-$in = [System.IO.File]::OpenRead('%s')
-$gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
-$out = [System.IO.File]::Create('%s')
-$gz.CopyTo($out)
-$out.Dispose(); $gz.Dispose(); $in.Dispose()
-]], g_win, o_win)
-                    decomp_args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
-                else
-                    decomp_args = { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", gz_path, cache_path }
-                end
-
+                local cache_path = paths[i]
+                local label = labels[i]
+                local gz_path = cache_path .. (best.is_zip and ".zip" or ".gz")
+                local ua = best.is_zip and SUBF2M_UA or OS_UA
                 mp.command_native_async({
                     name = "subprocess",
                     playback_only = false,
                     capture_stderr = true,
-                    args = decomp_args,
-                }, function(ok3, res3)
-                    pcall(os.remove, gz_path)
-                    if gen ~= auto_gen then return end
-                    local oinfo = utils.file_info(cache_path)
-                    if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
-                        if iso_lang == "fa" then
-                            normalize_persian_srt_file(cache_path)
-                        end
-                        prune_auto_subs()
-                        attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_first and (i == 1))
-                    else
-                        pcall(os.remove, cache_path)
+                    args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "15", "-A", ua, "-o", gz_path, best.SubDownloadLink },
+                }, function(ok2, res2)
+                    if gen ~= auto_gen then
+                        pcall(os.remove, gz_path)
+                        return
                     end
-                    download_slot(slot_idx + 1)
+                    local ginfo = utils.file_info(gz_path)
+                    if not ok2 or not res2 or res2.status ~= 0 or not ginfo or (ginfo.size or 0) < 20 then
+                        pcall(os.remove, gz_path)
+                        download_slot(slot_idx + 1)
+                        return
+                    end
+
+                    local decomp_args = extract_sub_archive_args(gz_path, cache_path, best.is_zip == true, season, episode)
+
+                    mp.command_native_async({
+                        name = "subprocess",
+                        playback_only = false,
+                        capture_stderr = true,
+                        args = decomp_args,
+                    }, function(ok3, res3)
+                        pcall(os.remove, gz_path)
+                        if gen ~= auto_gen then return end
+                        local oinfo = utils.file_info(cache_path)
+                        if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
+                            if iso_lang == "fa" then
+                                normalize_persian_srt_file(cache_path)
+                            end
+                            prune_auto_subs()
+                            attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_first and (i == 1))
+                        else
+                            pcall(os.remove, cache_path)
+                        end
+                        download_slot(slot_idx + 1)
+                    end)
                 end)
-            end)
+            end
+            download_slot(1)
         end
-        download_slot(1)
+
+        if #os_data < max_count then
+            fetch_subf2m_candidates(title, season, episode, os_lang, function(sf_data)
+                local merged = {}
+                for _, r in ipairs(os_data) do merged[#merged + 1] = r end
+                for _, r in ipairs(sf_data or {}) do merged[#merged + 1] = r end
+                proceed_with_candidates(merged)
+            end)
+        else
+            proceed_with_candidates(os_data)
+        end
     end)
 end
 
