@@ -959,6 +959,24 @@ end
 
 -- Default menu items (Industrial Minimal Overlay Menu layout)
 function create_default_menu_items()
+	local cur_video_preset = mp.get_property('user-data/rmn/video-preset') or 'oled_punch'
+	local cur_audio_preset = mp.get_property('user-data/rmn/audio-preset') or 'studio'
+	local video_preset_labels = {
+		neutral = t('Neutral'),
+		balanced = t('Balanced'),
+		oled_punch = t('OLED Punch'),
+	}
+	local audio_preset_labels = {
+		studio = t('Studio Clarity'),
+		neutral = t('Neutral / Raw'),
+		night = t('Night Mode'),
+	}
+	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
+	local cur_speed = mp.get_property_number('speed', 1.0) or 1.0
+	local cur_deband = mp.get_property_bool('deband', false)
+	local cur_deint = mp.get_property_bool('deinterlace', false)
+	local cur_mute = mp.get_property_bool('mute', false)
+
 	return {
 		-- 1. Discovery & Quick Open
 		{title = t('Home Dashboard'), hint = 'Home', value = 'script-message rmn-go-home', icon = 'home'},
@@ -969,32 +987,35 @@ function create_default_menu_items()
 		-- 2. Core Categorized Controls (matches Industrial Minimal Overlay Menu)
 		{
 			title = t('Video & Shaders'),
-			hint = 'B / D / P',
+			hint = video_preset_labels[cur_video_preset] or t('OLED Punch'),
 			icon = 'tune',
 			items = {
 				{
 					title = t('Picture Profile'),
+					hint = video_preset_labels[cur_video_preset] or t('OLED Punch'),
 					icon = 'contrast',
 					items = {
-						{title = t('Neutral / Reference'), hint = t('Uncalibrated / HDR safe'), value = 'script-message set-video-preset neutral'},
-						{title = t('OLED Punch (Default)'), hint = t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch'},
+						{title = t('Neutral / Reference'), hint = t('0 / 0 • HDR safe'), value = 'script-message set-video-preset neutral', active = (cur_video_preset == 'neutral')},
+						{title = t('Balanced / Cinema'), hint = t('Contrast +5, Brightness -2'), value = 'script-message set-video-preset balanced', active = (cur_video_preset == 'balanced')},
+						{title = t('OLED Punch (Default)'), hint = t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
 					},
 				},
 				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
 				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill', separator = true},
-				{title = t('OLED Deband'), hint = 'D', value = 'cycle deband'},
+				{title = t('OLED Deband'), hint = cur_deband and 'ON • D' or 'OFF • D', value = 'cycle deband', active = cur_deband},
 				{title = t('CAS Sharpening Shader'), hint = 'P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"'},
-				{title = t('Deinterlace'), value = 'cycle deinterlace', separator = true},
+				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
 				{title = t('Video Tracks'), value = 'script-binding uosc/video'},
 				{title = t('Stream Quality'), value = 'script-binding uosc/stream-quality'},
 				{
 					title = t('Aspect Ratio'),
+					hint = (cur_aspect == '-1' or cur_aspect == '-1.000000') and t('Default') or cur_aspect,
 					items = {
-						{title = t('Default'), value = 'set video-aspect-override "-1"'},
-						{title = '16:9', value = 'set video-aspect-override "16:9"'},
-						{title = '4:3', value = 'set video-aspect-override "4:3"'},
-						{title = '2.35:1', value = 'set video-aspect-override "2.35:1"'},
-						{title = '21:9', value = 'set video-aspect-override "21:9"'},
+						{title = t('Default'), value = 'set video-aspect-override "-1"', active = (cur_aspect == '-1' or cur_aspect == '-1.000000')},
+						{title = '16:9', value = 'set video-aspect-override "16:9"', active = (cur_aspect == '16:9' or cur_aspect:find('^1%.777') ~= nil)},
+						{title = '4:3', value = 'set video-aspect-override "4:3"', active = (cur_aspect == '4:3' or cur_aspect:find('^1%.333') ~= nil)},
+						{title = '2.35:1', value = 'set video-aspect-override "2.35:1"', active = (cur_aspect == '2.35:1' or cur_aspect:find('^2%.35') ~= nil)},
+						{title = '21:9', value = 'set video-aspect-override "21:9"', active = (cur_aspect == '21:9' or cur_aspect:find('^2%.333') ~= nil)},
 					},
 				},
 				{title = t('Screenshot'), hint = 'S', value = 'async screenshot', separator = true},
@@ -1018,21 +1039,22 @@ function create_default_menu_items()
 		},
 		{
 			title = t('Audio & Volume'),
-			hint = 'A / X',
+			hint = audio_preset_labels[cur_audio_preset] or t('Studio Clarity'),
 			icon = 'graphic_eq',
 			items = {
 				{
 					title = t('Audio Profile'),
+					hint = audio_preset_labels[cur_audio_preset] or t('Studio Clarity'),
 					icon = 'equalizer',
 					items = {
-						{title = t('Studio Clarity (Default)'), hint = t('EQ + Limiter'), value = 'script-message set-audio-preset studio'},
-						{title = t('Neutral / Raw'), hint = t('No processing'), value = 'script-message set-audio-preset neutral'},
-						{title = t('Night Mode (Dialogue Boost)'), hint = t('Compressed dynamics'), value = 'script-message set-audio-preset night'},
+						{title = t('Studio Clarity (Default)'), hint = t('EQ + Limiter'), value = 'script-message set-audio-preset studio', active = (cur_audio_preset == 'studio')},
+						{title = t('Neutral / Raw'), hint = t('No processing'), value = 'script-message set-audio-preset neutral', active = (cur_audio_preset == 'neutral')},
+						{title = t('Night Mode (Dialogue Boost)'), hint = t('Compressed dynamics'), value = 'script-message set-audio-preset night', active = (cur_audio_preset == 'night')},
 					},
 				},
 				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio', separator = true},
 				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device', separator = true},
-				{title = t('Toggle Mute'), hint = 'M', value = 'cycle mute'},
+				{title = t('Toggle Mute'), hint = cur_mute and 'MUTED • M' or 'M', value = 'cycle mute', active = cur_mute},
 				{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1'},
 				{title = t('Audio Delay (+0.1s)'), hint = 'Shift+X', value = 'add audio-delay 0.1'},
 				{title = t('Reset Audio Delay'), value = 'set audio-delay 0'},
@@ -1040,19 +1062,20 @@ function create_default_menu_items()
 		},
 		{
 			title = t('Playback & Loop'),
-			hint = '[ ] / L',
+			hint = string.format('%.2gx • L', cur_speed),
 			icon = 'speed',
 			items = {
 				{
 					title = t('Playback Speed'),
+					hint = string.format('%.2gx', cur_speed),
 					items = {
-						{title = '0.5x', value = 'set speed 0.5; show-text "Speed: 0.5x"'},
-						{title = '0.75x', value = 'set speed 0.75; show-text "Speed: 0.75x"'},
-						{title = '1.0x (Normal)', value = 'set speed 1.0; show-text "Speed: 1.0x"'},
-						{title = '1.25x', value = 'set speed 1.25; show-text "Speed: 1.25x"'},
-						{title = '1.5x', value = 'set speed 1.5; show-text "Speed: 1.5x"'},
-						{title = '1.75x', value = 'set speed 1.75; show-text "Speed: 1.75x"'},
-						{title = '2.0x', value = 'set speed 2.0; show-text "Speed: 2.0x"', separator = true},
+						{title = '0.5x', value = 'set speed 0.5; show-text "Speed: 0.5x"', active = (math.abs(cur_speed - 0.5) < 0.01)},
+						{title = '0.75x', value = 'set speed 0.75; show-text "Speed: 0.75x"', active = (math.abs(cur_speed - 0.75) < 0.01)},
+						{title = '1.0x (Default)', value = 'set speed 1.0; show-text "Speed: 1.0x"', active = (math.abs(cur_speed - 1.0) < 0.01)},
+						{title = '1.25x', value = 'set speed 1.25; show-text "Speed: 1.25x"', active = (math.abs(cur_speed - 1.25) < 0.01)},
+						{title = '1.5x', value = 'set speed 1.5; show-text "Speed: 1.5x"', active = (math.abs(cur_speed - 1.5) < 0.01)},
+						{title = '1.75x', value = 'set speed 1.75; show-text "Speed: 1.75x"', active = (math.abs(cur_speed - 1.75) < 0.01)},
+						{title = '2.0x', value = 'set speed 2.0; show-text "Speed: 2.0x"', active = (math.abs(cur_speed - 2.0) < 0.01), separator = true},
 						{title = t('Reset speed (1.0x)'), value = 'set speed 1.0; show-text "Speed: 1.0x"'},
 					},
 				},
@@ -1415,9 +1438,8 @@ end
 
 --[[ STATE HOOKS ]]
 
--- Audio Boost 200+ Architecture (Maximum Perceived Loudness Engine)
-local NORMAL_AF = 'lavfi=[highpass=f=45,equalizer=f=450:width_type=q:width=1.2:g=-1.5,equalizer=f=3000:width_type=q:width=1.0:g=2.0,equalizer=f=10000:width_type=q:width=0.8:g=1.5,alimiter=level_in=1:level_out=1:limit=0.99:attack=5:release=50:asc=0]'
-local BOOST_AF = 'lavfi=[highpass=f=60,equalizer=f=1400:width_type=q:width=1.0:g=3.5,equalizer=f=3200:width_type=q:width=1.2:g=4.0,dynaudnorm=f=180:g=21:p=0.98:m=28:r=0.92:s=12:b=1,volume=volume=5dB:precision=fixed,asoftclip=type=tanh:threshold=0.85:output=0.98,alimiter=level_in=1:level_out=1:limit=0.99:attack=5:release=80:asc=1]'
+-- Audio Boost 200+ Architecture (Hi-Fi Distortion-Free Loudness Engine)
+local BOOST_AF = 'lavfi=[highpass=f=75,equalizer=f=350:width_type=q:width=1.2:g=-1.5,equalizer=f=2800:width_type=q:width=1.1:g=1.8,equalizer=f=9000:width_type=q:width=0.9:g=1.0,dynaudnorm=f=350:g=15:p=0.92:m=10:r=0.5:s=8:b=1,alimiter=level_in=1.25:level_out=1:limit=0.96:attack=7:release=120:asc=1:asc_level=0.6]'
 local boost_active = false
 
 local function set_boost_mode(enable, show_osd)
@@ -1426,10 +1448,10 @@ local function set_boost_mode(enable, show_osd)
 	if enable then
 		mp.set_property('af', BOOST_AF)
 		if show_osd ~= false then
-			mp.osd_message('Volume: 200+ (MAX BOOST)', 1.5)
+			mp.osd_message('Volume: 200+ (Hi-Fi Boost)', 1.5)
 		end
 	else
-		mp.set_property('af', NORMAL_AF)
+		mp.commandv('script-message', 'reapply-audio-preset')
 	end
 end
 

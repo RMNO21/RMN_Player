@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.8.2",
-  "version_code": 382,
+  "version": "3.8.3",
+  "version_code": 383,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Sync IMDb Movies & IMDb Series directly to exact 1-to-1 MovieMeter and TVMeter Top 50 feeds (MDBList + Cinemeta fallback), and restore Featured as the first Discover tab.",
+  "changelog": "Add Balanced / Cinema picture profile between Neutral and OLED Punch, show active/selected & default indicators across settings menus, and overhaul Audio Boost 200+ DSP chain for clean distortion-free hi-fi loudness.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

@@ -30,7 +30,7 @@ local local_hook_script = config_dir .. "/local-battery-hook.sh"
 -- ============================================================================
 local state = {
     low_battery_mode = false,
-    video_preset = "oled_punch", -- "oled_punch" | "neutral"
+    video_preset = "oled_punch", -- "neutral" | "balanced" | "oled_punch"
     audio_preset = "studio",     -- "studio" | "neutral" | "night"
 }
 
@@ -44,15 +44,22 @@ local function apply_video_preset(preset, show_osd)
         mp.set_property_number("saturation", 0)
         mp.set_property_number("gamma", 0)
         if show_osd then mp.osd_message("Picture Profile: Neutral / Reference", 2) end
+    elseif preset == "balanced" then
+        mp.set_property_number("contrast", 5)
+        mp.set_property_number("brightness", -2)
+        mp.set_property_number("saturation", 0)
+        mp.set_property_number("gamma", 0)
+        if show_osd then mp.osd_message("Picture Profile: Balanced / Cinema", 2) end
     else
         preset = "oled_punch"
         mp.set_property_number("contrast", 10)
         mp.set_property_number("brightness", -4)
         mp.set_property_number("saturation", 0)
         mp.set_property_number("gamma", 0)
-        if show_osd then mp.osd_message("Picture Profile: OLED Punch", 2) end
+        if show_osd then mp.osd_message("Picture Profile: OLED Punch (Default)", 2) end
     end
     state.video_preset = preset
+    mp.set_property("user-data/rmn/video-preset", preset)
 end
 
 local function apply_audio_preset(preset, show_osd)
@@ -65,9 +72,10 @@ local function apply_audio_preset(preset, show_osd)
     else
         preset = "studio"
         mp.set_property("af", STUDIO_AF)
-        if show_osd then mp.osd_message("Audio Profile: Studio Clarity", 2) end
+        if show_osd then mp.osd_message("Audio Profile: Studio Clarity (Default)", 2) end
     end
     state.audio_preset = preset
+    mp.set_property("user-data/rmn/audio-preset", preset)
 end
 
 local mini_player = {
@@ -119,7 +127,7 @@ local function load_settings()
         if type(data.low_battery_mode) == "boolean" then
             state.low_battery_mode = data.low_battery_mode
         end
-        if data.video_preset == "neutral" or data.video_preset == "oled_punch" then
+        if data.video_preset == "neutral" or data.video_preset == "balanced" or data.video_preset == "oled_punch" then
             state.video_preset = data.video_preset
         end
         if data.audio_preset == "neutral" or data.audio_preset == "studio" or data.audio_preset == "night" then
@@ -378,6 +386,10 @@ end)
 mp.register_script_message("set-audio-preset", function(preset)
     apply_audio_preset(preset, true)
     save_settings()
+end)
+
+mp.register_script_message("reapply-audio-preset", function()
+    apply_audio_preset(state.audio_preset, false)
 end)
 
 mp.register_script_message("toggle-mini-player", function()
