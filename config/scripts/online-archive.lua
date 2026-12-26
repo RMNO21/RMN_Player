@@ -2994,7 +2994,7 @@ local function parse_mdblist_trending(raw_json, default_subtype)
 					subtype = default_subtype,
 					poster = "https://live.metahub.space/poster/small/" .. imdb_id .. "/img",
 				}
-				if #out >= 30 then break end
+				if #out >= 50 then break end
 			end
 		end
 	end
@@ -3032,7 +3032,7 @@ local function parse_cinemeta_trending(raw_json, default_subtype)
 					subtype = default_subtype,
 					poster = poster,
 				}
-				if #out >= 30 then break end
+				if #out >= 50 then break end
 			end
 		end
 	end
@@ -3356,30 +3356,8 @@ fetch_discover_feeds = function(force, on_done)
 		on_part_done(ok)
 	end
 
-	-- Fetch live IMDb Trending Movies (MDBList top-watched with Cinemeta fallback) & IMDb Trending Series (Cinemeta tvmeter)
-	local function fetch_imdb_series()
-		local url = "https://cinemeta-catalogs.strem.io/top/catalog/series/top.json"
-		mp.command_native_async({
-			name = "subprocess",
-			playback_only = false,
-			capture_stdout = true,
-			capture_stderr = false,
-			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, url },
-		}, function(ok, res)
-			if ok and res and res.status == 0 and res.stdout and #res.stdout > 200 then
-				local parsed = parse_cinemeta_trending(res.stdout, "series")
-				if #parsed > 0 then
-					fetched_imdb_series = parsed
-					on_part_done(true)
-					return
-				end
-			end
-			on_part_done(false)
-		end)
-	end
-
-	local function fetch_imdb_movies()
-		local mdb_url = "https://mdblist.com/lists/linaspurinis/top-watched-movies-of-the-week/json"
+	-- Fetch exact live IMDb MovieMeter & TVMeter charts (MDBList synced IMDb charts with Cinemeta fallback)
+	local function fetch_imdb_feed(kind, mdb_url, cm_url, assign_fn)
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
@@ -3388,15 +3366,13 @@ fetch_discover_feeds = function(force, on_done)
 			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, mdb_url },
 		}, function(ok, res)
 			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
-				local parsed = parse_mdblist_trending(res.stdout, "movie")
+				local parsed = parse_mdblist_trending(res.stdout, kind)
 				if #parsed > 0 then
-					fetched_imdb_movies = parsed
+					assign_fn(parsed)
 					on_part_done(true)
 					return
 				end
 			end
-			-- Fallback to Cinemeta Popular Movies if MDBList is unreachable
-			local cm_url = "https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json"
 			mp.command_native_async({
 				name = "subprocess",
 				playback_only = false,
@@ -3405,9 +3381,9 @@ fetch_discover_feeds = function(force, on_done)
 				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, cm_url },
 			}, function(ok2, res2)
 				if ok2 and res2 and res2.status == 0 and res2.stdout and #res2.stdout > 200 then
-					local parsed2 = parse_cinemeta_trending(res2.stdout, "movie")
+					local parsed2 = parse_cinemeta_trending(res2.stdout, kind)
 					if #parsed2 > 0 then
-						fetched_imdb_movies = parsed2
+						assign_fn(parsed2)
 						on_part_done(true)
 						return
 					end
@@ -3416,8 +3392,14 @@ fetch_discover_feeds = function(force, on_done)
 			end)
 		end)
 	end
-	fetch_imdb_movies()
-	fetch_imdb_series()
+	fetch_imdb_feed("movie",
+		"https://mdblist.com/lists/linaspurinis/imdb-moviemeter-top-100/json",
+		"https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json",
+		function(list) fetched_imdb_movies = list end)
+	fetch_imdb_feed("series",
+		"https://mdblist.com/lists/snoak/top-10-shows-of-the-day/json",
+		"https://cinemeta-catalogs.strem.io/top/catalog/series/top.json",
+		function(list) fetched_imdb_series = list end)
 
 	-- Fallback WP REST API if homepage HTML fails to yield items
 	local function try_wp_series(idx)
