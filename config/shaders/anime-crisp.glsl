@@ -3,7 +3,7 @@
 //!DESC RMN Anime Crisp v2 (Fast single-pass Anime4K-style line sharpening & ink darkening)
 
 // Tuned for clearly visible crispness on 720p & 1080p anime with minimal GPU cost.
-#define EDGE_SHARPEN 1.85     // Unsharp strength on detected outlines (higher = sharper)
+#define EDGE_SHARPEN 1.60     // Unsharp strength on detected outlines (higher = sharper)
 #define LINE_DARKEN  0.22     // Subtle ink-line darkening for cleaner cel-shaded contrast
 #define FLAT_DENOISE 0.32     // Smooths compression mosquito noise in flat anime fills
 #define LINE_MIN     0.015    // Minimum edge contrast to protect flat areas
