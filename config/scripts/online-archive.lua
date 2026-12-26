@@ -2360,6 +2360,11 @@ end)
 
 local failover_attempted_urls = {}
 local failover_in_progress = false
+local failover_started_at = 0
+
+mp.register_event("playback-restart", function()
+	failover_in_progress = false
+end)
 
 mp.register_script_message("archive-play-episode", function(idx_str)
 	local idx = tonumber(idx_str)
@@ -2416,8 +2421,6 @@ mp.register_script_message("archive-play-url", function(...)
 	-- Forward to open-url.lua so history, resume, reconnect, and next-episode autoload apply automatically
 	mp.commandv("script-message", "open-url-load", url)
 end)
-
-local failover_in_progress_unused = nil -- hoisted above archive-play-episode
 
 local function infer_play_ctx_from_url(url)
 	if not url or not url:match("^https?://") then return nil end
@@ -2590,7 +2593,7 @@ attempt_cross_provider_failover = function(failed_url)
 					ctx.provider = provider_tag
 					msg.info(string.format("Silent failover succeeded (%s verified HTTP %d): %s (%s • %s, exact=%s)", provider_tag, code, tostring(ctx.title), tostring(best.quality), tostring(best.audio), tostring(entry_c.exact_q)))
 					notify_info("⟳ Loading stream...")
-					mp.commandv("script-message", "open-url-load", best.url)
+					mp.commandv("script-message", "open-url-load-failover", best.url)
 					return
 				end
 				if transport_err and cand_host ~= "" then
@@ -2821,7 +2824,7 @@ local function get_donyaye_alt_urls(url)
 	end
 	if not is_ds then return alts end
 	for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
-		if h ~= host_l and h ~= "digi-kala-center-vip.top" then
+		if h ~= host_l and h ~= "digi-kala-center-vip.top" and h ~= "aparatchi-dlcenter.top" then
 			local cand = sub .. h .. rest
 			if not failover_attempted_urls[cand] then
 				alts[#alts + 1] = cand
@@ -2858,7 +2861,7 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 				failover_in_progress = false
 				msg.info("DonyayeSerial host failover succeeded: " .. cand)
 				notify_info("⟳ Loading stream...")
-				mp.commandv("script-message", "open-url-load", cand)
+				mp.commandv("script-message", "open-url-load-failover", cand)
 				return
 			end
 			try_alt(i + 1)
@@ -2870,12 +2873,12 @@ end
 mp.register_script_message("archive-stream-failed", function(...)
 	local failed_url = table.concat({...}, " ")
 	if failed_url == "" then return end
-	local norm = failed_url:gsub("[?#].*$", ""):lower()
-	if failover_in_progress then
+	if failover_in_progress and (mp.get_time() - failover_started_at) < 18 then
 		msg.debug("Ignoring duplicate archive-stream-failed while failover is active: " .. failed_url)
 		return
 	end
 	failover_in_progress = true
+	failover_started_at = mp.get_time()
 	failover_attempted_urls[failed_url] = true
 	try_donyaye_host_failover(failed_url, function()
 		attempt_cross_provider_failover(failed_url)

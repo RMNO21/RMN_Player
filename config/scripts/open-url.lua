@@ -2222,6 +2222,7 @@ mp.register_event("playback-restart", function()
 	local path = resolve_effective_url(raw_path)
 	if is_loading_stream or is_web_url(path) then
 		playback_started_this_load = true
+		last_history_resume_pos = nil
 		if is_web_url(path) then record_host_success(path) end
 		cancel_auto_reconnect(true)
 		stop_loading_monitor()
@@ -2913,6 +2914,17 @@ mp.register_script_message("open-url-load", function(...)
 	end
 
 	if url and url ~= "" then
+		-- Fresh user load (Search / Discover / Paste): NEVER steal a previous movie's failover resume timestamp!
+		last_history_resume_pos = nil
+		play_stream_url(url)
+	end
+end)
+
+-- Dedicated failover load: preserves the failed stream's exact resume timestamp
+mp.register_script_message("open-url-load-failover", function(...)
+	mp.commandv("script-message-to", "uosc", "close-menu")
+	local url = table.concat({...}, " ")
+	if url and url ~= "" then
 		local resume_pos = last_history_resume_pos
 		last_history_resume_pos = nil
 		play_stream_url(url, resume_pos)
@@ -2934,6 +2946,7 @@ mp.register_script_message("open-url-stop-loading", function()
 	stop_loading_monitor()
 	cancel_auto_reconnect(true)
 	is_loading_stream = false
+	last_history_resume_pos = nil
 end)
 
 mp.register_script_message("open-url-failover-exhausted", function(...)
@@ -2950,6 +2963,7 @@ mp.register_script_message("open-url-failover-exhausted", function(...)
 	stop_loading_monitor()
 	cancel_auto_reconnect(true)
 	is_loading_stream = false
+	last_history_resume_pos = nil
 	mp.commandv("script-message", "rmn-home-notice", "error", reason_msg)
 	mp.osd_message("❌ " .. reason_msg, 5)
 end)

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.6",
-  "version_code": 366,
+  "version": "3.6.7",
+  "version_code": 367,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Hide ephemeral /tmp/ entries from Dashboard local history so stale missing files don't mask real online streams with 'File not found'.",
+  "changelog": "Fix: Prevent history resume timestamp from leaking onto newly opened movies (dedicated open-url-load-failover), stop uosc/main.lua from polluting recent-files.json with temp_stream_cache or /tmp files, add 18s TTL + playback-restart reset on failover_in_progress, and skip dead aparatchi host during DS host-swap.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

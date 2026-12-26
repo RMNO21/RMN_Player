@@ -514,6 +514,8 @@ local function record_recent_file()
 	local path = mp.get_property('path')
 	if not path or path == '' then return end
 	if path:match('^%a[%a%d_]+://') then return end
+	local norm_p = path:gsub('\\', '/'):lower()
+	if norm_p:find('/temp_stream_cache/', 1, true) or norm_p:find('^/tmp/') then return end
 
 	local pos = mp.get_property_number('time-pos') or 0
 	local dur = mp.get_property_number('duration') or 0
