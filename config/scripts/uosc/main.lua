@@ -1018,6 +1018,16 @@ function create_default_menu_items()
 		on = t('On'),
 		off = t('Off'),
 	}
+	local cur_ff_mode = get_rmn_str('user-data/rmn/ff-mode', 'ramp_2_3')
+	local ff_labels = {
+		['1.5x']      = '1.5x',
+		['2.0x']      = '2.0x',
+		['2.5x']      = '2.5x',
+		['3.0x']      = '3.0x',
+		['ramp_15_3'] = '1.5x → 3.0x',
+		['ramp_2_3']  = '2.0x → 3.0x',
+		['ramp_2_4']  = '2.0x → 4.0x',
+	}
 	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
 	local cur_speed = mp.get_property_number('speed', 1.0) or 1.0
 	local cur_deint = mp.get_property_bool('deinterlace', false)
@@ -1183,6 +1193,20 @@ function create_default_menu_items()
 						{title = '1.75x', value = 'set speed 1.75; show-text "Speed: 1.75x"', active = (math.abs(cur_speed - 1.75) < 0.01)},
 						{title = '2.0x', value = 'set speed 2.0; show-text "Speed: 2.0x"', active = (math.abs(cur_speed - 2.0) < 0.01), separator = true},
 						{title = t('Reset speed (1.0x)'), value = 'set speed 1.0; show-text "Speed: 1.0x"'},
+					},
+				},
+				{
+					title = t('Hold-F Fast Forward'),
+					hint = ff_labels[cur_ff_mode] or '2.0x → 3.0x',
+					icon = 'fast_forward',
+					items = {
+						{title = (cur_ff_mode == '1.5x' and '● ' or '') .. '1.5x (' .. t('Fixed') .. ')', value = 'script-message set-ff-mode 1.5x', active = (cur_ff_mode == '1.5x')},
+						{title = (cur_ff_mode == '2.0x' and '● ' or '') .. '2.0x (' .. t('Fixed') .. ')', value = 'script-message set-ff-mode 2.0x', active = (cur_ff_mode == '2.0x')},
+						{title = (cur_ff_mode == '2.5x' and '● ' or '') .. '2.5x (' .. t('Fixed') .. ')', value = 'script-message set-ff-mode 2.5x', active = (cur_ff_mode == '2.5x')},
+						{title = (cur_ff_mode == '3.0x' and '● ' or '') .. '3.0x (' .. t('Fixed') .. ')', value = 'script-message set-ff-mode 3.0x', active = (cur_ff_mode == '3.0x'), separator = true},
+						{title = (cur_ff_mode == 'ramp_15_3' and '● ' or '') .. '1.5x → 3.0x (' .. t('Ramp') .. ')', value = 'script-message set-ff-mode ramp_15_3', active = (cur_ff_mode == 'ramp_15_3')},
+						{title = (cur_ff_mode == 'ramp_2_3' and '● ' or '') .. '2.0x → 3.0x (' .. t('Default') .. ')', value = 'script-message set-ff-mode ramp_2_3', active = (cur_ff_mode == 'ramp_2_3')},
+						{title = (cur_ff_mode == 'ramp_2_4' and '● ' or '') .. '2.0x → 4.0x (' .. t('Ramp') .. ')', value = 'script-message set-ff-mode ramp_2_4', active = (cur_ff_mode == 'ramp_2_4')},
 					},
 				},
 				{title = t('Cycle Loop (Off / Playlist / Episode)'), hint = 'L', value = 'script-message cycle-loop'},
