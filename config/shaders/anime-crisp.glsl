@@ -1,11 +1,15 @@
 //!HOOK MAIN
 //!BIND HOOKED
-//!DESC RMN Anime Crisp (Lightweight single-pass line sharpening & clean cel-shading)
+//!DESC RMN Anime Crisp v2 (Fast single-pass Anime4K-style line sharpening & ink darkening)
 
-#define STRENGTH 0.65
-#define LINE_THRESHOLD 0.02
+// Tuned for clearly visible crispness on 720p & 1080p anime with minimal GPU cost.
+#define EDGE_SHARPEN 1.85     // Unsharp strength on detected outlines (higher = sharper)
+#define LINE_DARKEN  0.22     // Subtle ink-line darkening for cleaner cel-shaded contrast
+#define FLAT_DENOISE 0.32     // Smooths compression mosquito noise in flat anime fills
+#define LINE_MIN     0.015    // Minimum edge contrast to protect flat areas
+#define LINE_MAX     0.12     // Full edge mask threshold
 
-float get_luma(vec3 c) {
+float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
@@ -21,28 +25,47 @@ vec4 hook() {
     vec3 sw = HOOKED_texOff(vec2(-1.0,  1.0)).rgb;
     vec3 se = HOOKED_texOff(vec2( 1.0,  1.0)).rgb;
 
-    float lc  = get_luma(c);
-    float ln  = get_luma(n);
-    float ls  = get_luma(s);
-    float lw  = get_luma(w);
-    float le  = get_luma(e);
+    float lc  = luma(c);
+    float ln  = luma(n);
+    float ls  = luma(s);
+    float lw  = luma(w);
+    float le  = luma(e);
+    float lnw = luma(nw);
+    float lne = luma(ne);
+    float lsw = luma(sw);
+    float lse = luma(se);
 
-    // Local min/max luminance for halo-free clamping
+    // Sobel gradient magnitude (accurately separates real anime ink lines from noise)
+    float gx = -lnw - 2.0 * lw - lsw + lne + 2.0 * le + lse;
+    float gy = -lnw - 2.0 * ln - lne + lsw + 2.0 * ls + lse;
+    float grad = sqrt(gx * gx + gy * gy);
+    float edge_mask = smoothstep(LINE_MIN, LINE_MAX, grad);
+
+    // Soft 3x3 average for clean noise suppression on flat cel fills & unsharp base
+    vec3 blur = (n + s + w + e) * 0.14 + (nw + ne + sw + se) * 0.06 + c * 0.20;
+    float lblur = luma(blur);
+
+    // 1) Flat regions: gently suppress H.264/HEVC blocking & ringing noise
+    vec3 clean_flat = mix(c, blur, FLAT_DENOISE * (1.0 - edge_mask));
+
+    // 2) Outlines: strong edge-aware unsharp boost with wide anti-ringing envelope
     float lmin = min(lc, min(min(ln, ls), min(lw, le)));
     float lmax = max(lc, max(max(ln, ls), max(lw, le)));
-    float contrast = lmax - lmin;
-
-    // Average neighborhood (3x3 soft kernel)
-    vec3 blur = (n + s + w + e) * 0.15 + (nw + ne + sw + se) * 0.05 + c * 0.20;
-    float lblur = get_luma(blur);
-
-    // Detect crisp ink edges while leaving flat cel-shaded fills clean and noise-free
-    float edge_mask = smoothstep(LINE_THRESHOLD, 0.14, contrast);
     float detail = lc - lblur;
 
-    // Push dark line edges slightly deeper & brighten adjacent edge crisply (no saturation shift)
-    float l_out = clamp(lc + detail * STRENGTH * edge_mask, lmin, lmax);
-    float scale = (lc > 0.0001) ? (l_out / lc) : 1.0;
+    // Allow slightly stronger crispness beyond immediate neighbor min/max while preventing harsh halos
+    float margin = (lmax - lmin) * 0.18;
+    float l_sharp = clamp(lc + detail * EDGE_SHARPEN, max(0.0, lmin - margin), min(1.0, lmax + margin));
 
-    return vec4(clamp(c * scale, 0.0, 1.0), center.a);
+    // 3) Ink-line darkening: dark pixels sitting right on a strong Sobel edge get crisper & deeper
+    float is_dark_line = smoothstep(0.0, 0.08, lblur - lc);
+    float l_final = l_sharp - (is_dark_line * edge_mask * LINE_DARKEN * (0.25 + (1.0 - lc) * 0.75));
+    l_final = clamp(l_final, 0.0, 1.0);
+
+    // Apply luminance-only ratio to the edge-cleaned color (zero fake saturation shift)
+    float l_base = max(luma(clean_flat), 0.0001);
+    float target_l = mix(l_base, l_final, edge_mask);
+    vec3 out_rgb = clamp(clean_flat * (target_l / l_base), 0.0, 1.0);
+
+    return vec4(out_rgb, center.a);
 }

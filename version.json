@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.9.1",
-  "version_code": 391,
+  "version": "3.9.2",
+  "version_code": 392,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add lightweight single-pass anime-crisp.glsl shader with automatic AniList GraphQL anime detection (cached locally in anime_detect_cache.json) and Auto / On / Off controls in Video & Shaders.",
+  "changelog": "Upgrade anime-crisp.glsl to v2: Sobel-based edge reconstruction with strong line sharpening (1.85x), ink darkening, and flat-fill noise cleanup in a single fast GPU pass.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
