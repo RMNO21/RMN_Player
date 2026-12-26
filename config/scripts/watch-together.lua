@@ -727,15 +727,17 @@ local function start_mqtt_bridge(my_gen)
     local cid = "rmn_" .. my_pid
     local args
     if is_windows() then
-        local ps_path = config_dir .. "/script-modules/wt_mqtt_bridge.ps1"
+        local ps_path = (config_dir .. "/script-modules/wt_mqtt_bridge.ps1"):gsub("/", "\\")
+        local out_win = outbox_file:gsub("/", "\\")
+        local in_win = inbox_file:gsub("/", "\\")
         args = {
             "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
             "-File", ps_path,
             "-BrokersCsv", brokers_csv,
             "-Port", tostring(broker_port),
             "-Topic", room_topic,
-            "-OutboxPath", outbox_file,
-            "-InboxPath", inbox_file,
+            "-OutboxPath", out_win,
+            "-InboxPath", in_win,
             "-ClientId", cid,
         }
     else

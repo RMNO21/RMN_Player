@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.20.1",
-  "version_code": 3201,
+  "version": "3.20.2",
+  "version_code": 3202,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Polish Watch Together UI: restore compact Join Room button right below Open (clear of bottom battery/theme controls), show message text only without sender prefix, match live subtitle font/size/color/border/shadow, and add persisted Chat Position presets (top-right/center/left, bottom-left/right) with primary & secondary subtitle collision avoidance.",
+  "changelog": "Fix Windows Watch Together black screen on join: rewrite wt_mqtt_bridge.ps1 with explicit TLS 1.2, MemoryStream pure-byte packet encoding (no PowerShell array unwrapping), ssl.Read timeout loop (replaces unreliable TcpClient.Available on SslStream), error logging to inbox, and Windows backslash path normalization.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
