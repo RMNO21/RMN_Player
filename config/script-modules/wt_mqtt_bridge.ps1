@@ -147,8 +147,11 @@ while ($true) {
               foreach ($ln in ($complete -split "`n")) {
                 $ln = $ln.Trim()
                 if ($ln -ne '') {
-                  $isChat = $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"') -or $ln.Contains('"t":"presence"') -or $ln.Contains('"t": "presence"')
-                  if ($isChat) {
+                  $isClear = $ln.Contains('"__rmn_clear":true') -or $ln.Contains('"__rmn_clear": true')
+                  $isChat = $ln.Contains('"ch":"chat"') -or $ln.Contains('"ch": "chat"') -or $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"') -or $ln.Contains('"t":"presence"') -or $ln.Contains('"t": "presence"')
+                  if ($isClear) {
+                    $pPkt = Build-Publish $Topic "" $true
+                  } elseif ($isChat) {
                     $pPkt = Build-Publish $chatTopic $ln $false
                   } else {
                     $pPkt = Build-Publish $Topic $ln $true

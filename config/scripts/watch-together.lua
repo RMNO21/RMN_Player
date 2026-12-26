@@ -29,6 +29,14 @@ local function is_windows()
 end
 
 local config_dir = get_config_dir()
+local wt_crypto = nil
+do
+    local crypto_path = config_dir .. "/script-modules/wt_crypto.lua"
+    local ok_c, mod_c = pcall(dofile, crypto_path)
+    if ok_c and type(mod_c) == "table" and mod_c.derive_room then
+        wt_crypto = mod_c
+    end
+end
 local settings_file = config_dir .. "/watch-together-settings.json"
 local brokers_csv = "broker.emqx.io,broker.hivemq.com"
 local broker_port = 8883
@@ -36,6 +44,7 @@ local active_broker = ""
 local chat_pos = "top-right" -- "top-right" | "top-center" | "top-left" | "bottom-left" | "bottom-right"
 local safe_typing_mode = true
 local safe_bindings_active = false
+local saved_friends = {} -- { { name = "Ali", code = "XXXX-XXXX-XXXX" }, ... }
 
 local SAFE_TYPING_KEYS = {
     "a", "b", "c", "d", "e", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "v", "w", "x", "y", "z",
@@ -72,6 +81,17 @@ local function load_settings()
         if type(d.safe_typing) == "boolean" then
             safe_typing_mode = d.safe_typing
         end
+        if type(d.friends) == "table" then
+            saved_friends = {}
+            for _, fr in ipairs(d.friends) do
+                if type(fr) == "table" and type(fr.name) == "string" and fr.name ~= "" and type(fr.code) == "string" then
+                    local clean = fr.code:upper():gsub("[^A-Z0-9]", "")
+                    if #clean >= 8 and #clean <= 24 then
+                        saved_friends[#saved_friends + 1] = { name = fr.name, code = clean }
+                    end
+                end
+            end
+        end
     end
 end
 
@@ -81,6 +101,7 @@ local function save_settings()
         port = broker_port,
         chat_pos = chat_pos,
         safe_typing = safe_typing_mode,
+        friends = saved_friends,
     }
     local ok, s = pcall(utils.format_json, payload)
     if not ok or not s then return end
@@ -99,7 +120,9 @@ local rng_seeded = false
 local function seed_rng()
     if rng_seeded then return end
     rng_seeded = true
-    local s = os.time() + math.floor((mp.get_time() or 0) * 10000)
+    local s = os.time() + math.floor((mp.get_time() or 0) * 10000) + math.floor((os.clock() or 0) * 100000)
+    local t_addr = tonumber(tostring({}):match("0x(%x+)") or "0", 16) or 0
+    s = s + (t_addr % 1000003)
     if not is_windows() then
         local uf = io.open("/dev/urandom", "rb")
         if uf then
@@ -113,6 +136,23 @@ local function seed_rng()
     end
     math.randomseed(s)
     math.random(); math.random(); math.random()
+end
+
+local function random_bytes(len)
+    if not is_windows() then
+        local uf = io.open("/dev/urandom", "rb")
+        if uf then
+            local b = uf:read(len)
+            uf:close()
+            if b and #b == len then return b end
+        end
+    end
+    seed_rng()
+    local out = {}
+    for i = 1, len do
+        out[i] = string.char(math.random(0, 255))
+    end
+    return table.concat(out)
 end
 
 local function random_token(len)
@@ -146,6 +186,10 @@ local function format_code_display(clean)
 end
 
 local function code_to_topic(clean_code)
+    if wt_crypto then
+        local topic = wt_crypto.derive_room(clean_code)
+        return topic
+    end
     local src = "rmn-watch-mqtt-v1:" .. clean_code
     local h1, h2 = 5381, 2166136261
     for i = 1, #src do
@@ -233,6 +277,8 @@ local active = false
 local my_pid = nil
 local room_code = nil
 local room_topic = nil
+local room_enc_key = nil
+local room_mac_key = nil
 local session_gen = 0
 local host_code_announced = false
 
@@ -454,6 +500,33 @@ local function clear_safe_typing_keys()
     safe_bindings_active = false
 end
 
+local function write_encrypted_outbox(ch, payload_tbl)
+    if not outbox_file then return false end
+    local ok, body = pcall(utils.format_json, payload_tbl)
+    if not ok or not body then return false end
+    local wire = body
+    if wt_crypto and room_enc_key and room_mac_key then
+        local env = wt_crypto.encrypt_envelope(room_enc_key, room_mac_key, ch, body, random_bytes(16))
+        local ok_e, env_json = pcall(utils.format_json, env)
+        if not ok_e or not env_json then return false end
+        wire = env_json
+    end
+    local f = io.open(outbox_file, "a")
+    if not f then return false end
+    f:write(wire .. "\n")
+    f:close()
+    return true
+end
+
+local function clear_retained_state()
+    if not outbox_file then return end
+    local f = io.open(outbox_file, "a")
+    if f then
+        f:write('{"__rmn_clear":true}\n')
+        f:close()
+    end
+end
+
 local function send_presence(ev_type)
     if not outbox_file or not my_pid then return end
     local payload = {
@@ -462,14 +535,7 @@ local function send_presence(ev_type)
         ev = ev_type,
         ts = os.time(),
     }
-    local ok, body = pcall(utils.format_json, payload)
-    if ok and body then
-        local f = io.open(outbox_file, "a")
-        if f then
-            f:write(body .. "\n")
-            f:close()
-        end
-    end
+    write_encrypted_outbox("chat", payload)
 end
 
 local function stop_session(silent)
@@ -479,13 +545,16 @@ local function stop_session(silent)
     local leaving_in = nil
     if was_active and outbox_file and not silent then
         pcall(send_presence, "leave")
+        if owner_pid == my_pid then
+            pcall(clear_retained_state)
+        end
         leaving_bridge = bridge_handle
         leaving_out = outbox_file
         leaving_in = inbox_file
         bridge_handle = nil
         outbox_file = nil
         inbox_file = nil
-        mp.add_timeout(0.18, function()
+        mp.add_timeout(0.22, function()
             if leaving_bridge and mp.abort_async_command then
                 pcall(mp.abort_async_command, leaving_bridge)
             end
@@ -498,6 +567,8 @@ local function stop_session(silent)
     clear_safe_typing_keys()
     room_code = nil
     room_topic = nil
+    room_enc_key = nil
+    room_mac_key = nil
     host_code_announced = false
     owner_pid = nil
     lamport = 0
@@ -567,12 +638,7 @@ local function publish_local_state(reason, take_authority)
         title = title,
         ts = os.time(),
     }
-    local ok, body = pcall(utils.format_json, payload)
-    if not ok or not body then return end
-    local f = io.open(outbox_file, "a")
-    if f then
-        f:write(body .. "\n")
-        f:close()
+    if write_encrypted_outbox("state", payload) then
         last_sent_ts = mp.get_time() or 0
     end
     sync_user_data()
@@ -695,7 +761,8 @@ local function apply_remote_cmd(cmd)
             pending_stream_url = u
             last_remote_url = u
             local cur_online = get_active_online_url()
-            if cur_online ~= u and last_loaded_url ~= u then
+            local is_file_switch = (cmd.r == "file" or cmd.r == "media")
+            if cur_online ~= u and (is_file_switch or last_loaded_url ~= u) then
                 last_loaded_url = u
                 set_join_status("loading", "Loading " .. tostring(cmd.title or "stream") .. "...")
                 mp.commandv("script-message", "rmn-leave-home-for-wt")
@@ -778,8 +845,20 @@ local function tail_inbox(my_gen)
                 my_rtt = tonumber(env.rtt)
                 sync_user_data()
             elseif env.event == "message" and type(env.message) == "string" then
-                local ok2, cmd = pcall(utils.parse_json, env.message)
-                if ok2 and type(cmd) == "table" and cmd.pid ~= my_pid then
+                local ok2, raw_obj = pcall(utils.parse_json, env.message)
+                local cmd = nil
+                if ok2 and type(raw_obj) == "table" then
+                    if wt_crypto and room_enc_key and room_mac_key then
+                        local pt = wt_crypto.decrypt_envelope(room_enc_key, room_mac_key, raw_obj)
+                        if pt then
+                            local ok3, dec = pcall(utils.parse_json, pt)
+                            if ok3 and type(dec) == "table" then cmd = dec end
+                        end
+                    else
+                        cmd = raw_obj
+                    end
+                end
+                if type(cmd) == "table" and cmd.pid ~= my_pid then
                     if cmd.t == "chat" and type(cmd.text) == "string" then
                         push_chat_message("Friend", cmd.text)
                     elseif cmd.t == "presence" then
@@ -907,7 +986,12 @@ local function create_room(existing_code)
     active = true
     my_pid = random_token(8)
     room_code = clean
-    room_topic = code_to_topic(clean)
+    if wt_crypto then
+        room_topic, room_enc_key, room_mac_key = wt_crypto.derive_room(clean)
+    else
+        room_topic = code_to_topic(clean)
+        room_enc_key, room_mac_key = nil, nil
+    end
     host_code_announced = false
     lamport = 1
     owner_pid = my_pid
@@ -915,7 +999,7 @@ local function create_room(existing_code)
     sync_user_data()
 
     mp.osd_message("Watch Together: Connecting to server...", 3.0)
-    msg.info("Watch Together connecting MQTT room (pid=" .. my_pid .. ")")
+    msg.info("Watch Together connecting E2EE MQTT room (pid=" .. my_pid .. ")")
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
@@ -937,7 +1021,12 @@ local function join_room(invite_code)
     active = true
     my_pid = random_token(8)
     room_code = clean
-    room_topic = code_to_topic(clean)
+    if wt_crypto then
+        room_topic, room_enc_key, room_mac_key = wt_crypto.derive_room(clean)
+    else
+        room_topic = code_to_topic(clean)
+        room_enc_key, room_mac_key = nil, nil
+    end
     lamport = 0
     owner_pid = nil
     set_join_status("connecting", "Connecting to room " .. format_code_display(clean) .. "...")
@@ -989,20 +1078,29 @@ mp.register_event("seek", function()
     schedule_local_broadcast("seek")
 end)
 
-mp.register_event("file-loaded", function()
+local function broadcast_loaded_file(retry_left)
     if not active then return end
     local cur_url = get_active_online_url()
-    if cur_url and last_remote_url and cur_url == last_remote_url then
+    if not cur_url then
+        if retry_left and retry_left > 0 then
+            mp.add_timeout(0.7, function() broadcast_loaded_file(retry_left - 1) end)
+        end
+        return
+    end
+    if last_remote_url and cur_url == last_remote_url then
         set_join_status("idle", "")
-        -- Force remote pause/play state immediately once file loads (fixes manual Play needed!)
         mp.add_timeout(0.15, function() enforce_remote_state(true) end)
         mp.add_timeout(0.80, function() enforce_remote_state(false) end)
         return
     end
-    if cur_url and cur_url ~= last_remote_url then
-        last_loaded_url = cur_url
-        schedule_local_broadcast("file")
-    end
+    last_remote_url = nil
+    last_loaded_url = cur_url
+    publish_local_state("file", true)
+end
+
+mp.register_event("file-loaded", function()
+    if not active then return end
+    broadcast_loaded_file(3)
 end)
 
 mp.register_event("playback-restart", function()
@@ -1090,24 +1188,50 @@ end)
 local function open_join_menu()
     local clip = get_clipboard()
     local clip_valid = (normalize_code(clip) ~= nil)
-    local items = {
-        {
-            title = "Enter Code Manually",
-            hint = "Type or paste",
-            icon = "keyboard",
-            value = "script-message wt-join-prompt",
-        },
-        {
-            title = "Paste from Clipboard",
-            hint = clip_valid and format_code_display(normalize_code(clip)) or "Clipboard empty",
-            icon = "content_paste",
-            value = "script-message wt-join-clipboard",
-        },
+    local items = {}
+    if #saved_friends > 0 then
+        for i, fr in ipairs(saved_friends) do
+            items[#items + 1] = {
+                title = "Connect to " .. fr.name,
+                hint = "Private E2EE",
+                icon = "person",
+                value = "script-message wt-join-friend " .. tostring(i),
+            }
+        end
+    end
+    items[#items + 1] = {
+        title = "Enter Code Manually",
+        hint = "Type or paste",
+        icon = "keyboard",
+        value = "script-message wt-join-prompt",
+        separator = (#saved_friends > 0),
     }
+    items[#items + 1] = {
+        title = "Paste from Clipboard",
+        hint = clip_valid and format_code_display(normalize_code(clip)) or "Clipboard empty",
+        icon = "content_paste",
+        value = "script-message wt-join-clipboard",
+    }
+    if active and room_code then
+        items[#items + 1] = {
+            title = "Save Current Room as Friend",
+            hint = format_code_display(room_code),
+            icon = "person_add",
+            value = "script-message wt-save-friend",
+            separator = true,
+        }
+    end
+    if #saved_friends > 0 then
+        items[#items + 1] = {
+            title = "Remove Saved Friend",
+            icon = "person_remove",
+            value = "script-message wt-remove-friend-menu",
+        }
+    end
     local ok, json = pcall(utils.format_json, {
         type = "rmn-wt-join",
         title = "Join Watch Together Room",
-        footnote = "Enter an invite code to sync playback",
+        footnote = "Local saved friends & E2EE invite code",
         items = items,
         keep_open = false,
     })
@@ -1117,6 +1241,84 @@ local function open_join_menu()
         prompt_join_code()
     end
 end
+
+local function save_current_as_friend()
+    local target_code = (active and room_code) or normalize_code(generate_invite_code())
+    if not has_input or not mp_input or not mp_input.get then
+        mp.osd_message("Friend name input requires mpv input module", 2.2)
+        return
+    end
+    mp_input.get({
+        prompt = "Friend Name > ",
+        submit = function(name)
+            mp_input.terminate()
+            name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            if name == "" then return end
+            local updated = false
+            for _, fr in ipairs(saved_friends) do
+                if fr.name:lower() == name:lower() then
+                    fr.code = target_code
+                    updated = true
+                    break
+                end
+            end
+            if not updated then
+                saved_friends[#saved_friends + 1] = { name = name, code = target_code }
+            end
+            save_settings()
+            local disp = format_code_display(target_code)
+            set_clipboard(disp)
+            mp.osd_message("Saved friend '" .. name .. "'!\nKey copied once: " .. disp, 4.0)
+        end,
+    })
+end
+
+local function open_remove_friend_menu()
+    if #saved_friends == 0 then
+        mp.osd_message("No saved friends", 2.0)
+        return
+    end
+    local items = {}
+    for i, fr in ipairs(saved_friends) do
+        items[#items + 1] = {
+            title = "Remove " .. fr.name,
+            hint = format_code_display(fr.code),
+            icon = "delete",
+            value = "script-message wt-remove-friend " .. tostring(i),
+        }
+    end
+    local ok, json = pcall(utils.format_json, {
+        type = "rmn-wt-remove-friend",
+        title = "Remove Saved Friend",
+        items = items,
+        keep_open = false,
+    })
+    if ok and json then
+        mp.commandv("script-message-to", "uosc", "open-menu", json)
+    end
+end
+
+mp.register_script_message("wt-join-friend", function(idx_s)
+    local idx = tonumber(idx_s)
+    local fr = idx and saved_friends[idx]
+    if not fr then
+        mp.osd_message("Friend entry not found", 2.0)
+        return
+    end
+    join_room(fr.code)
+end)
+
+mp.register_script_message("wt-save-friend", save_current_as_friend)
+mp.register_script_message("wt-remove-friend-menu", open_remove_friend_menu)
+mp.register_script_message("wt-remove-friend", function(idx_s)
+    local idx = tonumber(idx_s)
+    local fr = idx and saved_friends[idx]
+    if not fr then return end
+    local removed_name = fr.name
+    table.remove(saved_friends, idx)
+    save_settings()
+    mp.osd_message("Removed friend '" .. removed_name .. "'", 2.0)
+end)
 
 mp.register_script_message("wt-open-join-menu", open_join_menu)
 mp.register_script_message("wt-join-prompt", prompt_join_code)
@@ -1147,13 +1349,7 @@ local function send_chat_message(text)
         text = text,
         ts = os.time(),
     }
-    local ok, body = pcall(utils.format_json, payload)
-    if ok and body then
-        local f = io.open(outbox_file, "a")
-        if f then
-            f:write(body .. "\n")
-            f:close()
-        end
+    if write_encrypted_outbox("chat", payload) then
         push_chat_message("You", text)
     end
 end

@@ -147,13 +147,19 @@ def main():
                                 line = line.strip()
                                 if line:
                                     is_chat = False
+                                    is_clear = False
                                     try:
                                         obj = json.loads(line)
-                                        if isinstance(obj, dict) and obj.get("t") in ("chat", "presence"):
-                                            is_chat = True
+                                        if isinstance(obj, dict):
+                                            if obj.get("__rmn_clear") is True:
+                                                is_clear = True
+                                            elif obj.get("ch") == "chat" or obj.get("t") in ("chat", "presence"):
+                                                is_chat = True
                                     except Exception:
                                         pass
-                                    if is_chat:
+                                    if is_clear:
+                                        sock.sendall(pkt_publish(topic, "", retain=True))
+                                    elif is_chat:
                                         sock.sendall(pkt_publish(chat_topic, line, retain=False))
                                     else:
                                         sock.sendall(pkt_publish(topic, line, retain=True))
