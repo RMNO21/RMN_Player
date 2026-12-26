@@ -714,6 +714,9 @@ local function tail_inbox(my_gen)
                 end
             elseif env.event == "error" then
                 msg.warn("Watch Together MQTT reconnect (" .. tostring(env.broker) .. "): " .. tostring(env.error))
+                if join_state == "connecting" then
+                    set_join_status("connecting", "Retrying backup server (" .. tostring(env.broker) .. ")...")
+                end
             end
         end
     end

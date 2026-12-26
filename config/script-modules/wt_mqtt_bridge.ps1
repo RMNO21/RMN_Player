@@ -46,10 +46,10 @@ function Build-Connect([string]$cid, [int]$keepalive) {
   return ,(Build-Packet 0x10 $ms.ToArray())
 }
 
-function Build-Subscribe([string[]]$topics, [int]$pid) {
+function Build-Subscribe([string[]]$topics, [int]$pktId) {
   $ms = New-Object System.IO.MemoryStream
-  $ms.WriteByte([byte](($pid -shr 8) -band 0xFF))
-  $ms.WriteByte([byte]($pid -band 0xFF))
+  $ms.WriteByte([byte](($pktId -shr 8) -band 0xFF))
+  $ms.WriteByte([byte]($pktId -band 0xFF))
   foreach ($t in $topics) {
     Write-MqttStr $ms $t
     $ms.WriteByte(0x00) # QoS 0

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.20.4",
-  "version_code": 3204,
+  "version": "3.20.5",
+  "version_code": 3205,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Watch Together: open an interactive code-entry text box (mp.input) whenever Join Room is clicked and the clipboard is empty or does not contain a valid invite code.",
+  "changelog": "CRITICAL Windows fix: rename reserved read-only PowerShell parameter $pid -> $pktId in wt_mqtt_bridge.ps1 (Build-Subscribe crashed immediately on Windows, leaving Watch Together stuck on Connecting... forever).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
