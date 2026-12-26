@@ -121,6 +121,7 @@ local failover_grace_timer = nil
 local health_probe_gen = 0
 local health_probe_failed_url = nil
 local failover_dispatched_for_url = nil
+local last_probe_was_soft_timeout = false
 
 local function dispatch_stream_failed(url)
 	if not url or url == "" then return end
@@ -1777,8 +1778,9 @@ local function start_loading_health_probe(url)
 			if buf_pct > 0 and code == 0 then return end
 			record_host_failure(url)
 			health_probe_failed_url = url
-			msg.warn(string.format("Fast health probe failed for %s (%s) — triggering instant mirror failover!", url, detail))
-			mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Mirror unreachable (" .. detail .. ") — switching source...")
+			last_probe_was_soft_timeout = (code == 0 and not detail:find("DNS", 1, true) and not detail:find("TLS", 1, true))
+			msg.warn(string.format("Fast health probe failed for %s (%s, soft=%s) — triggering silent mirror failover!", url, detail, tostring(last_probe_was_soft_timeout)))
+			mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Loading stream...")
 			local save_pos = pending_resume_pos or current_stream.pos
 			if save_pos and save_pos >= 5 then
 				last_history_resume_pos = save_pos
@@ -2030,6 +2032,7 @@ play_stream_url = function(url, target_pos)
 	end
 	is_internal_reconnect_load = false
 	failover_dispatched_for_url = nil
+	last_probe_was_soft_timeout = false
 	if url ~= announced_play_path then
 		announced_play_path = nil
 	end
@@ -2338,20 +2341,24 @@ mp.register_event("end-file", function(event)
 
 		if is_drop then
 			stop_loading_monitor()
-			-- Always allow cross-provider failover if the stream failed BEFORE any frame played
+			-- Always allow silent cross-provider failover if the stream failed BEFORE any frame played
 			-- (including resumed history items whose saved position is >= 5s!)
+			-- Show NO scary error or reconnect message while mirrors/providers are being tried!
 			if event.reason == "error" and (not playback_started_this_load or (stream_pos or 0) < 5) then
-				mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Checking alternate source / reconnecting...")
+				last_probe_was_soft_timeout = false
+				mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Loading stream...")
+				mp.osd_message("⟳ Loading stream...", 3.0)
 				if (stream_pos or 0) >= 5 then
 					last_history_resume_pos = stream_pos
 				end
 				dispatch_stream_failed(stream_url)
-				-- Give mirror failover a 3.0s grace window before auto-reconnecting the broken URL
+				-- Safety-net only (20s) in case online-archive.lua is absent; never reconnect dead URLs prematurely
 				if failover_grace_timer then failover_grace_timer:kill() end
-				failover_grace_timer = mp.add_timeout(3.0, function()
+				failover_grace_timer = mp.add_timeout(20.0, function()
 					failover_grace_timer = nil
 					if not is_shutting_down and not playback_started_this_load and current_stream.url == stream_url then
-						trigger_auto_reconnect(stream_url, stream_pos, event.reason)
+						mp.commandv("script-message", "rmn-home-notice", "error", "Unable to play — unavailable on all sources")
+						mp.osd_message("❌ Unable to play — unavailable on all sources", 5)
 					end
 				end)
 				return
@@ -2878,6 +2885,25 @@ end)
 mp.register_script_message("open-url-stop-loading", function()
 	stop_loading_monitor()
 	cancel_auto_reconnect(true)
+	is_loading_stream = false
+end)
+
+mp.register_script_message("open-url-failover-exhausted", function(...)
+	local reason_msg = table.concat({...}, " ")
+	if not reason_msg or reason_msg == "" then
+		reason_msg = "Unable to play — unavailable on all sources"
+	end
+	-- If the fast health probe merely hit a soft timeout (e.g. slow TLS on pebblecdn.ir)
+	-- and mpv itself is STILL actively loading without an error, stay quiet and let mpv finish!
+	if is_loading_stream and last_probe_was_soft_timeout and not playback_started_this_load then
+		msg.info("Failover exhausted after soft probe timeout; waiting for active mpv load to complete or fail")
+		return
+	end
+	stop_loading_monitor()
+	cancel_auto_reconnect(true)
+	is_loading_stream = false
+	mp.commandv("script-message", "rmn-home-notice", "error", reason_msg)
+	mp.osd_message("❌ " .. reason_msg, 5)
 end)
 
 local function play_stream_playlist(urls, start_idx)

@@ -1721,25 +1721,37 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 	mp.osd_message(string.format("Loading episodes for %s S%02d...", entry.title, season_num), 4)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
-	local args = {
-		curl_bin,
-		"-s", "-L", "-k",
-		"--connect-timeout", "8",
-		"--max-time", "15",
-		"-A", USER_AGENT,
-		base_url,
-	}
+	local cand_bases = { base_url }
+	do
+		local sub, host, rest = base_url:match("^(https?://dls%d*%.?)([^/]+)(/.*)$")
+		if sub and host and rest then
+			local hl = host:lower()
+			for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
+				if h ~= hl and h ~= "digi-kala-center-vip.top" and h ~= "aparatchi-dlcenter.top" then
+					cand_bases[#cand_bases + 1] = sub .. h .. rest
+				end
+			end
+		end
+	end
 
-	mp.command_native_async({
-		name = "subprocess",
-		playback_only = false,
-		capture_stdout = true,
-		capture_stderr = true,
-		args = args,
-	}, function(success, res, err)
+	local function handle_folder_response(success, res, err, used_base, try_idx)
 		if not success or not res or res.status ~= 0 or not res.stdout then
+			if try_idx < #cand_bases then
+				local next_base = cand_bases[try_idx + 1]
+				msg.info("Episode folder fetch failed; silently trying backup host: " .. next_base)
+				mp.command_native_async({
+					name = "subprocess",
+					playback_only = false,
+					capture_stdout = true,
+					capture_stderr = true,
+					args = { curl_bin, "-s", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, next_base },
+				}, function(s2, r2, e2)
+					handle_folder_response(s2, r2, e2, next_base, try_idx + 1)
+				end)
+				return
+			end
 			local reason = classify_curl_error(res and res.status or -1, res and res.stderr or err)
-			msg.info("Primary episode list failed (" .. reason .. "); offering secondary source")
+			msg.info("All episode folder hosts failed (" .. reason .. "); offering secondary source")
 			notify_warn(string.format("Could not load episodes for %s (%s) — try alternate source", entry.title or "series", reason))
 			local fallback_items = {
 				{
@@ -1764,7 +1776,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 			return
 		end
 
-		local eps = parse_episode_list_from_html(res.stdout, base_url)
+		local eps = parse_episode_list_from_html(res.stdout, used_base)
 		current_episodes = eps
 
 		local items = {
@@ -1807,6 +1819,16 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		if ok and json then
 			mp.commandv("script-message-to", "uosc", "open-menu", json)
 		end
+	end
+
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = true,
+		args = { curl_bin, "-s", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", USER_AGENT, base_url },
+	}, function(success, res, err)
+		handle_folder_response(success, res, err, base_url, 1)
 	end)
 end
 
@@ -2483,8 +2505,8 @@ end
 attempt_cross_provider_failover = function(failed_url)
 	local function failover_exhausted(reason_msg)
 		failover_in_progress = false
-		mp.commandv("script-message", "open-url-stop-loading")
-		notify_warn(reason_msg or "Stream link is broken or unavailable on all sources")
+		local final_msg = reason_msg or "Unable to play — unavailable on all sources"
+		mp.commandv("script-message", "open-url-failover-exhausted", final_msg)
 	end
 
 	if not failed_url or not failed_url:match("^https?://") then
@@ -2567,7 +2589,7 @@ attempt_cross_provider_failover = function(failed_url)
 					ctx.url = best.url
 					ctx.provider = provider_tag
 					msg.info(string.format("Silent failover succeeded (%s verified HTTP %d): %s (%s • %s, exact=%s)", provider_tag, code, tostring(ctx.title), tostring(best.quality), tostring(best.audio), tostring(entry_c.exact_q)))
-					notify_info(string.format("⟳ Switched to backup (%s • %s)", tostring(best.quality or "Video"), tostring(best.audio or "SUB")))
+					notify_info("⟳ Loading stream...")
 					mp.commandv("script-message", "open-url-load", best.url)
 					return
 				end
@@ -2687,7 +2709,7 @@ attempt_cross_provider_failover = function(failed_url)
 			q_text = ctx.title .. " " .. tostring(ctx.year)
 		end
 		msg.info("Silent failover: trying secondary source for " .. ctx.title)
-		notify_info("⟳ Trying alternate source for " .. ctx.title .. "...")
+		notify_info("⟳ Loading stream...")
 
 		local function fallback_to_ds_alts(reason)
 			if not ctx.tried_donyaye_alts then
@@ -2835,7 +2857,7 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 			if head_ok then
 				failover_in_progress = false
 				msg.info("DonyayeSerial host failover succeeded: " .. cand)
-				notify_info("⟳ Switching to backup mirror...")
+				notify_info("⟳ Loading stream...")
 				mp.commandv("script-message", "open-url-load", cand)
 				return
 			end

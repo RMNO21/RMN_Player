@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.1",
-  "version_code": 361,
+  "version": "3.6.3",
+  "version_code": 363,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Prevent stale title/duration=0 history corruption on failed loads, deduplicate concurrent archive-stream-failed dispatches, skip remaining candidates on an already-dead host during failover, and add DonyayeSerial alternate quality/version fallback (e.g. Dubbed when SoftSub is 404 and Film2Media is unreachable).",
+  "changelog": "Fix: Pure-Lua line-by-line Windows-1256 -> UTF-8 & Latin-1 mojibake normalizer for Persian subtitles (fixes mixed UTF-8 ad + CP1256 dialogue files), Arabic Yeh/Kaf normalization, and automatic download/attachment of 2 distinct subtitles per language (2 Persian + 2 English).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

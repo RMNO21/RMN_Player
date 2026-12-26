@@ -34,7 +34,7 @@ end
 
 local subs_dir = config_dir .. "/subtitles"
 local auto_subs_dir = subs_dir .. "/auto"
-local MAX_AUTO_SUBS = 20
+local MAX_AUTO_SUBS = 40
 local OS_UA = "TemporaryUserAgent"
 local last_results = {}
 local auto_gen = 0
@@ -55,6 +55,170 @@ end
 
 local function ensure_subs_dir()
     ensure_dir(subs_dir)
+end
+
+-- ============================================================================
+-- Pure-Lua Persian Encoding Normalizer (Fixes Mixed UTF-8 + CP1256 & Mojibake)
+-- OpenSubtitles often prepends a UTF-8 ad line to a Windows-1256 Persian SRT,
+-- fooling mpv/uchardet into rendering the dialogue as Latin-1 mojibake.
+-- ============================================================================
+local CP1256_TO_UTF8 = {
+    [128]="\226\130\172", [129]="\217\190", [130]="\226\128\154", [131]="\198\146", [132]="\226\128\158", [133]="\226\128\166", [134]="\226\128\160", [135]="\226\128\161",
+    [136]="\203\134", [137]="\226\128\176", [138]="\217\185", [139]="\226\128\185", [140]="\197\146", [141]="\218\134", [142]="\218\152", [143]="\218\136",
+    [144]="\218\175", [145]="\226\128\152", [146]="\226\128\153", [147]="\226\128\156", [148]="\226\128\157", [149]="\226\128\162", [150]="\226\128\147", [151]="\226\128\148",
+    [152]="\218\169", [153]="\226\132\162", [154]="\218\145", [155]="\226\128\186", [156]="\197\147", [157]="\226\128\140", [158]="\226\128\141", [159]="\218\186",
+    [160]="\194\160", [161]="\216\140", [162]="\194\162", [163]="\194\163", [164]="\194\164", [165]="\194\165", [166]="\194\166", [167]="\194\167",
+    [168]="\194\168", [169]="\194\169", [170]="\218\190", [171]="\194\171", [172]="\194\172", [173]="\194\173", [174]="\194\174", [175]="\194\175",
+    [176]="\194\176", [177]="\194\177", [178]="\194\178", [179]="\194\179", [180]="\194\180", [181]="\194\181", [182]="\194\182", [183]="\194\183",
+    [184]="\194\184", [185]="\194\185", [186]="\216\155", [187]="\194\187", [188]="\194\188", [189]="\194\189", [190]="\194\190", [191]="\216\159",
+    [192]="\219\129", [193]="\216\161", [194]="\216\162", [195]="\216\163", [196]="\216\164", [197]="\216\165", [198]="\216\166", [199]="\216\167",
+    [200]="\216\168", [201]="\216\169", [202]="\216\170", [203]="\216\171", [204]="\216\172", [205]="\216\173", [206]="\216\174", [207]="\216\175",
+    [208]="\216\176", [209]="\216\177", [210]="\216\178", [211]="\216\179", [212]="\216\180", [213]="\216\181", [214]="\216\182", [215]="\195\151",
+    [216]="\216\183", [217]="\216\184", [218]="\216\185", [219]="\216\186", [220]="\217\128", [221]="\217\129", [222]="\217\130", [223]="\217\131",
+    [224]="\195\160", [225]="\217\132", [226]="\195\162", [227]="\217\133", [228]="\217\134", [229]="\217\135", [230]="\217\136", [231]="\195\167",
+    [232]="\195\168", [233]="\195\169", [234]="\195\170", [235]="\195\171", [236]="\217\137", [237]="\217\138", [238]="\195\174", [239]="\195\175",
+    [240]="\217\139", [241]="\217\140", [242]="\217\141", [243]="\217\142", [244]="\195\180", [245]="\217\143", [246]="\217\144", [247]="\195\183",
+    [248]="\217\145", [249]="\195\185", [250]="\217\146", [251]="\195\187", [252]="\195\188", [253]="\226\128\142", [254]="\226\128\143", [255]="\219\146",
+}
+
+local function is_valid_utf8_line(s)
+    local i, len = 1, #s
+    while i <= len do
+        local c = s:byte(i)
+        if c < 0x80 then
+            i = i + 1
+        elseif c >= 0xC2 and c <= 0xDF then
+            local c2 = s:byte(i + 1)
+            if not c2 or c2 < 0x80 or c2 > 0xBF then return false end
+            i = i + 2
+        elseif c >= 0xE0 and c <= 0xEF then
+            local c2, c3 = s:byte(i + 1, i + 2)
+            if not c2 or not c3 or c2 < 0x80 or c2 > 0xBF or c3 < 0x80 or c3 > 0xBF then return false end
+            if c == 0xE0 and c2 < 0xA0 then return false end
+            if c == 0xED and c2 >= 0xA0 then return false end
+            i = i + 3
+        elseif c >= 0xF0 and c <= 0xF4 then
+            local c2, c3, c4 = s:byte(i + 1, i + 3)
+            if not c2 or not c3 or not c4 then return false end
+            if c2 < 0x80 or c2 > 0xBF or c3 < 0x80 or c3 > 0xBF or c4 < 0x80 or c4 > 0xBF then return false end
+            if c == 0xF0 and c2 < 0x90 then return false end
+            if c == 0xF4 and c2 >= 0x90 then return false end
+            i = i + 4
+        else
+            return false
+        end
+    end
+    return true
+end
+
+local function cp1256_to_utf8(s)
+    local out = {}
+    for i = 1, #s do
+        local b = s:byte(i)
+        if b < 128 then
+            out[#out + 1] = string.char(b)
+        else
+            out[#out + 1] = CP1256_TO_UTF8[b] or ""
+        end
+    end
+    return table.concat(out)
+end
+
+-- Detects CP1256 text that was previously decoded as Latin-1 and re-saved as UTF-8
+local function try_fix_latin1_mojibake(s)
+    local out = {}
+    local latin_hi = 0
+    local real_ar = 0
+    local i, len = 1, #s
+    while i <= len do
+        local b = s:byte(i)
+        if b < 0x80 then
+            out[#out + 1] = b
+            i = i + 1
+        elseif b == 0xC2 or b == 0xC3 then
+            local b2 = s:byte(i + 1)
+            if b2 and b2 >= 0x80 and b2 <= 0xBF then
+                local cp = (b - 0xC0) * 64 + (b2 - 0x80)
+                out[#out + 1] = cp
+                if cp >= 0xC0 then latin_hi = latin_hi + 1 end
+                i = i + 2
+            else
+                return s, false
+            end
+        elseif b == 0xD8 or b == 0xD9 or b == 0xDA or b == 0xDB then
+            real_ar = real_ar + 1
+            return s, false
+        else
+            return s, false
+        end
+    end
+    if latin_hi >= 3 and real_ar == 0 then
+        local raw = {}
+        for _, v in ipairs(out) do raw[#raw + 1] = string.char(v) end
+        return cp1256_to_utf8(table.concat(raw)), true
+    end
+    return s, false
+end
+
+local function normalize_persian_chars(s)
+    -- Normalize Arabic Yeh (ي U+064A) -> Persian Yeh (ی U+06CC)
+    -- Normalize Arabic Kaf (ك U+0643) -> Persian Kaf (ک U+06A9)
+    return (s:gsub("\217\138", "\219\140"):gsub("\217\131", "\218\169"))
+end
+
+local function normalize_persian_srt_file(path)
+    local f = io.open(path, "rb")
+    if not f then return false end
+    local raw = f:read("*a")
+    f:close()
+    if not raw or #raw < 10 then return false end
+
+    local changed = false
+    -- Strip UTF-8 BOM if present
+    if raw:sub(1, 3) == "\239\187\191" then
+        raw = raw:sub(4)
+        changed = true
+    end
+
+    local out_lines = {}
+    local norm_raw = raw:gsub("\r\n", "\n"):gsub("\r", "\n")
+    for line in (norm_raw .. "\n"):gmatch("(.-)\n") do
+        local fixed = line
+        if not is_valid_utf8_line(line) then
+            fixed = cp1256_to_utf8(line)
+            changed = true
+        else
+            local unmoji, was_moji = try_fix_latin1_mojibake(line)
+            if was_moji then
+                fixed = unmoji
+                changed = true
+            end
+        end
+        local norm_fa = normalize_persian_chars(fixed)
+        if norm_fa ~= fixed then
+            fixed = norm_fa
+            changed = true
+        end
+        out_lines[#out_lines + 1] = fixed
+    end
+
+    if not changed then return true end
+
+    local new_content = table.concat(out_lines, "\n")
+    local tmp = path .. ".tmp"
+    local wf = io.open(tmp, "wb")
+    if not wf then return false end
+    wf:write(new_content)
+    wf:flush()
+    wf:close()
+    pcall(os.remove, path)
+    if not os.rename(tmp, path) then
+        local wf2 = io.open(path, "wb")
+        if wf2 then wf2:write(new_content); wf2:flush(); wf2:close() end
+        pcall(os.remove, tmp)
+    end
+    msg.info("Normalized Persian subtitle encoding to pure UTF-8: " .. (path:match("([^/\\]+)$") or path))
+    return true
 end
 
 local function prune_auto_subs()
@@ -343,6 +507,9 @@ $out.Dispose(); $gz.Dispose(); $in.Dispose()
             pcall(os.remove, gz_path)
             local out_info = utils.file_info(out_path)
             if ok2 and res2 and res2.status == 0 and out_info and (out_info.size or 0) > 10 then
+                if (item.ISO639 or ""):lower() == "fa" or (item.LanguageName or ""):lower():find("persian", 1, true) or (item.LanguageName or ""):lower():find("farsi", 1, true) then
+                    normalize_persian_srt_file(out_path)
+                end
                 mp.commandv("sub-add", out_path, "select")
                 mp.osd_message("Subtitle loaded: " .. safe, 2.5)
             else
@@ -417,14 +584,42 @@ local function attach_sub_preserving_priority(path, lang_code, label, prefer_aut
     end
 end
 
-local function fetch_auto_sub_silent(gen, title, season, episode, os_lang, iso_lang, label, cache_path, prefer_auto)
-    -- Cache hit: attach immediately with 0 HTTP calls
-    local cinfo = utils.file_info(cache_path)
-    if cinfo and cinfo.is_file and (cinfo.size or 0) > 50 then
+local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, iso_lang, label_base, cache_prefix, prefer_first, max_count)
+    max_count = max_count or 2
+    local paths = {}
+    local labels = {}
+    local all_cached = true
+    for i = 1, max_count do
+        paths[i] = (i == 1) and (cache_prefix .. ".srt") or (cache_prefix .. "_" .. i .. ".srt")
+        labels[i] = string.format("%s %d (Auto)", label_base, i)
+        local ci = utils.file_info(paths[i])
+        if not ci or not ci.is_file or (ci.size or 0) <= 50 then
+            all_cached = false
+        end
+    end
+
+    if all_cached then
         if gen == auto_gen then
-            attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_auto)
+            for i = 1, max_count do
+                if iso_lang == "fa" then normalize_persian_srt_file(paths[i]) end
+                attach_sub_preserving_priority(paths[i], iso_lang, labels[i], prefer_first and (i == 1))
+            end
         end
         return
+    end
+
+    -- Attach already-cached slots immediately while fetching missing ones
+    local missing_slots = {}
+    for i = 1, max_count do
+        local ci = utils.file_info(paths[i])
+        if ci and ci.is_file and (ci.size or 0) > 50 then
+            if gen == auto_gen then
+                if iso_lang == "fa" then normalize_persian_srt_file(paths[i]) end
+                attach_sub_preserving_priority(paths[i], iso_lang, labels[i], prefer_first and (i == 1))
+            end
+        else
+            missing_slots[#missing_slots + 1] = i
+        end
     end
 
     local curl_bin = is_windows() and "curl.exe" or "curl"
@@ -443,65 +638,95 @@ local function fetch_auto_sub_silent(gen, title, season, episode, os_lang, iso_l
         local pok, data = pcall(utils.parse_json, res.stdout)
         if not pok or type(data) ~= "table" or #data == 0 then return end
         sort_subtitles_smart(data)
-        local best = nil
+
+        -- Pick up to max_count DISTINCT subtitle releases (dedup by link, ID, hash)
+        local picks = {}
+        local seen_links, seen_ids, seen_hashes = {}, {}, {}
         for _, r in ipairs(data) do
             if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
-                best = r; break
+                local lk = r.SubDownloadLink
+                local sid = tostring(r.IDSubtitleFile or "")
+                local sh = tostring(r.SubHash or "")
+                local dup = seen_links[lk] or (sid ~= "" and seen_ids[sid]) or (sh ~= "" and sh ~= "0" and seen_hashes[sh])
+                if not dup then
+                    seen_links[lk] = true
+                    if sid ~= "" then seen_ids[sid] = true end
+                    if sh ~= "" and sh ~= "0" then seen_hashes[sh] = true end
+                    picks[#picks + 1] = r
+                    if #picks >= max_count then break end
+                end
             end
         end
-        if not best then return end
+        if #picks == 0 then return end
 
         ensure_dir(auto_subs_dir)
-        local gz_path = cache_path .. ".gz"
-        mp.command_native_async({
-            name = "subprocess",
-            playback_only = false,
-            capture_stderr = true,
-            args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "15", "-A", OS_UA, "-o", gz_path, best.SubDownloadLink },
-        }, function(ok2, res2)
-            if gen ~= auto_gen then
-                pcall(os.remove, gz_path)
+        local function download_slot(slot_idx)
+            if slot_idx > #missing_slots then return end
+            local i = missing_slots[slot_idx]
+            local best = picks[i]
+            if not best then
+                download_slot(slot_idx + 1)
                 return
             end
-            local ginfo = utils.file_info(gz_path)
-            if not ok2 or not res2 or res2.status ~= 0 or not ginfo or (ginfo.size or 0) < 20 then
-                pcall(os.remove, gz_path)
-                return
-            end
+            local cache_path = paths[i]
+            local label = labels[i]
+            local gz_path = cache_path .. ".gz"
+            mp.command_native_async({
+                name = "subprocess",
+                playback_only = false,
+                capture_stderr = true,
+                args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "15", "-A", OS_UA, "-o", gz_path, best.SubDownloadLink },
+            }, function(ok2, res2)
+                if gen ~= auto_gen then
+                    pcall(os.remove, gz_path)
+                    return
+                end
+                local ginfo = utils.file_info(gz_path)
+                if not ok2 or not res2 or res2.status ~= 0 or not ginfo or (ginfo.size or 0) < 20 then
+                    pcall(os.remove, gz_path)
+                    download_slot(slot_idx + 1)
+                    return
+                end
 
-            local decomp_args
-            if is_windows() then
-                local g_win = gz_path:gsub("/", "\\"):gsub("'", "''")
-                local o_win = cache_path:gsub("/", "\\"):gsub("'", "''")
-                local ps = string.format([[
+                local decomp_args
+                if is_windows() then
+                    local g_win = gz_path:gsub("/", "\\"):gsub("'", "''")
+                    local o_win = cache_path:gsub("/", "\\"):gsub("'", "''")
+                    local ps = string.format([[
 $in = [System.IO.File]::OpenRead('%s')
 $gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
 $out = [System.IO.File]::Create('%s')
 $gz.CopyTo($out)
 $out.Dispose(); $gz.Dispose(); $in.Dispose()
 ]], g_win, o_win)
-                decomp_args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
-            else
-                decomp_args = { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", gz_path, cache_path }
-            end
-
-            mp.command_native_async({
-                name = "subprocess",
-                playback_only = false,
-                capture_stderr = true,
-                args = decomp_args,
-            }, function(ok3, res3)
-                pcall(os.remove, gz_path)
-                if gen ~= auto_gen then return end
-                local oinfo = utils.file_info(cache_path)
-                if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
-                    prune_auto_subs()
-                    attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_auto)
+                    decomp_args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps }
                 else
-                    pcall(os.remove, cache_path)
+                    decomp_args = { "sh", "-c", 'gzip -dc "$1" > "$2"', "sh", gz_path, cache_path }
                 end
+
+                mp.command_native_async({
+                    name = "subprocess",
+                    playback_only = false,
+                    capture_stderr = true,
+                    args = decomp_args,
+                }, function(ok3, res3)
+                    pcall(os.remove, gz_path)
+                    if gen ~= auto_gen then return end
+                    local oinfo = utils.file_info(cache_path)
+                    if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
+                        if iso_lang == "fa" then
+                            normalize_persian_srt_file(cache_path)
+                        end
+                        prune_auto_subs()
+                        attach_sub_preserving_priority(cache_path, iso_lang, label, prefer_first and (i == 1))
+                    else
+                        pcall(os.remove, cache_path)
+                    end
+                    download_slot(slot_idx + 1)
+                end)
             end)
-        end)
+        end
+        download_slot(1)
     end)
 end
 
@@ -522,15 +747,15 @@ local function start_auto_sub_search(gen)
         safe = string.format("%s_s%02de%02d", safe, season, episode)
     end
 
-    local fa_path = auto_subs_dir .. "/" .. safe .. "_fa.srt"
-    local en_path = auto_subs_dir .. "/" .. safe .. "_en.srt"
+    local fa_prefix = auto_subs_dir .. "/" .. safe .. "_fa"
+    local en_prefix = auto_subs_dir .. "/" .. safe .. "_en"
 
-    -- Fetch Persian first (auto-select ONLY if file has zero subtitle tracks of its own)
-    fetch_auto_sub_silent(gen, title, season, episode, "per", "fa", "Persian (Auto)", fa_path, true)
+    -- Fetch 2 distinct Persian subtitles first (auto-select #1 ONLY if file has zero subtitle tracks of its own)
+    fetch_auto_sub_pair_silent(gen, title, season, episode, "per", "fa", "Persian", fa_prefix, true, 2)
     -- Slight stagger so OpenSubtitles isn't hit with simultaneous identical bursts
-    mp.add_timeout(0.35, function()
+    mp.add_timeout(0.45, function()
         if gen == auto_gen then
-            fetch_auto_sub_silent(gen, title, season, episode, "eng", "en", "English (Auto)", en_path, false)
+            fetch_auto_sub_pair_silent(gen, title, season, episode, "eng", "en", "English", en_prefix, false, 2)
         end
     end)
 end
