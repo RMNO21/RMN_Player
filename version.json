@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.7.1",
-  "version_code": 371,
+  "version": "3.7.2",
+  "version_code": 372,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Populate IMDb poster URLs for Discover Top Rated tab via Metahub CDN and write top_rated_cache.json atomically.",
+  "changelog": "Fix: Harden IMDb poster fallback timeouts, add raw imageUrl fallback if UX300 resize fails, and shorten transient poster retry cooldown to 15s.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

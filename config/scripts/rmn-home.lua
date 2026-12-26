@@ -102,7 +102,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.7.1"
+local app_version = "3.7.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -419,7 +419,7 @@ $dst.UnlockBits($data); $dst.Dispose()
                 playback_only = false,
                 capture_stdout = true,
                 capture_stderr = false,
-                args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "8", "-A", "Mozilla/5.0",
+                args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", "Mozilla/5.0",
                     "https://v3.sg.media-imdb.com/suggestion/x/" .. imdb_id .. ".json" },
             }, function(ok_j, res_j)
                 local raw_url = ok_j and res_j and res_j.status == 0 and res_j.stdout and res_j.stdout:match('"imageUrl"%s*:%s*"(https?://[^"]+)"')
@@ -432,10 +432,23 @@ $dst.UnlockBits($data); $dst.Dispose()
                     name = "subprocess",
                     playback_only = false,
                     capture_stderr = false,
-                    args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, thumb_url },
+                    args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", "Mozilla/5.0", "-o", tmp_img, thumb_url },
                 }, function(ok_f, res_f)
                     if ok_f and res_f and res_f.status == 0 then
                         convert_downloaded_image()
+                    elseif thumb_url ~= raw_url then
+                        mp.command_native_async({
+                            name = "subprocess",
+                            playback_only = false,
+                            capture_stderr = false,
+                            args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "8", "--max-time", "15", "-A", "Mozilla/5.0", "-o", tmp_img, raw_url },
+                        }, function(ok_r, res_r)
+                            if ok_r and res_r and res_r.status == 0 then
+                                convert_downloaded_image()
+                            else
+                                finalize_poster_job(key, false, tmp_img, tmp_bgra)
+                            end
+                        end)
                     else
                         finalize_poster_job(key, false, tmp_img, tmp_bgra)
                     end
@@ -476,7 +489,7 @@ local function enqueue_poster_download(poster_url, priority)
     local bgra_path = poster_dir .. "/" .. key .. ".bgra"
     if is_poster_cached(bgra_path) then return end
     local failed_at = poster_failed[key]
-    if failed_at and (os.time() - failed_at) < 60 then return end
+    if failed_at and (os.time() - failed_at) < 15 then return end
     if poster_inflight[key] then
         -- Upgrade queued job priority if it just became visible
         for _, q in ipairs(poster_queue) do
