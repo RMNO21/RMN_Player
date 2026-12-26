@@ -948,9 +948,47 @@ mp.register_script_message("wt-share-media", function()
     mp.osd_message("Shared current stream & exact timestamp!", 2.2)
 end)
 
+local function prompt_join_code()
+    if not has_input or not mp_input or not mp_input.get then
+        set_join_status("error", "Copy a valid room code first")
+        mp.osd_message("Invalid invite code (copy room code first)", 2.8)
+        mp.add_timeout(3.0, function()
+            if not active and join_state == "error" then set_join_status("idle", "") end
+        end)
+        return
+    end
+    set_join_status("idle", "")
+    mp_input.get({
+        prompt = "Enter Watch Together Code > ",
+        submit = function(text)
+            mp_input.terminate()
+            local clean = normalize_code(text)
+            if clean then
+                join_room(clean)
+            else
+                set_join_status("error", "Invalid code format")
+                mp.osd_message("Invalid invite code format (e.g. A7K9-M2P5-X8Q4)", 2.8)
+                mp.add_timeout(3.0, function()
+                    if not active and join_state == "error" then set_join_status("idle", "") end
+                end)
+            end
+        end,
+        closed = function()
+            if not active then set_join_status("idle", "") end
+        end,
+    })
+end
+
 mp.register_script_message("wt-join-clipboard", function()
-    join_room(get_clipboard())
+    local clip = get_clipboard()
+    if normalize_code(clip) then
+        join_room(clip)
+    else
+        prompt_join_code()
+    end
 end)
+
+mp.register_script_message("wt-join-prompt", prompt_join_code)
 
 mp.register_script_message("wt-join-code", function(code)
     join_room(code)
