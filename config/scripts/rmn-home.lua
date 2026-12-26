@@ -66,7 +66,9 @@ local LOGO_OVERLAY_ID = 51
 local POSTER_OVERLAY_BASE = 52 -- IDs 52..56 for up to 5 visible Discover poster cards
 local POSTER_BUF_W = 180       -- 3:4 portrait, ~172 KB each, GPU-scaled via overlay-add dw/dh
 local POSTER_BUF_H = 240
-local MAX_CACHED_POSTERS = 15
+local MAX_CACHED_POSTERS = 60  -- ~10 MB max total; covers all Discover pages smoothly
+local MAX_POSTER_AGE_SEC = 48 * 3600 -- auto-expire posters after 48h (no permanent disk bloat)
+local MAX_POSTER_CONCURRENCY = 4
 local poster_dir = thumb_dir .. "/posters"
 local THUMB_BUF_W = 624 -- exact 2x HiDPI of 312x163 hero poster slot (GPU-scaled via overlay-add dw/dh)
 local THUMB_BUF_H = 326
@@ -93,7 +95,14 @@ local notice_level = nil        -- "info" | "warn" | "error" | nil
 local notice_text = nil
 local notice_timer = nil
 local poster_slots = {}
-local app_version = "3.6.9"
+local poster_applied = {}
+local poster_inflight = {}
+local poster_failed = {}
+local poster_queue = {}
+local poster_active_jobs = 0
+local poster_last_used = {}
+local poster_prune_counter = 0
+local app_version = "3.7.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -158,9 +167,15 @@ local function remove_logo_overlay()
     pcall(mp.commandv, "overlay-remove", LOGO_OVERLAY_ID)
 end
 
+local function remove_poster_slot(slot_idx)
+    poster_applied[slot_idx] = nil
+    pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + slot_idx - 1)
+end
+
 local function remove_all_poster_overlays()
-    for i = 0, 4 do
-        pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + i)
+    for slot_idx = 1, 5 do
+        poster_slots[slot_idx] = nil
+        remove_poster_slot(slot_idx)
     end
 end
 
@@ -177,103 +192,169 @@ local function ensure_poster_dir()
     end
 end
 
-local function prune_poster_cache()
-    local files = utils.readdir(poster_dir, "files")
-    if not files then return end
-    local bgra_files = {}
-    for _, fn in ipairs(files) do
-        if fn:match("%.bgra$") then
-            local p = poster_dir .. "/" .. fn
-            local info = utils.file_info(p)
-            bgra_files[#bgra_files + 1] = { path = p, mtime = (info and info.mtime) or 0 }
-        end
-    end
-    if #bgra_files <= MAX_CACHED_POSTERS then return end
-    table.sort(bgra_files, function(a, b) return a.mtime < b.mtime end)
-    for i = 1, (#bgra_files - MAX_CACHED_POSTERS) do
-        pcall(os.remove, bgra_files[i].path)
-    end
+local function is_poster_cached(bgra_path)
+    local info = utils.file_info(bgra_path)
+    return info and info.is_file and (info.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4)
 end
 
 local function hash_short_url(url)
+    -- Safe 32-bit dual hash (multipliers 33 & 131 never overflow 53-bit IEEE-754 double)
     local h1, h2 = 5381, 2166136261
     for i = 1, #url do
         local b = url:byte(i)
         h1 = (h1 * 33 + b) % 4294967296
-        h2 = (h2 * 16777619 + b) % 4294967296
+        h2 = (h2 * 131 + b) % 4294967296
     end
     return string.format("%08x%08x", h1, h2)
+end
+
+local function prune_poster_cache(force)
+    if not force then
+        poster_prune_counter = poster_prune_counter + 1
+        if poster_prune_counter < 10 then return end
+    end
+    poster_prune_counter = 0
+
+    local files = utils.readdir(poster_dir, "files")
+    if not files then return end
+    local now = os.time()
+    local pinned = {}
+    for slot_idx = 1, 5 do
+        local st = poster_slots[slot_idx]
+        if st and st.key then pinned[st.key] = true end
+    end
+
+    local bgra_files = {}
+    for _, fn in ipairs(files) do
+        local p = poster_dir .. "/" .. fn
+        local key_bgra = fn:match("^([%da-f]+)%.bgra$")
+        if key_bgra then
+            local info = utils.file_info(p)
+            local mtime = (info and info.mtime) or 0
+            local last_used = math.max(mtime, poster_last_used[key_bgra] or 0)
+            if not pinned[key_bgra] and mtime > 0 and (now - last_used) > MAX_POSTER_AGE_SEC then
+                pcall(os.remove, p)
+                poster_last_used[key_bgra] = nil
+            else
+                bgra_files[#bgra_files + 1] = { path = p, key = key_bgra, ts = last_used }
+            end
+        elseif fn:match("%.img$") or fn:match("%.tmp$") then
+            local k = fn:match("^([%da-f]+)%.")
+            if not k or not poster_inflight[k] then
+                pcall(os.remove, p)
+            end
+        end
+    end
+
+    if #bgra_files <= MAX_CACHED_POSTERS then return end
+    table.sort(bgra_files, function(a, b) return a.ts < b.ts end)
+    local to_remove = #bgra_files - MAX_CACHED_POSTERS
+    local removed = 0
+    for i = 1, #bgra_files do
+        if removed >= to_remove then break end
+        if not pinned[bgra_files[i].key] then
+            pcall(os.remove, bgra_files[i].path)
+            poster_last_used[bgra_files[i].key] = nil
+            removed = removed + 1
+        end
+    end
 end
 
 local function apply_poster_overlay(slot_idx)
     local st = poster_slots[slot_idx]
     local oid = POSTER_OVERLAY_BASE + slot_idx - 1
-    if not active or active_tab ~= "discover" or not st or not st.ready or not st.bgra then
-        pcall(mp.commandv, "overlay-remove", oid)
-        return
+    if not active or active_tab ~= "discover" or not st or not st.bgra then
+        remove_poster_slot(slot_idx)
+        return false
     end
     local menu_open = mp.get_property_native("user-data/uosc/menu/type")
     if menu_open and menu_open ~= "" then
-        pcall(mp.commandv, "overlay-remove", oid)
-        return
+        remove_poster_slot(slot_idx)
+        return false
     end
-    local info = utils.file_info(st.bgra)
-    if not info or not info.is_file or (info.size or 0) < (POSTER_BUF_W * POSTER_BUF_H * 4) then
-        pcall(mp.commandv, "overlay-remove", oid)
-        return
+    if not is_poster_cached(st.bgra) then
+        remove_poster_slot(slot_idx)
+        return false
+    end
+    local ix, iy = math.floor(st.x), math.floor(st.y)
+    local iw, ih = math.floor(st.w), math.floor(st.h)
+    local ap = poster_applied[slot_idx]
+    if ap and ap.key == st.key and ap.x == ix and ap.y == iy and ap.w == iw and ap.h == ih then
+        poster_last_used[st.key] = os.time()
+        return true
     end
     pcall(mp.commandv, "overlay-add", oid,
-        math.floor(st.x), math.floor(st.y),
+        ix, iy,
         st.bgra, 0, "bgra",
         POSTER_BUF_W, POSTER_BUF_H, POSTER_BUF_W * 4,
-        math.floor(st.w), math.floor(st.h))
+        iw, ih)
+    poster_applied[slot_idx] = { key = st.key, x = ix, y = iy, w = iw, h = ih }
+    poster_last_used[st.key] = os.time()
+    return true
 end
 
-local function request_poster_slot(slot_idx, poster_url, x, y, w, h)
-    local oid = POSTER_OVERLAY_BASE + slot_idx - 1
-    if not poster_url or poster_url == "" or not poster_url:match("^https?://") then
-        poster_slots[slot_idx] = nil
-        pcall(mp.commandv, "overlay-remove", oid)
-        return
-    end
-    local key = hash_short_url(poster_url)
-    local bgra_path = poster_dir .. "/" .. key .. ".bgra"
-    local cur = poster_slots[slot_idx]
-    if cur and cur.key == key then
-        cur.x, cur.y, cur.w, cur.h = x, y, w, h
-        if cur.ready then
+local pump_poster_queue
+
+local function on_poster_ready(key)
+    poster_last_used[key] = os.time()
+    prune_poster_cache(false)
+    if not active or active_tab ~= "discover" then return end
+    for slot_idx = 1, 5 do
+        local st = poster_slots[slot_idx]
+        if st and st.key == key then
             apply_poster_overlay(slot_idx)
         end
+    end
+end
+
+local function finalize_poster_job(key, ok_flag, tmp_img, tmp_bgra)
+    pcall(os.remove, tmp_img)
+    pcall(os.remove, tmp_bgra)
+    poster_inflight[key] = nil
+    poster_active_jobs = math.max(0, poster_active_jobs - 1)
+    if ok_flag then
+        poster_failed[key] = nil
+        on_poster_ready(key)
+    else
+        poster_failed[key] = os.time()
+    end
+    pump_poster_queue()
+end
+
+local function start_poster_job(job)
+    local key = job.key
+    local poster_url = job.url
+    local bgra_path = poster_dir .. "/" .. key .. ".bgra"
+    if is_poster_cached(bgra_path) then
+        poster_inflight[key] = nil
+        on_poster_ready(key)
+        pump_poster_queue()
         return
     end
 
-    local st = { key = key, bgra = bgra_path, ready = false, extracting = false, x = x, y = y, w = w, h = h }
-    poster_slots[slot_idx] = st
-
-    local info = utils.file_info(bgra_path)
-    if info and info.is_file and (info.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
-        st.ready = true
-        apply_poster_overlay(slot_idx)
-        return
-    end
-
-    pcall(mp.commandv, "overlay-remove", oid)
     ensure_poster_dir()
-    st.extracting = true
-    local tmp_img = poster_dir .. "/" .. key .. ".img"
+    poster_active_jobs = poster_active_jobs + 1
+    local tmp_img = poster_dir .. "/" .. key .. ".img.tmp"
+    local tmp_bgra = poster_dir .. "/" .. key .. ".bgra.tmp"
     local curl_bin = is_windows() and "curl.exe" or "curl"
     local ffmpeg_bin = is_windows() and "ffmpeg.exe" or "ffmpeg"
+
+    local function commit_tmp_bgra()
+        if not is_poster_cached(tmp_bgra) then return false end
+        pcall(os.remove, bgra_path)
+        local ok_mv = os.rename(tmp_bgra, bgra_path)
+        return ok_mv == true and is_poster_cached(bgra_path)
+    end
 
     mp.command_native_async({
         name = "subprocess",
         playback_only = false,
         capture_stderr = false,
-        args = { curl_bin, "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
+        args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
     }, function(ok, res)
         local img_info = utils.file_info(tmp_img)
         if not ok or not res or res.status ~= 0 or not img_info or (img_info.size or 0) < 500 then
-            pcall(os.remove, tmp_img)
-            st.extracting = false
+            finalize_poster_job(key, false, tmp_img, tmp_bgra)
             return
         end
 
@@ -282,20 +363,13 @@ local function request_poster_slot(slot_idx, poster_url, x, y, w, h)
             name = "subprocess",
             playback_only = false,
             capture_stderr = false,
-            args = { ffmpeg_bin, "-y", "-loglevel", "error", "-i", tmp_img, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", bgra_path },
+            args = { ffmpeg_bin, "-y", "-loglevel", "error", "-i", tmp_img, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", tmp_bgra },
         }, function(ok2, res2)
-            local binfo = utils.file_info(bgra_path)
-            if ok2 and res2 and res2.status == 0 and binfo and (binfo.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
-                pcall(os.remove, tmp_img)
-                st.extracting = false
-                st.ready = true
-                prune_poster_cache()
-                if poster_slots[slot_idx] == st and active and active_tab == "discover" then
-                    apply_poster_overlay(slot_idx)
-                end
+            if ok2 and res2 and res2.status == 0 and commit_tmp_bgra() then
+                finalize_poster_job(key, true, tmp_img, tmp_bgra)
             elseif is_windows() then
                 local src_win = tmp_img:gsub("/", "\\"):gsub("'", "''")
-                local dst_win = bgra_path:gsub("/", "\\"):gsub("'", "''")
+                local dst_win = tmp_bgra:gsub("/", "\\"):gsub("'", "''")
                 local ps = string.format([[
 Add-Type -AssemblyName System.Drawing
 $src = [System.Drawing.Bitmap]::FromFile('%s')
@@ -322,23 +396,105 @@ $dst.UnlockBits($data); $dst.Dispose()
                     capture_stderr = false,
                     args = { "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps },
                 }, function(ok3, res3)
-                    pcall(os.remove, tmp_img)
-                    st.extracting = false
-                    local binfo3 = utils.file_info(bgra_path)
-                    if ok3 and res3 and res3.status == 0 and binfo3 and (binfo3.size or 0) >= (POSTER_BUF_W * POSTER_BUF_H * 4) then
-                        st.ready = true
-                        prune_poster_cache()
-                        if poster_slots[slot_idx] == st and active and active_tab == "discover" then
-                            apply_poster_overlay(slot_idx)
-                        end
-                    end
+                    local committed = ok3 and res3 and res3.status == 0 and commit_tmp_bgra()
+                    finalize_poster_job(key, committed, tmp_img, tmp_bgra)
                 end)
             else
-                pcall(os.remove, tmp_img)
-                st.extracting = false
+                finalize_poster_job(key, false, tmp_img, tmp_bgra)
             end
         end)
     end)
+end
+
+pump_poster_queue = function()
+    if not active or active_tab ~= "discover" then
+        -- Drop queued prefetch/visible jobs when leaving Discover or starting playback
+        for i = #poster_queue, 1, -1 do
+            local q = poster_queue[i]
+            poster_inflight[q.key] = nil
+            table.remove(poster_queue, i)
+        end
+        return
+    end
+    while poster_active_jobs < MAX_POSTER_CONCURRENCY and #poster_queue > 0 do
+        -- Pick highest-priority (lowest priority number; visible=1 before prefetch=2)
+        local best_i = 1
+        for i = 2, #poster_queue do
+            if poster_queue[i].priority < poster_queue[best_i].priority then
+                best_i = i
+            end
+        end
+        local job = table.remove(poster_queue, best_i)
+        start_poster_job(job)
+    end
+end
+
+local function enqueue_poster_download(poster_url, priority)
+    if not poster_url or poster_url == "" or not poster_url:match("^https?://") then return end
+    local key = hash_short_url(poster_url)
+    local bgra_path = poster_dir .. "/" .. key .. ".bgra"
+    if is_poster_cached(bgra_path) then return end
+    local failed_at = poster_failed[key]
+    if failed_at and (os.time() - failed_at) < 60 then return end
+    if poster_inflight[key] then
+        -- Upgrade queued job priority if it just became visible
+        for _, q in ipairs(poster_queue) do
+            if q.key == key and priority < q.priority then
+                q.priority = priority
+                break
+            end
+        end
+        return
+    end
+    poster_inflight[key] = true
+    poster_queue[#poster_queue + 1] = { key = key, url = poster_url, priority = priority }
+    pump_poster_queue()
+end
+
+local function request_poster_slot(slot_idx, poster_url, x, y, w, h)
+    if not poster_url or poster_url == "" or not poster_url:match("^https?://") then
+        poster_slots[slot_idx] = nil
+        remove_poster_slot(slot_idx)
+        return
+    end
+    local key = hash_short_url(poster_url)
+    local bgra_path = poster_dir .. "/" .. key .. ".bgra"
+    poster_slots[slot_idx] = { key = key, url = poster_url, bgra = bgra_path, x = x, y = y, w = w, h = h }
+
+    if apply_poster_overlay(slot_idx) then
+        return
+    end
+
+    -- Not cached yet: ensure any previous card's poster in this slot is removed immediately
+    remove_poster_slot(slot_idx)
+    enqueue_poster_download(poster_url, 1)
+end
+
+local function prefetch_discover_posters(filtered, page, card_count)
+    if not filtered or #filtered == 0 then return end
+    -- Replace any stale queued prefetch jobs so tab/page switches stay snappy
+    for i = #poster_queue, 1, -1 do
+        if poster_queue[i].priority >= 2 then
+            poster_inflight[poster_queue[i].key] = nil
+            table.remove(poster_queue, i)
+        end
+    end
+    -- Prefetch next page first, then previous page (priority 2 = behind visible cards)
+    for offset = 1, card_count do
+        local next_it = filtered[page + card_count + offset]
+        if next_it and next_it.poster and next_it.poster ~= "" then
+            enqueue_poster_download(next_it.poster, 2)
+        end
+    end
+    for offset = 1, card_count do
+        local prev_idx = page - offset + 1
+        if prev_idx >= 1 then
+            local prev_it = filtered[prev_idx]
+            if prev_it and prev_it.poster and prev_it.poster ~= "" then
+                enqueue_poster_download(prev_it.poster, 2)
+            end
+        end
+    end
 end
 
 local function apply_logo_overlay()
@@ -1487,7 +1643,7 @@ render = function(menu_type_override)
                         request_poster_slot(slot, item.poster, card_x + 2 * s, cy + 2 * s, card_w - 4 * s, poster_h - 4 * s)
                     else
                         poster_slots[slot] = nil
-                        pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + slot - 1)
+                        remove_poster_slot(slot)
                     end
 
                     local short_title = tostring(item.title or "Untitled")
@@ -1517,9 +1673,10 @@ render = function(menu_type_override)
                     add_hitbox(cid, card_x, cy, card_w - 32 * s, card_h, function() open_disc_item(item) end)
                 else
                     poster_slots[slot] = nil
-                    pcall(mp.commandv, "overlay-remove", POSTER_OVERLAY_BASE + slot - 1)
+                    remove_poster_slot(slot)
                 end
             end
+            prefetch_discover_posters(filtered, discover_page, card_count)
 
             cy = cy + card_h + 22 * s
 
@@ -1969,6 +2126,10 @@ mp.register_script_message("rmn-go-home", function()
     end
     mp.commandv("stop")
     set_active(true)
+end)
+
+mp.add_timeout(2.0, function()
+    prune_poster_cache(true)
 end)
 
 msg.info("rmn-home.lua loaded (zero-cost stream thumbnail & minimal icon dashboard)")

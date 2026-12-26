@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.9",
-  "version_code": 369,
+  "version": "3.7.0",
+  "version_code": 370,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Ensure rmn-go-home cancels in-flight failover/loading even when Dashboard is already visible, and guard all nested async search/page callbacks in online-archive.lua with is_stale().",
+  "changelog": "Discover poster engine overhaul: deduplicated priority download queue, atomic .bgra commits, background prefetching of adjacent pages, zero-I/O hover overlay tracking, 60-poster (~10 MB) LRU cache with 48h auto-expiration, and 53-bit-safe URL hashing.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
