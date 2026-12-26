@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.8.0",
-  "version_code": 380,
+  "version": "3.8.1",
+  "version_code": 381,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add IMDb Trending Movies & IMDb Trending Series tabs to Discover (live Cinemeta IMDb popular charts) with automatic exact IMDb-ID + multi-mirror archive stream resolution and Watchlist support.",
+  "changelog": "Upgrade IMDb Movies feed to MDBList Top Watched (with Avengers: Doomsday, Dune: Part Three, English titles & Cinemeta fallback), and streamline Discover bar to 4 clean tabs (IMDb Movies, IMDb Series, New Movies, New Series).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

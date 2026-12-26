@@ -84,7 +84,7 @@ local recent_items = {}
 local scroll_offset = 0
 local selected_row = 0 -- 0 = Hero card, 1..N = Recent History rows
 local active_tab = "home"       -- "home" | "discover" | "watchlist"
-local discover_cat = "featured" -- "featured" | "movies" | "series" | "top"
+local discover_cat = "imdb_movies" -- "imdb_movies" | "imdb_series" | "movies" | "series"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
 local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
@@ -102,7 +102,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.8.0"
+local app_version = "3.8.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1564,27 +1564,25 @@ render = function(menu_type_override)
 
     if active_tab == "discover" then
         remove_thumb_overlay()
-        -- Top Discover Filter Bar
+        -- Top Discover Filter Bar (4 clean categories + Year filter)
         local pill_y = cy
         local pill_h = 34 * s
         local px_bar = cx
         local pgap = 8 * s
         local pills = {
-            { id = "disc_cat_featured",    w = 98 * s,  lbl = "✦ Featured",  cat = "featured" },
-            { id = "disc_cat_movies",      w = 100 * s, lbl = "New Movies",  cat = "movies" },
-            { id = "disc_cat_series",      w = 72 * s,  lbl = "Series",      cat = "series" },
-            { id = "disc_cat_imdb_movies", w = 108 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
-            { id = "disc_cat_imdb_series", w = 102 * s, lbl = "IMDb Series", cat = "imdb_series" },
-            { id = "disc_cat_top",         w = 98 * s,  lbl = "★ Top Rated", cat = "top" },
+            { id = "disc_cat_imdb_movies", w = 112 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
+            { id = "disc_cat_imdb_series", w = 108 * s, lbl = "IMDb Series", cat = "imdb_series" },
+            { id = "disc_cat_movies",      w = 104 * s, lbl = "New Movies",  cat = "movies" },
+            { id = "disc_cat_series",      w = 102 * s, lbl = "New Series",  cat = "series" },
         }
         for _, p in ipairs(pills) do
             draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, discover_cat == p.cat, function()
                 discover_cat = p.cat; discover_page = 0; render()
-            end, 11.5)
+            end, 12)
             px_bar = px_bar + p.w + pgap
         end
         local yr_label = (discover_year == "all") and "Year: All" or ("Year: " .. discover_year)
-        draw_button(out, s, "disc_year", px_bar, pill_y, 84 * s, pill_h, yr_label, discover_year ~= "all", function()
+        draw_button(out, s, "disc_year", px_bar, pill_y, 88 * s, pill_h, yr_label, discover_year ~= "all", function()
             if discover_year == "all" then discover_year = "2026"
             elseif discover_year == "2026" then discover_year = "2025"
             elseif discover_year == "2025" then discover_year = "2024"
@@ -1594,11 +1592,9 @@ render = function(menu_type_override)
         end, 11.5)
 
         -- Build filtered discover list
-        local src_list = (discover_cat == "series") and discover_cache.series
-            or ((discover_cat == "imdb_movies") and discover_cache.imdb_movies
+        local src_list = (discover_cat == "imdb_movies") and discover_cache.imdb_movies
             or ((discover_cat == "imdb_series") and discover_cache.imdb_series
-            or ((discover_cat == "top") and discover_cache.top
-            or ((discover_cat == "featured") and discover_cache.featured or discover_cache.movies))))
+            or ((discover_cat == "series") and discover_cache.series or discover_cache.movies))
         local filtered = {}
         local yr_num = tonumber(discover_year)
         for _, it in ipairs(src_list or {}) do

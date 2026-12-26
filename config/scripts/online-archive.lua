@@ -2967,9 +2967,49 @@ local function save_discover_cache()
 	end
 end
 
+local function parse_mdblist_trending(raw_json, default_subtype)
+	local ok, data = pcall(utils.parse_json, raw_json or "")
+	if not ok or type(data) ~= "table" then return {} end
+	local catalog_ratings = {}
+	for _, entry in ipairs(catalog) do
+		if entry.imdb and (entry.rating or 0) > 0 then
+			catalog_ratings[entry.imdb] = entry.rating
+		end
+	end
+	local out = {}
+	local seen = {}
+	for _, m in ipairs(data) do
+		if type(m) == "table" and type(m.title) == "string" and m.title ~= "" then
+			local imdb_id = (type(m.imdb_id) == "string" and m.imdb_id:match("^tt%d+$")) or nil
+			if imdb_id and not seen[imdb_id] then
+				seen[imdb_id] = true
+				local yr = tonumber(m.release_year) or 0
+				local rating = tonumber(m.imdb_rating) or catalog_ratings[imdb_id] or 0
+				if rating < 0 or rating > 10 then rating = 0 end
+				out[#out + 1] = {
+					imdb = imdb_id,
+					title = m.title,
+					year = yr,
+					rating = rating,
+					subtype = default_subtype,
+					poster = "https://live.metahub.space/poster/small/" .. imdb_id .. "/img",
+				}
+				if #out >= 30 then break end
+			end
+		end
+	end
+	return out
+end
+
 local function parse_cinemeta_trending(raw_json, default_subtype)
 	local ok, data = pcall(utils.parse_json, raw_json or "")
 	if not ok or type(data) ~= "table" or type(data.metas) ~= "table" then return {} end
+	local catalog_ratings = {}
+	for _, entry in ipairs(catalog) do
+		if entry.imdb and (entry.rating or 0) > 0 then
+			catalog_ratings[entry.imdb] = entry.rating
+		end
+	end
 	local out = {}
 	local seen = {}
 	for _, m in ipairs(data.metas) do
@@ -2980,7 +3020,7 @@ local function parse_cinemeta_trending(raw_json, default_subtype)
 				seen[imdb_id] = true
 				local rel = tostring(m.releaseInfo or m.year or "")
 				local yr = tonumber(rel:match("(%d%d%d%d)")) or 0
-				local rating = tonumber(m.imdbRating) or 0
+				local rating = tonumber(m.imdbRating) or catalog_ratings[imdb_id] or 0
 				if rating < 0 or rating > 10 then rating = 0 end
 				local poster = (type(m.poster) == "string" and m.poster:match("^https?://")) and m.poster
 					or ("https://live.metahub.space/poster/small/" .. imdb_id .. "/img")
@@ -3316,9 +3356,9 @@ fetch_discover_feeds = function(force, on_done)
 		on_part_done(ok)
 	end
 
-	-- Fetch live IMDb Trending Movies & Series in parallel via Cinemeta catalog API
-	local function fetch_imdb_trending(kind, assign_fn)
-		local url = "https://cinemeta-catalogs.strem.io/top/catalog/" .. kind .. "/top.json"
+	-- Fetch live IMDb Trending Movies (MDBList top-watched with Cinemeta fallback) & IMDb Trending Series (Cinemeta tvmeter)
+	local function fetch_imdb_series()
+		local url = "https://cinemeta-catalogs.strem.io/top/catalog/series/top.json"
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
@@ -3327,9 +3367,9 @@ fetch_discover_feeds = function(force, on_done)
 			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, url },
 		}, function(ok, res)
 			if ok and res and res.status == 0 and res.stdout and #res.stdout > 200 then
-				local parsed = parse_cinemeta_trending(res.stdout, kind)
+				local parsed = parse_cinemeta_trending(res.stdout, "series")
 				if #parsed > 0 then
-					assign_fn(parsed)
+					fetched_imdb_series = parsed
 					on_part_done(true)
 					return
 				end
@@ -3337,8 +3377,47 @@ fetch_discover_feeds = function(force, on_done)
 			on_part_done(false)
 		end)
 	end
-	fetch_imdb_trending("movie", function(list) fetched_imdb_movies = list end)
-	fetch_imdb_trending("series", function(list) fetched_imdb_series = list end)
+
+	local function fetch_imdb_movies()
+		local mdb_url = "https://mdblist.com/lists/linaspurinis/top-watched-movies-of-the-week/json"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = false,
+			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, mdb_url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local parsed = parse_mdblist_trending(res.stdout, "movie")
+				if #parsed > 0 then
+					fetched_imdb_movies = parsed
+					on_part_done(true)
+					return
+				end
+			end
+			-- Fallback to Cinemeta Popular Movies if MDBList is unreachable
+			local cm_url = "https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = false,
+				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, cm_url },
+			}, function(ok2, res2)
+				if ok2 and res2 and res2.status == 0 and res2.stdout and #res2.stdout > 200 then
+					local parsed2 = parse_cinemeta_trending(res2.stdout, "movie")
+					if #parsed2 > 0 then
+						fetched_imdb_movies = parsed2
+						on_part_done(true)
+						return
+					end
+				end
+				on_part_done(false)
+			end)
+		end)
+	end
+	fetch_imdb_movies()
+	fetch_imdb_series()
 
 	-- Fallback WP REST API if homepage HTML fails to yield items
 	local function try_wp_series(idx)
