@@ -766,9 +766,9 @@ local function tail_inbox(my_gen)
                         push_chat_message("Friend", cmd.text)
                     elseif cmd.t == "presence" then
                         if cmd.ev == "join" then
-                            push_chat_message("System", "یک نفر جوین شد")
+                            push_chat_message("System", "Someone joined")
                         elseif cmd.ev == "leave" then
-                            push_chat_message("System", "یک نفر لفت داد")
+                            push_chat_message("System", "Someone left")
                         end
                     else
                         cmd._rx_time = tonumber(env.time)

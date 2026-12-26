@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.22.0",
-  "version_code": 3220,
+  "version": "3.22.1",
+  "version_code": 3221,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Watch Together: open a clean Join Room menu (Enter Code Manually / Paste from Clipboard) from the Dashboard button, and display subtle join/leave notices directly in the chat overlay via non-retained /chat MQTT presence events.",
+  "changelog": "Keep Watch Together presence notices consistent with the English UI (Someone joined / Someone left).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
