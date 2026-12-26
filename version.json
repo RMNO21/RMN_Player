@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.22.1",
-  "version_code": 3221,
+  "version": "3.22.2",
+  "version_code": 3222,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Keep Watch Together presence notices consistent with the English UI (Someone joined / Someone left).",
+  "changelog": "Fix Watch Together forward-referenced apply_safe_typing_keys crash, log MQTT bridge exit errors, and only reveal/copy room invite code after confirmed TLS broker connection.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

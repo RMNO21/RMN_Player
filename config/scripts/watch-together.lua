@@ -234,6 +234,7 @@ local my_pid = nil
 local room_code = nil
 local room_topic = nil
 local session_gen = 0
+local host_code_announced = false
 
 -- Logical clock & authority handoff
 local lamport = 0
@@ -410,17 +411,22 @@ end
 
 local function sync_user_data()
     local role_str = active and ((owner_pid == my_pid) and "host" or "guest") or "off"
+    local code_ready = active and room_code and ((owner_pid ~= my_pid) or host_code_announced)
     mp.set_property("user-data/rmn/wt-role", role_str)
-    mp.set_property("user-data/rmn/wt-code", room_code and format_code_display(room_code) or "")
+    mp.set_property("user-data/rmn/wt-code", code_ready and format_code_display(room_code) or "")
     mp.set_property("user-data/rmn/wt-has-pending-media", pending_stream_url and "yes" or "no")
     mp.set_property("user-data/rmn/wt-chat-pos", chat_pos)
     mp.set_property("user-data/rmn/wt-safe-typing", safe_typing_mode and "yes" or "no")
     if active then
-        local pos = mp.get_property_number("time-pos", 0) or 0
-        local p = mp.get_property_bool("pause", false)
-        local tag = (owner_pid == my_pid) and "CTRL" or string.format("Δ%.2fs", math.abs(last_drift))
-        local ping_s = my_rtt and string.format(" • %dms", math.floor(my_rtt * 1000 + 0.5)) or ""
-        mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s%s) • %s • %s", format_code_display(room_code), tag, ping_s, fmt_clock(pos), p and "⏸" or "▶"))
+        if owner_pid == my_pid and not host_code_announced then
+            mp.set_property("user-data/rmn/wt-status", "CONNECTING...")
+        else
+            local pos = mp.get_property_number("time-pos", 0) or 0
+            local p = mp.get_property_bool("pause", false)
+            local tag = (owner_pid == my_pid) and "CTRL" or string.format("Δ%.2fs", math.abs(last_drift))
+            local ping_s = my_rtt and string.format(" • %dms", math.floor(my_rtt * 1000 + 0.5)) or ""
+            mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s%s) • %s • %s", format_code_display(room_code), tag, ping_s, fmt_clock(pos), p and "⏸" or "▶"))
+        end
     else
         mp.set_property("user-data/rmn/wt-status", "Off")
     end
@@ -437,6 +443,8 @@ local function cleanup_bridge()
     inbox_offset = 0
     active_broker = ""
 end
+
+local apply_safe_typing_keys
 
 local function clear_safe_typing_keys()
     if not safe_bindings_active then return end
@@ -490,6 +498,7 @@ local function stop_session(silent)
     clear_safe_typing_keys()
     room_code = nil
     room_topic = nil
+    host_code_announced = false
     owner_pid = nil
     lamport = 0
     remote_state = nil
@@ -752,6 +761,15 @@ local function tail_inbox(my_gen)
                 msg.info("Watch Together MQTT connected: " .. active_broker)
                 if owner_pid == my_pid then
                     publish_local_state("start", false)
+                    if not host_code_announced and room_code then
+                        host_code_announced = true
+                        local disp = format_code_display(room_code)
+                        set_clipboard(disp)
+                        mp.osd_message("Watch Together ROOM: " .. disp .. "\n(Connected • Code copied)", 4.5)
+                        msg.info("Watch Together MQTT room live (code=" .. disp .. ", broker=" .. active_broker .. ")")
+                        set_join_status("idle", "")
+                    end
+                    sync_user_data()
                 else
                     set_join_status("waiting", "Connected • Waiting for stream...")
                 end
@@ -836,10 +854,18 @@ local function start_mqtt_bridge(my_gen)
         playback_only = false,
         capture_stderr = true,
         args = args,
-    }, function()
+    }, function(success, res)
         bridge_handle = nil
         if my_gen == session_gen and active then
-            msg.warn("Watch Together MQTT bridge exited unexpectedly")
+            local status = res and tostring(res.status) or "unknown"
+            local err = res and tostring(res.stderr or ""):gsub("%s+$", "") or ""
+            msg.warn("Watch Together MQTT bridge exited unexpectedly (success=" .. tostring(success) .. ", status=" .. status .. (err ~= "" and ("): " .. err) or ")"))
+            if (not success) or (res and res.status and res.status ~= 0) then
+                set_join_status("error", "Sync bridge failed (exit " .. status .. ")")
+                if owner_pid == my_pid and not host_code_announced then
+                    mp.osd_message("Watch Together: Connection failed (exit " .. status .. ")", 3.5)
+                end
+            end
         end
     end)
 
@@ -882,20 +908,19 @@ local function create_room(existing_code)
     my_pid = random_token(8)
     room_code = clean
     room_topic = code_to_topic(clean)
+    host_code_announced = false
     lamport = 1
     owner_pid = my_pid
+    set_join_status("connecting", "Connecting to server...")
     sync_user_data()
 
-    local disp = format_code_display(clean)
-    set_clipboard(disp)
-    mp.osd_message("Watch Together ROOM: " .. disp .. "\n(TLS Realtime • Code copied)", 4.5)
-    msg.info("Watch Together MQTT room created (code=" .. disp .. ", pid=" .. my_pid .. ")")
+    mp.osd_message("Watch Together: Connecting to server...", 3.0)
+    msg.info("Watch Together connecting MQTT room (pid=" .. my_pid .. ")")
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
     start_chat_timer()
     apply_safe_typing_keys()
-    publish_local_state("start", false)
 end
 
 local function join_room(invite_code)
@@ -998,10 +1023,12 @@ mp.register_script_message("wt-host-start", function(code)
 end)
 
 mp.register_script_message("wt-copy-code", function()
-    if room_code then
+    if room_code and (owner_pid ~= my_pid or host_code_announced) then
         local disp = format_code_display(room_code)
         set_clipboard(disp)
         mp.osd_message("Invite code copied: " .. disp, 2.2)
+    elseif active and owner_pid == my_pid then
+        mp.osd_message("Not connected yet — waiting for server...", 2.2)
     else
         mp.osd_message("Not in a Watch Together room", 2.0)
     end
@@ -1156,7 +1183,7 @@ local function open_chat_input(initial_text)
     })
 end
 
-local function apply_safe_typing_keys()
+apply_safe_typing_keys = function()
     clear_safe_typing_keys()
     if not active or not safe_typing_mode then return end
     for i, key in ipairs(SAFE_TYPING_KEYS) do
