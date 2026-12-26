@@ -87,7 +87,7 @@ local active_tab = "home"       -- "home" | "discover" | "watchlist"
 local discover_cat = "featured" -- "featured" | "movies" | "series" | "top"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
-local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, top = {} }
+local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
 local watchlist_file = thumb_dir .. "/watchlist.json"
 local watchlist_items = {}
 local watchlist_scroll = 0
@@ -102,7 +102,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.7.2"
+local app_version = "3.8.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1144,6 +1144,8 @@ local function load_state()
         discover_cache.featured = (type(dc.featured) == "table") and dc.featured or {}
         discover_cache.movies = (type(dc.movies) == "table") and dc.movies or {}
         discover_cache.series = (type(dc.series) == "table") and dc.series or {}
+        discover_cache.imdb_movies = (type(dc.imdb_movies) == "table") and dc.imdb_movies or {}
+        discover_cache.imdb_series = (type(dc.imdb_series) == "table") and dc.imdb_series or {}
     end
     local wl = read_json(watchlist_file)
     watchlist_items = (type(wl) == "table") and wl or {}
@@ -1405,7 +1407,8 @@ render = function(menu_type_override)
             active_tab = "discover"
             discover_page = 0
             remove_thumb_overlay()
-            if #discover_cache.featured == 0 and #discover_cache.movies == 0 and #discover_cache.series == 0 then
+            if (#discover_cache.featured == 0 and #discover_cache.movies == 0 and #discover_cache.series == 0)
+                or (#discover_cache.imdb_movies == 0 and #discover_cache.imdb_series == 0) then
                 mp.commandv("script-message", "archive-discover-refresh")
             end
             render()
@@ -1533,21 +1536,22 @@ render = function(menu_type_override)
                 draw_icon_btn(out, s, rid .. "_rm", cx + cw - 86 * s, cy + 10 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
                     wl_remove(it)
                 end)
-                draw_button(out, s, rid .. "_play", cx + cw - 46 * s, cy + 10 * s, 36 * s, 34 * s, "▶", false, function()
-                    if it.idx then
-                        mp.commandv("script-message", "archive-select-item", tostring(it.idx))
-                    elseif it.url then
-                        set_notice("info", "⟳ Loading " .. tostring(it.title or "stream") .. "...", 15)
-                        mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")
+                local function open_wl_item(item)
+                    if item.idx then
+                        mp.commandv("script-message", "archive-select-item", tostring(item.idx))
+                    elseif item.url then
+                        set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
+                        mp.commandv("script-message", "archive-open-f2m-url", item.subtype or "movie", item.url, item.title or "")
+                    elseif item.imdb then
+                        set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
+                        mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
                     end
+                end
+                draw_button(out, s, rid .. "_play", cx + cw - 46 * s, cy + 10 * s, 36 * s, 34 * s, "▶", false, function()
+                    open_wl_item(it)
                 end, 12.5)
                 add_hitbox(rid, cx, cy, cw - 96 * s, row_h, function()
-                    if it.idx then
-                        mp.commandv("script-message", "archive-select-item", tostring(it.idx))
-                    elseif it.url then
-                        set_notice("info", "⟳ Loading " .. tostring(it.title or "stream") .. "...", 15)
-                        mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")
-                    end
+                    open_wl_item(it)
                 end)
                 cy = cy + row_h + rgap
             end
@@ -1563,20 +1567,24 @@ render = function(menu_type_override)
         -- Top Discover Filter Bar
         local pill_y = cy
         local pill_h = 34 * s
-        draw_button(out, s, "disc_cat_featured", cx, pill_y, 112 * s, pill_h, "✦ Featured", discover_cat == "featured", function()
-            discover_cat = "featured"; discover_page = 0; render()
-        end, 12)
-        draw_button(out, s, "disc_cat_movies", cx + 120 * s, pill_y, 114 * s, pill_h, "New Movies", discover_cat == "movies", function()
-            discover_cat = "movies"; discover_page = 0; render()
-        end, 12)
-        draw_button(out, s, "disc_cat_series", cx + 242 * s, pill_y, 88 * s, pill_h, "Series", discover_cat == "series", function()
-            discover_cat = "series"; discover_page = 0; render()
-        end, 12)
-        draw_button(out, s, "disc_cat_top", cx + 338 * s, pill_y, 108 * s, pill_h, "★ Top Rated", discover_cat == "top", function()
-            discover_cat = "top"; discover_page = 0; render()
-        end, 12)
+        local px_bar = cx
+        local pgap = 8 * s
+        local pills = {
+            { id = "disc_cat_featured",    w = 98 * s,  lbl = "✦ Featured",  cat = "featured" },
+            { id = "disc_cat_movies",      w = 100 * s, lbl = "New Movies",  cat = "movies" },
+            { id = "disc_cat_series",      w = 72 * s,  lbl = "Series",      cat = "series" },
+            { id = "disc_cat_imdb_movies", w = 108 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
+            { id = "disc_cat_imdb_series", w = 102 * s, lbl = "IMDb Series", cat = "imdb_series" },
+            { id = "disc_cat_top",         w = 98 * s,  lbl = "★ Top Rated", cat = "top" },
+        }
+        for _, p in ipairs(pills) do
+            draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, discover_cat == p.cat, function()
+                discover_cat = p.cat; discover_page = 0; render()
+            end, 11.5)
+            px_bar = px_bar + p.w + pgap
+        end
         local yr_label = (discover_year == "all") and "Year: All" or ("Year: " .. discover_year)
-        draw_button(out, s, "disc_year", cx + 454 * s, pill_y, 92 * s, pill_h, yr_label, discover_year ~= "all", function()
+        draw_button(out, s, "disc_year", px_bar, pill_y, 84 * s, pill_h, yr_label, discover_year ~= "all", function()
             if discover_year == "all" then discover_year = "2026"
             elseif discover_year == "2026" then discover_year = "2025"
             elseif discover_year == "2025" then discover_year = "2024"
@@ -1587,8 +1595,10 @@ render = function(menu_type_override)
 
         -- Build filtered discover list
         local src_list = (discover_cat == "series") and discover_cache.series
+            or ((discover_cat == "imdb_movies") and discover_cache.imdb_movies
+            or ((discover_cat == "imdb_series") and discover_cache.imdb_series
             or ((discover_cat == "top") and discover_cache.top
-            or ((discover_cat == "featured") and discover_cache.featured or discover_cache.movies))
+            or ((discover_cat == "featured") and discover_cache.featured or discover_cache.movies))))
         local filtered = {}
         local yr_num = tonumber(discover_year)
         for _, it in ipairs(src_list or {}) do
@@ -1647,6 +1657,7 @@ render = function(menu_type_override)
                     subtype = it.subtype or "movie",
                     url = it.url,
                     idx = it.idx,
+                    imdb = it.imdb,
                     added_at = os.time(),
                 })
                 set_notice("info", "★ Added to Watchlist: " .. tostring(it.title or ""), 2.5)
@@ -1662,6 +1673,9 @@ render = function(menu_type_override)
             if not it then return end
             if discover_cat == "top" and it.idx then
                 mp.commandv("script-message", "archive-select-item", tostring(it.idx))
+            elseif (discover_cat == "imdb_movies" or discover_cat == "imdb_series") and it.imdb then
+                set_notice("info", "⟳ Finding stream for " .. tostring(it.title or "") .. "...", 15)
+                mp.commandv("script-message", "archive-open-imdb-item", it.imdb, it.subtype or "movie", tostring(it.year or 0), it.title or "")
             elseif it.url then
                 set_notice("info", "⟳ Loading " .. tostring(it.title or "stream") .. "...", 15)
                 mp.commandv("script-message", "archive-open-f2m-url", it.subtype or "movie", it.url, it.title or "")

@@ -2942,12 +2942,15 @@ local function load_discover_cache()
 			featured = (type(data.featured) == "table") and data.featured or {},
 			movies = (type(data.movies) == "table") and data.movies or {},
 			series = (type(data.series) == "table") and data.series or {},
+			imdb_movies = (type(data.imdb_movies) == "table") and data.imdb_movies or {},
+			imdb_series = (type(data.imdb_series) == "table") and data.imdb_series or {},
 		}
 	end
 end
 
 local function save_discover_cache()
-	if (#discover_data.featured == 0 and #discover_data.movies == 0 and #discover_data.series == 0) then
+	if (#discover_data.featured == 0 and #discover_data.movies == 0 and #discover_data.series == 0
+		and #discover_data.imdb_movies == 0 and #discover_data.imdb_series == 0) then
 		return -- Never overwrite a valid cached Discover feed with an empty parse result
 	end
 	ensure_archive_dir()
@@ -2962,6 +2965,38 @@ local function save_discover_cache()
 			safe_replace_file(tmp_d, discover_cache_file)
 		end
 	end
+end
+
+local function parse_cinemeta_trending(raw_json, default_subtype)
+	local ok, data = pcall(utils.parse_json, raw_json or "")
+	if not ok or type(data) ~= "table" or type(data.metas) ~= "table" then return {} end
+	local out = {}
+	local seen = {}
+	for _, m in ipairs(data.metas) do
+		if type(m) == "table" and type(m.name) == "string" and m.name ~= "" then
+			local imdb_id = (type(m.imdb_id) == "string" and m.imdb_id:match("^tt%d+$"))
+				or (type(m.id) == "string" and m.id:match("^tt%d+$")) or nil
+			if imdb_id and not seen[imdb_id] then
+				seen[imdb_id] = true
+				local rel = tostring(m.releaseInfo or m.year or "")
+				local yr = tonumber(rel:match("(%d%d%d%d)")) or 0
+				local rating = tonumber(m.imdbRating) or 0
+				if rating < 0 or rating > 10 then rating = 0 end
+				local poster = (type(m.poster) == "string" and m.poster:match("^https?://")) and m.poster
+					or ("https://live.metahub.space/poster/small/" .. imdb_id .. "/img")
+				out[#out + 1] = {
+					imdb = imdb_id,
+					title = m.name,
+					year = yr,
+					rating = rating,
+					subtype = default_subtype,
+					poster = poster,
+				}
+				if #out >= 30 then break end
+			end
+		end
+	end
+	return out
 end
 
 extract_display_title = function(raw_title)
@@ -3243,8 +3278,10 @@ end
 
 fetch_discover_feeds = function(force, on_done)
 	if discover_data.updated_at == 0 then load_discover_cache() end
+	local has_imdb = (#(discover_data.imdb_movies or {}) > 0 and #(discover_data.imdb_series or {}) > 0)
 	if not force and (os.time() - (discover_data.updated_at or 0)) < DISCOVER_TTL_SEC
-		and (#discover_data.featured > 0 or #discover_data.movies > 0 or #discover_data.series > 0) then
+		and (#discover_data.featured > 0 or #discover_data.movies > 0 or #discover_data.series > 0)
+		and has_imdb then
 		if on_done then on_done(true) end
 		return
 	end
@@ -3253,19 +3290,55 @@ fetch_discover_feeds = function(force, on_done)
 
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local fetched_featured, fetched_movies, fetched_series = nil, nil, nil
+	local fetched_imdb_movies, fetched_imdb_series = nil, nil
+	local pending = 3 -- homepage + imdb_movies + imdb_series
+	local any_ok = false
 
-	local function finish(ok)
+	local function on_part_done(part_ok)
+		if part_ok then any_ok = true end
+		pending = pending - 1
+		if pending > 0 then return end
 		is_fetching_discover = false
-		if ok then
+		if any_ok then
 			discover_data.updated_at = os.time()
 			if fetched_featured and #fetched_featured > 0 then discover_data.featured = fetched_featured end
 			if fetched_movies and #fetched_movies > 0 then discover_data.movies = fetched_movies end
 			if fetched_series and #fetched_series > 0 then discover_data.series = fetched_series end
+			if fetched_imdb_movies and #fetched_imdb_movies > 0 then discover_data.imdb_movies = fetched_imdb_movies end
+			if fetched_imdb_series and #fetched_imdb_series > 0 then discover_data.imdb_series = fetched_imdb_series end
 			save_discover_cache()
 			mp.commandv("script-message", "rmn-home-refresh")
 		end
-		if on_done then on_done(ok) end
+		if on_done then on_done(any_ok) end
 	end
+
+	local function finish(ok)
+		on_part_done(ok)
+	end
+
+	-- Fetch live IMDb Trending Movies & Series in parallel via Cinemeta catalog API
+	local function fetch_imdb_trending(kind, assign_fn)
+		local url = "https://cinemeta-catalogs.strem.io/top/catalog/" .. kind .. "/top.json"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = false,
+			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and #res.stdout > 200 then
+				local parsed = parse_cinemeta_trending(res.stdout, kind)
+				if #parsed > 0 then
+					assign_fn(parsed)
+					on_part_done(true)
+					return
+				end
+			end
+			on_part_done(false)
+		end)
+	end
+	fetch_imdb_trending("movie", function(list) fetched_imdb_movies = list end)
+	fetch_imdb_trending("series", function(list) fetched_imdb_series = list end)
 
 	-- Fallback WP REST API if homepage HTML fails to yield items
 	local function try_wp_series(idx)
@@ -3443,6 +3516,101 @@ end)
 mp.register_script_message("archive-open-f2m-url", function(subtype, url, ...)
 	local title = table.concat({...}, " ")
 	fetch_and_open_f2m_direct(subtype, url, title)
+end)
+
+mp.register_script_message("archive-open-imdb-item", function(imdb_id, subtype, year_str, ...)
+	local title = table.concat({...}, " ")
+	local want_sub = (subtype == "series") and "series" or "movie"
+	local want_yr = tonumber(year_str) or 0
+	local want_norm = normalize_text(title)
+
+	-- 1) Exact IMDb ID lookup in offline DonyayeSerial catalog (instant, zero ambiguity)
+	if imdb_id and imdb_id ~= "" and #catalog > 0 then
+		for idx, entry in ipairs(catalog) do
+			if entry.imdb == imdb_id then
+				mp.commandv("script-message", "rmn-home-notice", "")
+				mp.commandv("script-message", "archive-select-item", tostring(idx))
+				return
+			end
+		end
+	end
+
+	-- 2) Exact normalized title match in already-cached f2m Discover feeds
+	if want_norm ~= "" then
+		for _, src_tbl in ipairs({ discover_data.featured, discover_data.movies, discover_data.series }) do
+			for _, it in ipairs(src_tbl or {}) do
+				if type(it) == "table" and it.url and it.title then
+					local it_sub = (it.subtype == "series") and "series" or "movie"
+					if it_sub == want_sub and normalize_text(it.title) == want_norm then
+						fetch_and_open_f2m_direct(it_sub, it.url, it.title)
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- 3) Live search across f2m mirrors by title (strict title + subtype + year match)
+	if title == "" then
+		mp.commandv("script-message", "rmn-home-discover-status", "Title unavailable in online archives")
+		return
+	end
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local encoded = url_encode(title)
+	local function try_mirror(idx)
+		if idx > #f2m_mirrors then
+			mp.commandv("script-message", "rmn-home-discover-status", "Not available in online archives yet: " .. title)
+			return
+		end
+		local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=10"
+		mp.command_native_async({
+			name = "subprocess",
+			playback_only = false,
+			capture_stdout = true,
+			capture_stderr = false,
+			args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local pok, rows = pcall(utils.parse_json, res.stdout)
+				if pok and type(rows) == "table" then
+					local best, best_score = nil, -1
+					for _, row in ipairs(rows) do
+						if type(row) == "table" and row.url and row.title then
+							local sub = (row.subtype == "series") and "series" or "movie"
+							if sub == want_sub then
+								local ct, yr = extract_display_title(row.title)
+								local cn = normalize_text(ct)
+								local sc = -1
+								if cn == want_norm then
+									sc = 100
+								elseif #want_norm >= 4 and (cn:find(want_norm, 1, true) or want_norm:find(cn, 1, true)) and math.abs(#cn - #want_norm) <= 6 then
+									sc = 60
+								end
+								if sc >= 0 then
+									if want_yr > 0 and yr > 0 then
+										local diff = math.abs(want_yr - yr)
+										if diff == 0 then sc = sc + 30
+										elseif diff == 1 then sc = sc + 10
+										elseif diff >= 3 then sc = sc - 50 end
+									end
+									if sc > best_score then
+										best_score = sc
+										best = { subtype = sub, url = row.url, title = ct }
+									end
+								end
+							end
+						end
+					end
+					if best and best_score >= 60 then
+						fetch_and_open_f2m_direct(best.subtype, best.url, best.title)
+						return
+					end
+				end
+			end
+			try_mirror(idx + 1)
+		end)
+	end
+	try_mirror(1)
 end)
 
 -- Pre-load cached index silently on startup if present
