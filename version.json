@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.18.3",
-  "version_code": 3183,
+  "version": "3.19.0",
+  "version_code": 3190,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Eliminate all remaining Co-Host echo/authority bugs: pending_remote_seeks counter (no short timeout race on slow streams), exact last_remote_url matching on file-loaded, synchronous authority claim on real user input (never reverted by 0.30s watchdog), and remove nudge_active block on real user speed changes. Verified 10/10 PASS (TOTAL_FAILS=0) on 33s jitter-injected 2-player torture test.",
+  "changelog": "Replace ntfy.sh (250 msg/day IP cap causing HTTP 429) with persistent TLS MQTT 3.1.1 bridge (broker.emqx.io:8883 <-> broker.hivemq.com:8883) with RETAIN=1, zero daily limits, cross-platform Python3 (Linux/macOS) and .NET SslStream (Windows) bridges, and full Co-Host Handoff sync.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
