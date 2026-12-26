@@ -1,19 +1,14 @@
--- watch-together.lua — Production Realtime Invite-Only Watch Together for RMN-Player
+-- watch-together.lua — Symmetric Co-Host Realtime Watch Together (v3.18.0)
 -- Zero server cost via HTTPS pub/sub push relay (default: ntfy.sh, configurable in
--- watch-together-settings.json) using the built-in curl binary (Linux & Windows).
+-- watch-together-settings.json) using built-in curl (Linux & Windows).
 --
--- Architecture (v3.17.0):
---   1. Serialized FIFO publish queue on Host (zero out-of-order play/pause/seek!).
---   2. Unique Host session ID (`sid`) so restarting a room never stalls Guest sequence numbers.
---   3. Single persistent `curl -N --no-buffer` push stream on Guest tailed every 100ms
---      (instant ~100-250ms command delivery, zero polling spam, safe under free rate limits).
---   4. Server-clock offset calibration from ntfy.sh `open` event (zero client clock skew!).
---   5. Continuous 0.5s Guest drift watchdog:
---        - Instant pause/play sync
---        - Seek-cooldown-protected exact seek when drift > 0.9s
---        - Smooth +-4% speed nudge when drift is 0.25s..0.9s
---        - Pauses seek-spam while `paused-for-cache` and snaps once buffer recovers
---   6. Online-only hosting (supports both direct HTTP/HTTPS URLs and temp_stream_cache).
+-- Single-Authority Co-Host Handoff Protocol:
+--   - BOTH users are equal co-hosts; either can Pause, Play, Seek, or change Speed.
+--   - Whoever acted last holds active authority (`owner_pid == my_pid`, Lamport clock `clk`).
+--   - The authority sends serialized FIFO updates immediately + heartbeats (2s play / 3.5s pause).
+--   - The follower runs a strict 0.30s watchdog that enforces pause/play, paused-frame seek,
+--     exact seek (drift > 0.65s), and smooth +-5% speed nudge (0.20s..0.65s).
+--   - Online-only room creation/sharing (supports direct HTTP/HTTPS & temp_stream_cache).
 
 local mp = require("mp")
 local msg = require("mp.msg")
@@ -51,7 +46,6 @@ local function load_settings()
     end
 end
 
--- Unambiguous 32-char alphabet (no 0/O/1/I)
 local ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 local rng_seeded = false
 
@@ -105,7 +99,7 @@ local function format_code_display(clean)
 end
 
 local function code_to_topic(clean_code)
-    local src = "rmn-watch-v1:" .. clean_code
+    local src = "rmn-watch-v2:" .. clean_code
     local h1, h2 = 5381, 2166136261
     for i = 1, #src do
         local b = src:byte(i)
@@ -164,7 +158,6 @@ local function get_clipboard()
     return ""
 end
 
--- Resolves active playback path to its real HTTP/HTTPS stream URL (supports temp_stream_cache!)
 local function get_active_online_url()
     local path = mp.get_property("path") or ""
     if path == "" then return nil end
@@ -187,54 +180,54 @@ local function get_active_online_url()
 end
 
 -- ============================================================================
--- Session State
+-- Symmetric Co-Host State
 -- ============================================================================
-local role = "off" -- "off" | "host" | "guest"
+local active = false
+local my_pid = nil
 local room_code = nil
 local room_topic = nil
-local host_sid = nil
 local session_gen = 0
 local stream_gen = 0
 
--- Host FIFO publish queue
-local host_seq = 0
+-- Logical clock & authority handoff
+local lamport = 0
+local owner_pid = nil -- pid of whichever co-host acted last
 local post_inflight = false
 local pending_payload = nil
 local last_sent_ts = 0
-local heartbeat_timer = nil
-local broadcast_timer = nil
 
--- Guest persistent push stream + sync state
+-- Push stream & watchdog
 local poll_handle = nil
 local sse_file = nil
 local sse_offset = 0
 local sse_timer = nil
+local heartbeat_timer = nil
+local broadcast_timer = nil
 local sync_timer = nil
-local srv_clock_offset = nil -- env.time - mp.get_time() (zero client clock skew!)
-local guest_host_sid = nil
-local guest_last_seq = -1
-local guest_last_id = nil
-local guest_loaded_url = nil
+local srv_clock_offset = nil
+local last_msg_id = nil
+local last_loaded_url = nil
 local pending_stream_url = nil
-local last_host_state = nil -- { pause, pos, speed, recv_time, srv_age, seq }
+local remote_state = nil -- { pause, pos, speed, recv_time, srv_age, clk, pid }
 local last_seek_time = 0
-local last_guest_warn_ts = 0
 local applying_remote = false
 local nudge_active = false
 local last_drift = 0
+local suppress_events_until = 0
 
 local function sync_user_data()
-    mp.set_property("user-data/rmn/wt-role", role)
+    local role_str = active and ((owner_pid == my_pid) and "host" or "guest") or "off"
+    mp.set_property("user-data/rmn/wt-role", role_str)
     mp.set_property("user-data/rmn/wt-code", room_code and format_code_display(room_code) or "")
     mp.set_property("user-data/rmn/wt-has-pending-media", pending_stream_url and "yes" or "no")
-    if role == "host" then
+    if active then
         local pos = mp.get_property_number("time-pos", 0) or 0
         local p = mp.get_property_bool("pause", false)
-        mp.set_property("user-data/rmn/wt-status", string.format("HOST %s • %s • %s", format_code_display(room_code), fmt_clock(pos), p and "⏸" or "▶"))
-    elseif role == "guest" then
-        local pos = mp.get_property_number("time-pos", 0) or 0
-        local p = mp.get_property_bool("pause", false)
-        mp.set_property("user-data/rmn/wt-status", string.format("GUEST %s • %s • Δ%.2fs • %s", format_code_display(room_code), fmt_clock(pos), math.abs(last_drift), p and "⏸" or "▶"))
+        if owner_pid == my_pid then
+            mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (CTRL) • %s • %s", format_code_display(room_code), fmt_clock(pos), p and "⏸" or "▶"))
+        else
+            mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s • %s • Δ%.2fs • %s", format_code_display(room_code), fmt_clock(pos), math.abs(last_drift), p and "⏸" or "▶"))
+        end
     else
         mp.set_property("user-data/rmn/wt-status", "Off")
     end
@@ -246,60 +239,51 @@ local function cleanup_sse()
         pcall(mp.abort_async_command, poll_handle)
     end
     poll_handle = nil
-    if sse_timer then
-        sse_timer:kill()
-        sse_timer = nil
-    end
-    if sse_file then
-        pcall(os.remove, sse_file)
-        sse_file = nil
-    end
+    if sse_timer then sse_timer:kill(); sse_timer = nil end
+    if sse_file then pcall(os.remove, sse_file); sse_file = nil end
     sse_offset = 0
 end
 
 local function stop_session(silent)
-    local was_active = (role ~= "off")
+    local was_active = active
     session_gen = session_gen + 1
-    role = "off"
+    active = false
     room_code = nil
     room_topic = nil
-    host_sid = nil
+    owner_pid = nil
+    lamport = 0
     post_inflight = false
     pending_payload = nil
-    last_host_state = nil
+    remote_state = nil
     pending_stream_url = nil
-    guest_loaded_url = nil
-    guest_host_sid = nil
-    guest_last_seq = -1
-    guest_last_id = nil
+    last_loaded_url = nil
+    last_msg_id = nil
     srv_clock_offset = nil
     nudge_active = false
     applying_remote = false
     last_drift = 0
+    suppress_events_until = 0
     cleanup_sse()
     if heartbeat_timer then heartbeat_timer:kill(); heartbeat_timer = nil end
     if broadcast_timer then broadcast_timer:kill(); broadcast_timer = nil end
     if sync_timer then sync_timer:kill(); sync_timer = nil end
     sync_user_data()
     if was_active and not silent then
-        mp.osd_message("Watch Together: Stopped (Local control restored)", 2.2)
+        mp.osd_message("Watch Together: Left room", 2.0)
     end
 end
 
 -- ============================================================================
--- Host: Serialized FIFO State Publisher (Guaranteed Ordering)
+-- Serialized FIFO State Publisher (Both Co-Hosts Can Publish)
 -- ============================================================================
 local function flush_publish_queue(my_gen)
-    if post_inflight or not pending_payload or role ~= "host" or my_gen ~= session_gen or not room_topic then
+    if post_inflight or not pending_payload or not active or my_gen ~= session_gen or not room_topic then
         return
     end
     local payload = pending_payload
     pending_payload = nil
     post_inflight = true
 
-    host_seq = host_seq + 1
-    payload.seq = host_seq
-    payload.sid = host_sid
     local ok, body = pcall(utils.format_json, payload)
     if not ok or not body then
         post_inflight = false
@@ -311,10 +295,12 @@ local function flush_publish_queue(my_gen)
     mp.command_native_async({
         name = "subprocess",
         playback_only = false,
+        capture_stdout = true,
         capture_stderr = true,
         args = {
             get_curl(), "-sS",
             "-o", is_windows() and "NUL" or "/dev/null",
+            "-w", "%{http_code}",
             "--connect-timeout", "5",
             "--max-time", "8",
             "-X", "POST",
@@ -322,18 +308,41 @@ local function flush_publish_queue(my_gen)
             "-d", body,
             url,
         },
-    }, function()
+    }, function(_, res)
+        local code = tonumber(res and res.stdout or "") or 0
+        if code == 429 and my_gen == session_gen and active then
+            -- Never silently drop a pause/seek on ntfy.sh HTTP 429: retry latest state after backoff
+            if not pending_payload then pending_payload = payload end
+            mp.add_timeout(3.2, function()
+                post_inflight = false
+                if my_gen == session_gen and active and pending_payload then
+                    flush_publish_queue(my_gen)
+                end
+            end)
+            return
+        end
         post_inflight = false
-        if my_gen == session_gen and role == "host" and pending_payload then
+        if my_gen == session_gen and active and pending_payload then
             flush_publish_queue(my_gen)
         end
     end)
 end
 
-local function enqueue_host_state(reason)
-    if role ~= "host" or not room_topic then return end
+local function publish_local_state(reason, take_authority)
+    if not active or not room_topic then return end
     local stream_url = get_active_online_url()
     if not stream_url then return end
+
+    if take_authority then
+        lamport = lamport + 1
+        owner_pid = my_pid
+        remote_state = nil
+        nudge_active = false
+        last_drift = 0
+    elseif owner_pid ~= my_pid then
+        return
+    end
+
     local pos = mp.get_property_number("time-pos", nil)
     if pos == nil then pos = 0 end
     local paused = mp.get_property_bool("pause", true)
@@ -342,6 +351,8 @@ local function enqueue_host_state(reason)
     pending_payload = {
         t = "state",
         r = reason or "sync",
+        pid = my_pid,
+        clk = lamport,
         p = paused,
         pos = math.floor(pos * 1000) / 1000,
         sp = math.floor(speed * 100) / 100,
@@ -352,118 +363,74 @@ local function enqueue_host_state(reason)
     flush_publish_queue(session_gen)
 end
 
-local function schedule_host_broadcast(reason)
-    if role ~= "host" then return end
+local function schedule_local_broadcast(reason)
+    if not active then return end
+    local now = mp.get_time() or 0
+    if applying_remote or now < suppress_events_until then return end
     if broadcast_timer then broadcast_timer:kill() end
-    broadcast_timer = mp.add_timeout(0.06, function()
+    broadcast_timer = mp.add_timeout(0.05, function()
         broadcast_timer = nil
-        enqueue_host_state(reason)
-    end)
-end
-
-local function start_host(existing_code)
-    local stream_url = get_active_online_url()
-    if not stream_url then
-        mp.osd_message("Watch Together: Play an online stream first to Host", 3.0)
-        return
-    end
-    stop_session(true)
-    local clean = normalize_code(existing_code) or normalize_code(generate_invite_code())
-    role = "host"
-    room_code = clean
-    room_topic = code_to_topic(clean)
-    host_sid = random_token(8)
-    host_seq = 0
-    post_inflight = false
-    pending_payload = nil
-    sync_user_data()
-
-    local disp = format_code_display(clean)
-    set_clipboard(disp)
-    mp.osd_message("Watch Together HOST: " .. disp .. "\n(Code copied • Realtime sync active)", 4.5)
-    msg.info("Watch Together hosting started (code=" .. disp .. ", sid=" .. host_sid .. ")")
-
-    enqueue_host_state("start")
-    heartbeat_timer = mp.add_periodic_timer(2.0, function()
-        if role ~= "host" then return end
-        local now = mp.get_time() or 0
-        local gap = mp.get_property_bool("pause", false) and 4.0 or 1.8
-        if (now - last_sent_ts) >= gap then
-            enqueue_host_state("hb")
-        else
-            sync_user_data()
+        if active and not applying_remote and (mp.get_time() or 0) >= suppress_events_until then
+            publish_local_state(reason, true)
         end
     end)
 end
 
-local function host_share_current_media()
-    if role ~= "host" then
-        mp.osd_message("Play an online stream & Start Hosting first", 2.5)
-        return
-    end
-    if not get_active_online_url() then
-        mp.osd_message("Only online HTTP/HTTPS streams can be shared", 2.5)
-        return
-    end
-    enqueue_host_state("media")
-    mp.osd_message("Shared current stream & exact timestamp!", 2.2)
-end
-
 -- ============================================================================
--- Guest: True Realtime Push Stream + Drift Watchdog
+-- Strict Continuous Drift & Pause Watchdog (0.30s)
 -- ============================================================================
-local function warn_guest_locked()
-    local now = mp.get_time() or 0
-    if (now - last_guest_warn_ts) >= 2.0 then
-        last_guest_warn_ts = now
-        mp.osd_message("Watch Together: Controlled by Host (Leave Room to unlock)", 2.0)
-    end
+local function get_extrapolated_pos(rs)
+    if not rs or rs.pos == nil then return nil end
+    if rs.pause then return rs.pos end
+    local now = mp.get_time() or rs.recv_time
+    local local_elapsed = math.max(0, now - rs.recv_time)
+    return rs.pos + ((rs.srv_age or 0) + local_elapsed) * (rs.speed or 1.0)
 end
 
-local function get_extrapolated_host_pos(hs)
-    if not hs or hs.pos == nil then return nil end
-    if hs.pause then return hs.pos end
-    local now = mp.get_time() or hs.recv_time
-    local local_elapsed = math.max(0, now - hs.recv_time)
-    local total_elapsed = (hs.srv_age or 0) + local_elapsed
-    return hs.pos + total_elapsed * (hs.speed or 1.0)
-end
-
-local function enforce_host_state(force_seek)
-    if role ~= "guest" or not last_host_state or applying_remote then return end
-    local hs = last_host_state
+local function enforce_remote_state(force_seek)
+    if not active or owner_pid == my_pid or not remote_state or applying_remote then return end
+    local rs = remote_state
     local buffering = mp.get_property_bool("paused-for-cache", false)
 
     applying_remote = true
+    suppress_events_until = (mp.get_time() or 0) + 0.35
 
-    -- 1. Always sync pause/play immediately (unless buffering would freeze unexpectedly)
+    -- 1. ALWAYS enforce exact pause/play state immediately (fixes peer still playing when paused!)
     local cur_pause = mp.get_property_bool("pause", false)
-    if cur_pause ~= hs.pause then
-        mp.set_property_bool("pause", hs.pause)
+    if cur_pause ~= rs.pause then
+        mp.set_property_bool("pause", rs.pause)
     end
 
-    -- 2. Sync position & smooth speed nudge
-    local desired_speed = hs.speed or 1.0
+    -- 2. Enforce exact position (even while paused if > 0.50s off!)
+    local desired_speed = rs.speed or 1.0
     local cur_pos = mp.get_property_number("time-pos", nil)
-    if cur_pos ~= nil and hs.pos ~= nil and (not buffering) then
-        local target_pos = get_extrapolated_host_pos(hs)
+    if cur_pos ~= nil and rs.pos ~= nil and (not buffering) then
+        local target_pos = get_extrapolated_pos(rs)
         if target_pos ~= nil then
-            local drift = target_pos - cur_pos -- positive => guest is behind host
+            local drift = target_pos - cur_pos
             last_drift = drift
             local now = mp.get_time() or 0
             local abs_d = math.abs(drift)
-            local can_seek = force_seek or ((now - last_seek_time) >= 1.1)
+            local can_seek = force_seek or ((now - last_seek_time) >= 0.85)
 
-            if (abs_d > 0.90) and can_seek then
+            if rs.pause then
                 nudge_active = false
-                last_seek_time = now
-                mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
-            elseif (not hs.pause) and abs_d > 0.25 and abs_d <= 0.90 then
-                nudge_active = true
-                desired_speed = (hs.speed or 1.0) * ((drift > 0) and 1.04 or 0.96)
-            elseif nudge_active then
-                nudge_active = false
-                desired_speed = hs.speed or 1.0
+                if abs_d > 0.50 and can_seek then
+                    last_seek_time = now
+                    mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
+                end
+            else
+                if abs_d > 0.65 and can_seek then
+                    nudge_active = false
+                    last_seek_time = now
+                    mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
+                elseif abs_d > 0.20 and abs_d <= 0.65 then
+                    nudge_active = true
+                    desired_speed = (rs.speed or 1.0) * ((drift > 0) and 1.05 or 0.95)
+                elseif nudge_active then
+                    nudge_active = false
+                    desired_speed = rs.speed or 1.0
+                end
             end
         end
     end
@@ -474,25 +441,25 @@ local function enforce_host_state(force_seek)
     end
 
     sync_user_data()
-    mp.add_timeout(0.12, function()
+    mp.add_timeout(0.10, function()
         applying_remote = false
     end)
 end
 
+-- ============================================================================
+-- Incoming Event Handler (Lamport Clock + Tie-Breaker)
+-- ============================================================================
 local function parse_ntfy_event(raw_line)
     if not raw_line or raw_line == "" then return nil end
     local ok, env = pcall(utils.parse_json, raw_line)
     if not ok or type(env) ~= "table" then return nil end
-
-    -- Calibrate server clock offset from ntfy.sh `open` event (eliminates client clock skew!)
     if env.event == "open" and tonumber(env.time) then
         srv_clock_offset = tonumber(env.time) - (mp.get_time() or 0)
         return nil
     end
-
     if env.event ~= "message" then return nil end
     if type(env.id) == "string" and env.id ~= "" then
-        guest_last_id = env.id
+        last_msg_id = env.id
     end
     local msg_str = env.message
     if type(msg_str) ~= "string" or msg_str == "" then return nil end
@@ -502,56 +469,57 @@ local function parse_ntfy_event(raw_line)
     return cmd
 end
 
-local function apply_host_cmd(cmd)
-    if not cmd then return end
-    -- Reset sequence tracker cleanly if Host restarted room with a new session ID
-    if cmd.sid and cmd.sid ~= guest_host_sid then
-        guest_host_sid = cmd.sid
-        guest_last_seq = -1
-        last_seek_time = 0
-    end
-    local seq = tonumber(cmd.seq)
-    if seq then
-        if seq <= guest_last_seq then return end
-        guest_last_seq = seq
-    end
+local function is_newer_cmd(cmd)
+    if not cmd or type(cmd.pid) ~= "string" then return false end
+    if cmd.pid == my_pid then return false end
+    local c_clk = tonumber(cmd.clk) or 0
+    if c_clk > lamport then return true end
+    if c_clk == lamport and cmd.pid > (owner_pid or "") then return true end
+    return false
+end
+
+local function apply_remote_cmd(cmd)
+    if not cmd or not is_newer_cmd(cmd) then return end
+    lamport = tonumber(cmd.clk) or lamport
+    owner_pid = cmd.pid
 
     if cmd.t == "state" or cmd.t == "media" then
         local u = cmd.url
         if type(u) == "string" and u:match("^https?://") then
             pending_stream_url = u
             local cur_online = get_active_online_url()
-            if cur_online ~= u and guest_loaded_url ~= u then
-                guest_loaded_url = u
+            if cur_online ~= u and last_loaded_url ~= u then
+                last_loaded_url = u
+                suppress_events_until = (mp.get_time() or 0) + 1.5
                 mp.commandv("script-message", "rmn-leave-home-for-wt")
                 mp.commandv("loadfile", u, "replace")
-                mp.osd_message("Watch Together: Loading Host stream (" .. tostring(cmd.title or "Stream") .. ")...", 3.0)
+                mp.osd_message("Watch Together: Loading " .. tostring(cmd.title or "stream") .. "...", 2.8)
             end
         end
         if cmd.t == "state" then
             local srv_age = 0
             if cmd._srv_time and srv_clock_offset then
-                local est_srv_now = (mp.get_time() or 0) + srv_clock_offset
-                local diff = est_srv_now - cmd._srv_time
+                local diff = ((mp.get_time() or 0) + srv_clock_offset) - cmd._srv_time
                 if diff > 0 and diff < 30 then srv_age = diff end
             end
-            local prev_pos = last_host_state and last_host_state.pos or nil
-            local is_seek_cmd = (cmd.r == "seek" or cmd.r == "start") or (prev_pos ~= nil and math.abs((tonumber(cmd.pos) or 0) - prev_pos) > 1.5)
-            last_host_state = {
+            local prev_pos = remote_state and remote_state.pos or nil
+            local is_seek = (cmd.r == "seek" or cmd.r == "start") or (prev_pos ~= nil and math.abs((tonumber(cmd.pos) or 0) - prev_pos) > 1.2)
+            remote_state = {
                 pause = (cmd.p == true),
                 pos = tonumber(cmd.pos) or 0,
                 speed = tonumber(cmd.sp) or 1.0,
                 recv_time = mp.get_time() or 0,
                 srv_age = srv_age,
-                seq = seq or 0,
+                clk = lamport,
+                pid = cmd.pid,
             }
-            enforce_host_state(is_seek_cmd)
+            enforce_remote_state(is_seek)
         end
     end
 end
 
 local function tail_sse_file(my_gen, my_sgen)
-    if role ~= "guest" or my_gen ~= session_gen or my_sgen ~= stream_gen or not sse_file then return end
+    if not active or my_gen ~= session_gen or my_sgen ~= stream_gen or not sse_file then return end
     local f = io.open(sse_file, "r")
     if not f then return end
     f:seek("set", sse_offset)
@@ -564,38 +532,34 @@ local function tail_sse_file(my_gen, my_sgen)
     local complete = chunk:sub(1, last_nl - 1)
     sse_offset = sse_offset + #complete
 
-    local latest_cmd = nil
+    local best_cmd = nil
     for line in complete:gmatch("[^\r\n]+") do
         local cmd = parse_ntfy_event(line)
-        if cmd then
-            if cmd.sid and cmd.sid ~= guest_host_sid then
-                latest_cmd = cmd
-            else
-                local sq = tonumber(cmd.seq)
-                local cur_best = latest_cmd and tonumber(latest_cmd.seq) or guest_last_seq
-                if not sq or sq > cur_best then
-                    latest_cmd = cmd
-                end
+        if cmd and cmd.pid ~= my_pid then
+            local b_clk = best_cmd and (tonumber(best_cmd.clk) or 0) or -1
+            local c_clk = tonumber(cmd.clk) or 0
+            if (not best_cmd) or c_clk > b_clk or (c_clk == b_clk and (cmd.pid or "") > (best_cmd.pid or "")) then
+                best_cmd = cmd
             end
         end
     end
-    if latest_cmd then
-        apply_host_cmd(latest_cmd)
+    if best_cmd then
+        apply_remote_cmd(best_cmd)
     end
 end
 
-local function start_guest_stream(my_gen)
-    if role ~= "guest" or my_gen ~= session_gen or not room_topic then return end
+local function start_push_stream(my_gen)
+    if not active or my_gen ~= session_gen or not room_topic then return end
     cleanup_sse()
     local my_sgen = stream_gen
 
     local tmp_dir = is_windows() and (os.getenv("TEMP") or config_dir) or "/tmp"
-    sse_file = string.format("%s/rmn_wt_%s_%d.jsonl", tmp_dir, room_topic, my_sgen)
+    sse_file = string.format("%s/rmn_wt_%s_%s_%d.jsonl", tmp_dir, room_topic, my_pid, my_sgen)
     sse_offset = 0
     local init = io.open(sse_file, "w")
     if init then init:close() end
 
-    local since_param = guest_last_id or "all"
+    local since_param = last_msg_id or "all"
     local url = relay_url .. "/" .. room_topic .. "/json?since=" .. since_param
     poll_handle = mp.command_native_async({
         name = "subprocess",
@@ -604,10 +568,10 @@ local function start_guest_stream(my_gen)
         args = { get_curl(), "-sS", "-N", "--no-buffer", "--connect-timeout", "6", "--max-time", "300", "-o", sse_file, url },
     }, function()
         poll_handle = nil
-        if my_gen ~= session_gen or my_sgen ~= stream_gen or role ~= "guest" then return end
+        if my_gen ~= session_gen or my_sgen ~= stream_gen or not active then return end
         tail_sse_file(my_gen, my_sgen)
         mp.add_timeout(0.5, function()
-            start_guest_stream(my_gen)
+            start_push_stream(my_gen)
         end)
     end)
 
@@ -616,79 +580,101 @@ local function start_guest_stream(my_gen)
     end)
 end
 
-local function start_guest(invite_code)
-    local clean = normalize_code(invite_code)
-    if not clean then
-        mp.osd_message("Invalid invite code (copy Host code first)", 2.8)
-        return
-    end
-    stop_session(true)
-    role = "guest"
-    room_code = clean
-    room_topic = code_to_topic(clean)
-    guest_host_sid = nil
-    guest_last_seq = -1
-    guest_last_id = nil
-    guest_loaded_url = nil
-    srv_clock_offset = nil
-    nudge_active = false
-    last_host_state = nil
-    last_seek_time = 0
-    sync_user_data()
+local function start_room_timers()
+    if heartbeat_timer then heartbeat_timer:kill() end
+    heartbeat_timer = mp.add_periodic_timer(3.0, function()
+        if not active then return end
+        if owner_pid == my_pid then
+            local now = mp.get_time() or 0
+            -- Stay well below ntfy.sh free quota (60 req / 300s = 12 req/min):
+            -- instant events on pause/play/seek + gentle 15s (play) / 30s (pause) heartbeat!
+            local gap = mp.get_property_bool("pause", false) and 30.0 or 15.0
+            if (now - last_sent_ts) >= gap then
+                publish_local_state("hb", false)
+            else
+                sync_user_data()
+            end
+        end
+    end)
 
-    local disp = format_code_display(clean)
-    mp.osd_message("Watch Together GUEST: " .. disp .. "\n(Realtime sync active)", 3.5)
-    msg.info("Watch Together joined as Guest (code=" .. disp .. ")")
-
-    start_guest_stream(session_gen)
-    sync_timer = mp.add_periodic_timer(0.5, function()
-        if role == "guest" and last_host_state then
-            enforce_host_state(false)
+    if sync_timer then sync_timer:kill() end
+    sync_timer = mp.add_periodic_timer(0.30, function()
+        if active and owner_pid ~= my_pid and remote_state then
+            enforce_remote_state(false)
         end
     end)
 end
 
+local function create_room(existing_code)
+    if not get_active_online_url() then
+        mp.osd_message("Watch Together: Play an online stream first", 3.0)
+        return
+    end
+    stop_session(true)
+    local clean = normalize_code(existing_code) or normalize_code(generate_invite_code())
+    active = true
+    my_pid = random_token(8)
+    room_code = clean
+    room_topic = code_to_topic(clean)
+    lamport = 0
+    owner_pid = my_pid
+    sync_user_data()
+
+    local disp = format_code_display(clean)
+    set_clipboard(disp)
+    mp.osd_message("Watch Together ROOM: " .. disp .. "\n(Co-Host mode • Code copied)", 4.5)
+    msg.info("Watch Together room created (code=" .. disp .. ", pid=" .. my_pid .. ")")
+
+    start_push_stream(session_gen)
+    start_room_timers()
+    publish_local_state("start", true)
+end
+
+local function join_room(invite_code)
+    local clean = normalize_code(invite_code)
+    if not clean then
+        mp.osd_message("Invalid invite code (copy room code first)", 2.8)
+        return
+    end
+    stop_session(true)
+    active = true
+    my_pid = random_token(8)
+    room_code = clean
+    room_topic = code_to_topic(clean)
+    lamport = 0
+    owner_pid = nil
+    sync_user_data()
+
+    local disp = format_code_display(clean)
+    mp.osd_message("Watch Together JOINED: " .. disp .. "\n(Co-Host realtime sync active)", 3.5)
+    msg.info("Watch Together joined room (code=" .. disp .. ", pid=" .. my_pid .. ")")
+
+    start_push_stream(session_gen)
+    start_room_timers()
+end
+
 -- ============================================================================
--- Property & Event Observers
+-- Property & Event Observers (Both Co-Hosts Broadcast Any User Action)
 -- ============================================================================
 mp.observe_property("pause", "bool", function()
-    if role == "host" then
-        schedule_host_broadcast("pause")
-    elseif role == "guest" and last_host_state and not applying_remote then
-        local cur = mp.get_property_bool("pause", false)
-        if cur ~= last_host_state.pause then
-            warn_guest_locked()
-            enforce_host_state(false)
-        end
-    end
+    if active then schedule_local_broadcast("pause") end
 end)
 
 mp.observe_property("speed", "number", function()
-    if role == "host" then
-        schedule_host_broadcast("speed")
-    elseif role == "guest" and last_host_state and not applying_remote and not nudge_active then
-        local cur = mp.get_property_number("speed", 1.0) or 1.0
-        if math.abs(cur - last_host_state.speed) >= 0.02 then
-            warn_guest_locked()
-            enforce_host_state(false)
-        end
-    end
+    if active and not nudge_active then schedule_local_broadcast("speed") end
 end)
 
 mp.register_event("seek", function()
-    if role == "host" then
-        schedule_host_broadcast("seek")
-    elseif role == "guest" and last_host_state and not applying_remote then
-        warn_guest_locked()
-        mp.add_timeout(0.05, function() enforce_host_state(true) end)
-    end
+    if active then schedule_local_broadcast("seek") end
 end)
 
 mp.register_event("file-loaded", function()
-    if role == "host" then
-        schedule_host_broadcast("file")
-    elseif role == "guest" and last_host_state then
-        mp.add_timeout(0.4, function() enforce_host_state(true) end)
+    if not active then return end
+    if owner_pid ~= my_pid and remote_state then
+        suppress_events_until = (mp.get_time() or 0) + 0.6
+        mp.add_timeout(0.25, function() enforce_remote_state(true) end)
+    else
+        schedule_local_broadcast("file")
     end
 end)
 
@@ -700,7 +686,7 @@ end)
 -- Script Messages
 -- ============================================================================
 mp.register_script_message("wt-host-start", function(code)
-    start_host(code)
+    create_room(code)
 end)
 
 mp.register_script_message("wt-copy-code", function()
@@ -714,28 +700,36 @@ mp.register_script_message("wt-copy-code", function()
 end)
 
 mp.register_script_message("wt-share-media", function()
-    host_share_current_media()
+    if not active then
+        mp.osd_message("Create or Join a Watch Together room first", 2.5)
+        return
+    end
+    if not get_active_online_url() then
+        mp.osd_message("Only online HTTP/HTTPS streams can be shared", 2.5)
+        return
+    end
+    publish_local_state("media", true)
+    mp.osd_message("Shared current stream & exact timestamp!", 2.2)
 end)
 
 mp.register_script_message("wt-join-clipboard", function()
-    start_guest(get_clipboard())
+    join_room(get_clipboard())
 end)
 
 mp.register_script_message("wt-join-code", function(code)
-    start_guest(code)
+    join_room(code)
 end)
 
 mp.register_script_message("wt-open-shared-media", function()
     if pending_stream_url and pending_stream_url:match("^https?://") then
         local u = pending_stream_url
-        pending_stream_url = nil
-        guest_loaded_url = u
-        sync_user_data()
+        last_loaded_url = u
+        suppress_events_until = (mp.get_time() or 0) + 1.5
         mp.commandv("script-message", "rmn-leave-home-for-wt")
         mp.commandv("loadfile", u, "replace")
-        mp.osd_message("Opening Host stream...", 2.5)
+        mp.osd_message("Opening shared stream...", 2.5)
     else
-        mp.osd_message("No stream shared by Host yet", 2.0)
+        mp.osd_message("No stream shared yet", 2.0)
     end
 end)
 
@@ -745,4 +739,4 @@ end)
 
 load_settings()
 sync_user_data()
-msg.info("watch-together.lua v3.17.0 initialized (relay=" .. relay_url .. ")")
+msg.info("watch-together.lua v3.18.0 initialized (co-host relay=" .. relay_url .. ")")

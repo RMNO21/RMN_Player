@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.17.0",
-  "version_code": 3170,
+  "version": "3.18.1",
+  "version_code": 3181,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Complete Watch Together v3.17.0 overhaul: serialized FIFO host publisher (zero out-of-order commands), unique host session ID, server-clock offset calibration (zero clock skew), persistent curl -N push stream tailed every 100ms, continuous 0.5s guest drift watchdog with buffer awareness & +-4% speed nudge, and live sync status in menu.",
+  "changelog": "Fix silent HTTP 429 drops on ntfy.sh free quota (60 req/300s): tune Co-Host heartbeat to 15s (play) / 30s (pause) while keeping instant pause/play/seek push events, and add automatic 429 backoff retry so commands are never lost.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
