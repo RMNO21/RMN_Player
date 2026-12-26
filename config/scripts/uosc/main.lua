@@ -1264,13 +1264,7 @@ function create_default_menu_items()
 		},
 		{
 			title = t('Watch Together'),
-			hint = (function()
-				local r = get_rmn_str('user-data/rmn/wt-role', 'off')
-				local c = get_rmn_str('user-data/rmn/wt-code', '')
-				if r == 'host' then return 'HOST • ' .. c end
-				if r == 'guest' then return 'GUEST • ' .. c end
-				return t('Off')
-			end)(),
+			hint = get_rmn_str('user-data/rmn/wt-status', t('Off')),
 			icon = 'groups',
 			items = {
 				{title = t('Start Hosting (Create Invite Code)'), icon = 'person_add', value = 'script-message wt-host-start'},
