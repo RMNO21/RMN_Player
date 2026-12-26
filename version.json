@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.8.4",
-  "version_code": 384,
+  "version": "3.8.5",
+  "version_code": 385,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add distinct Next Season button at the bottom of the Playlist menu, load full Season N+1 episodes across DonyayeSerial & Film2Media mirrors, and auto-advance to Next Season on eof-reached (even with keep-open=yes).",
+  "changelog": "Fix: Read user-data/rmn/* with get_property_native() (fixing JSON-quoted strings that broke active highlights in Picture Profile, Audio Profile & Low Battery menus) and add explicit ● / ACTIVE / ON / OFF indicators.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

@@ -959,8 +959,12 @@ end
 
 -- Default menu items (Industrial Minimal Overlay Menu layout)
 function create_default_menu_items()
-	local cur_video_preset = mp.get_property('user-data/rmn/video-preset') or 'oled_punch'
-	local cur_audio_preset = mp.get_property('user-data/rmn/audio-preset') or 'studio'
+	local raw_vp = mp.get_property_native('user-data/rmn/video-preset')
+	local raw_ap = mp.get_property_native('user-data/rmn/audio-preset')
+	local cur_video_preset = (type(raw_vp) == 'string' and raw_vp ~= '') and raw_vp:gsub('^"', ''):gsub('"$', '') or 'oled_punch'
+	local cur_audio_preset = (type(raw_ap) == 'string' and raw_ap ~= '') and raw_ap:gsub('^"', ''):gsub('"$', '') or 'studio'
+	local raw_lb = mp.get_property_native('user-data/rmn/low-battery')
+	local cur_low_battery = (raw_lb == true or raw_lb == 'yes' or raw_lb == '"yes"')
 	local video_preset_labels = {
 		neutral = t('Neutral'),
 		balanced = t('Balanced'),
@@ -976,6 +980,16 @@ function create_default_menu_items()
 	local cur_deband = mp.get_property_bool('deband', false)
 	local cur_deint = mp.get_property_bool('deinterlace', false)
 	local cur_mute = mp.get_property_bool('mute', false)
+	local cur_sub_vis = mp.get_property_bool('sub-visibility', true)
+	local cur_shuffle = mp.get_property_bool('shuffle', false)
+	local cur_shaders = mp.get_property_native('glsl-shaders') or {}
+	local cur_cas = false
+	for _, sh in ipairs(cur_shaders) do
+		if type(sh) == 'string' and sh:lower():find('cas%.glsl') then
+			cur_cas = true
+			break
+		end
+	end
 
 	return {
 		-- 1. Discovery & Quick Open
@@ -995,15 +1009,15 @@ function create_default_menu_items()
 					hint = video_preset_labels[cur_video_preset] or t('OLED Punch'),
 					icon = 'contrast',
 					items = {
-						{title = t('Neutral / Reference'), hint = t('0 / 0 • HDR safe'), value = 'script-message set-video-preset neutral', active = (cur_video_preset == 'neutral')},
-						{title = t('Balanced / Cinema'), hint = t('Contrast +5, Brightness -2'), value = 'script-message set-video-preset balanced', active = (cur_video_preset == 'balanced')},
-						{title = t('OLED Punch (Default)'), hint = t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
+						{title = (cur_video_preset == 'neutral' and '● ' or '') .. t('Neutral / Reference'), hint = (cur_video_preset == 'neutral' and 'ACTIVE • ' or '') .. t('0 / 0 • HDR safe'), value = 'script-message set-video-preset neutral', active = (cur_video_preset == 'neutral')},
+						{title = (cur_video_preset == 'balanced' and '● ' or '') .. t('Balanced / Cinema'), hint = (cur_video_preset == 'balanced' and 'ACTIVE • ' or '') .. t('Contrast +5, Brightness -2'), value = 'script-message set-video-preset balanced', active = (cur_video_preset == 'balanced')},
+						{title = (cur_video_preset == 'oled_punch' and '● ' or '') .. t('OLED Punch (Default)'), hint = (cur_video_preset == 'oled_punch' and 'ACTIVE • ' or '') .. t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
 					},
 				},
 				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
 				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill', separator = true},
 				{title = t('OLED Deband'), hint = cur_deband and 'ON • D' or 'OFF • D', value = 'cycle deband', active = cur_deband},
-				{title = t('CAS Sharpening Shader'), hint = 'P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"'},
+				{title = t('CAS Sharpening Shader'), hint = cur_cas and 'ON • P' or 'OFF • P', value = 'change-list glsl-shaders toggle "~~/shaders/CAS.glsl"', active = cur_cas},
 				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
 				{title = t('Video Tracks'), value = 'script-binding uosc/video'},
 				{title = t('Stream Quality'), value = 'script-binding uosc/stream-quality'},
@@ -1024,14 +1038,14 @@ function create_default_menu_items()
 		},
 		{
 			title = t('Subtitles & Sync'),
-			hint = 'C / V / Z',
+			hint = cur_sub_vis and 'ON • C / V / Z' or 'OFF • C / V / Z',
 			icon = 'subtitles',
 			items = {
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
 				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
 				{title = t('Dual Subtitle (FA + EN)'), hint = 'Alt+D', icon = 'translate', value = 'script-message toggle-dual-subtitles'},
 				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
-				{title = t('Toggle Subtitle Visibility'), hint = 'V', value = 'cycle sub-visibility'},
+				{title = t('Toggle Subtitle Visibility'), hint = cur_sub_vis and 'ON • V' or 'OFF • V', value = 'cycle sub-visibility', active = cur_sub_vis},
 				{title = t('Subtitle Delay (-0.1s)'), hint = 'Z', value = 'add sub-delay -0.1'},
 				{title = t('Subtitle Delay (+0.1s)'), hint = 'Shift+Z', value = 'add sub-delay 0.1'},
 				{title = t('Reset Subtitle Delay'), value = 'set sub-delay 0'},
@@ -1047,9 +1061,9 @@ function create_default_menu_items()
 					hint = audio_preset_labels[cur_audio_preset] or t('Studio Clarity'),
 					icon = 'equalizer',
 					items = {
-						{title = t('Studio Clarity (Default)'), hint = t('EQ + Limiter'), value = 'script-message set-audio-preset studio', active = (cur_audio_preset == 'studio')},
-						{title = t('Neutral / Raw'), hint = t('No processing'), value = 'script-message set-audio-preset neutral', active = (cur_audio_preset == 'neutral')},
-						{title = t('Night Mode (Dialogue Boost)'), hint = t('Compressed dynamics'), value = 'script-message set-audio-preset night', active = (cur_audio_preset == 'night')},
+						{title = (cur_audio_preset == 'studio' and '● ' or '') .. t('Studio Clarity (Default)'), hint = (cur_audio_preset == 'studio' and 'ACTIVE • ' or '') .. t('EQ + Limiter'), value = 'script-message set-audio-preset studio', active = (cur_audio_preset == 'studio')},
+						{title = (cur_audio_preset == 'neutral' and '● ' or '') .. t('Neutral / Raw'), hint = (cur_audio_preset == 'neutral' and 'ACTIVE • ' or '') .. t('No processing'), value = 'script-message set-audio-preset neutral', active = (cur_audio_preset == 'neutral')},
+						{title = (cur_audio_preset == 'night' and '● ' or '') .. t('Night Mode (Dialogue Boost)'), hint = (cur_audio_preset == 'night' and 'ACTIVE • ' or '') .. t('Compressed dynamics'), value = 'script-message set-audio-preset night', active = (cur_audio_preset == 'night')},
 					},
 				},
 				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio', separator = true},
@@ -1080,7 +1094,7 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Cycle Loop (Off / Playlist / Episode)'), hint = 'L', value = 'script-message cycle-loop'},
-				{title = t('Shuffle'), value = 'cycle shuffle', separator = true},
+				{title = t('Shuffle'), hint = cur_shuffle and 'ON' or 'OFF', value = 'cycle shuffle', active = cur_shuffle, separator = true},
 				{title = t('Next'), value = 'script-binding uosc/next'},
 				{title = t('Prev'), value = 'script-binding uosc/prev'},
 				{title = t('First File'), value = 'script-binding uosc/first'},
@@ -1114,7 +1128,7 @@ function create_default_menu_items()
 			hint = 'Shift+U',
 			icon = 'power_settings_new',
 			items = {
-				{title = t('Low Battery Mode'), icon = 'battery_saver', value = 'script-message toggle-low-battery-mode'},
+				{title = t('Low Battery Mode'), hint = cur_low_battery and 'ON' or 'OFF', icon = 'battery_saver', value = 'script-message toggle-low-battery-mode', active = cur_low_battery},
 				{
 					title = t('Sleep Timer'),
 					icon = 'bedtime',

@@ -215,6 +215,7 @@ end
 
 local function set_low_battery_mode(enable)
     state.low_battery_mode = enable and true or false
+    mp.set_property("user-data/rmn/low-battery", state.low_battery_mode and "yes" or "no")
     save_settings()
     apply_low_battery_mode(state.low_battery_mode, true, true)
 end
