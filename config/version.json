@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.6.7",
-  "version_code": 367,
+  "version": "3.6.8",
+  "version_code": 368,
   "release_date": "2026-12-26",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Prevent history resume timestamp from leaking onto newly opened movies (dedicated open-url-load-failover), stop uosc/main.lua from polluting recent-files.json with temp_stream_cache or /tmp files, add 18s TTL + playback-restart reset on failover_in_progress, and skip dead aparatchi host during DS host-swap.",
+  "changelog": "Fix: Add failover_gen generation guard & archive-cancel-failover so switching titles or pressing Home never lets stale async failovers hijack playback, add curl -g (--globoff) for URLs with brackets, add pure-Lua UTF-16 LE/BE Persian subtitle decoding, and purge orphaned .meta.json files in prune_cache().",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

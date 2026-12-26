@@ -166,6 +166,47 @@ local function normalize_persian_chars(s)
     return (s:gsub("\217\138", "\219\140"):gsub("\217\131", "\218\169"))
 end
 
+local function encode_utf8_cp(cp)
+    if cp < 0x80 then
+        return string.char(cp)
+    elseif cp < 0x800 then
+        return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+    elseif cp < 0x10000 then
+        return string.char(
+            0xE0 + math.floor(cp / 4096),
+            0x80 + (math.floor(cp / 64) % 64),
+            0x80 + (cp % 64)
+        )
+    else
+        return string.char(
+            0xF0 + math.floor(cp / 262144),
+            0x80 + (math.floor(cp / 4096) % 64),
+            0x80 + (math.floor(cp / 64) % 64),
+            0x80 + (cp % 64)
+        )
+    end
+end
+
+local function utf16_to_utf8(raw, big_endian)
+    local out = {}
+    local i, len = 3, #raw -- skip 2-byte BOM
+    while i + 1 <= len do
+        local b1, b2 = raw:byte(i, i + 1)
+        local u = big_endian and (b1 * 256 + b2) or (b2 * 256 + b1)
+        i = i + 2
+        if u >= 0xD800 and u <= 0xDBFF and i + 1 <= len then
+            local b3, b4 = raw:byte(i, i + 1)
+            local u2 = big_endian and (b3 * 256 + b4) or (b4 * 256 + b3)
+            if u2 >= 0xDC00 and u2 <= 0xDFFF then
+                i = i + 2
+                u = 0x10000 + (u - 0xD800) * 1024 + (u2 - 0xDC00)
+            end
+        end
+        out[#out + 1] = encode_utf8_cp(u)
+    end
+    return table.concat(out)
+end
+
 local function normalize_persian_srt_file(path)
     local f = io.open(path, "rb")
     if not f then return false end
@@ -174,8 +215,16 @@ local function normalize_persian_srt_file(path)
     if not raw or #raw < 10 then return false end
 
     local changed = false
-    -- Strip UTF-8 BOM if present
-    if raw:sub(1, 3) == "\239\187\191" then
+    -- Handle UTF-16 LE (FF FE) and UTF-16 BE (FE FF) Persian SRTs from Windows Notepad
+    local b1, b2 = raw:byte(1, 2)
+    if b1 == 0xFF and b2 == 0xFE then
+        raw = utf16_to_utf8(raw, false)
+        changed = true
+    elseif b1 == 0xFE and b2 == 0xFF then
+        raw = utf16_to_utf8(raw, true)
+        changed = true
+    elseif raw:sub(1, 3) == "\239\187\191" then
+        -- Strip UTF-8 BOM if present
         raw = raw:sub(4)
         changed = true
     end

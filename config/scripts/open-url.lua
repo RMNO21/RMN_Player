@@ -888,6 +888,7 @@ local function prune_cache(force_clear_all)
 
 	local entries = {}
 	local total_bytes = 0
+	local present_keys = {}
 
 	for _, fn in ipairs(files) do
 		if not fn:match("%.meta%.json$") then
@@ -895,6 +896,7 @@ local function prune_cache(force_clear_all)
 			local info = utils.file_info(fp)
 			if info and info.is_file then
 				local key = fn:match("^([%x]+)%.")
+				if key then present_keys[key] = true end
 				local meta_path = key and (cache_dir .. "/" .. key .. ".meta.json") or nil
 				local meta = meta_path and read_cache_meta(meta_path) or nil
 				local last_access = (meta and tonumber(meta.last_access)) or info.mtime or 0
@@ -912,6 +914,14 @@ local function prune_cache(force_clear_all)
 					protected = protected,
 				})
 			end
+		end
+	end
+
+	-- Purge orphaned .meta.json files whose media file no longer exists
+	for _, fn in ipairs(files) do
+		local mkey = fn:match("^([%x]+)%.meta%.json$")
+		if mkey and not present_keys[mkey] and mkey ~= active_key and mkey ~= dl_key then
+			pcall(os.remove, cache_dir .. "/" .. fn)
 		end
 	end
 
@@ -993,7 +1003,7 @@ local function start_background_cache_download(url, key, data_path, meta_path)
 	local curl_bin = is_win and "curl.exe" or "curl"
 	local args = {
 		curl_bin,
-		"-s", "-f", "-L", "-k",
+		"-g", "-s", "-f", "-L", "-k",
 		"-C", "-",
 		"--retry", "2",
 		"--retry-delay", "1",
@@ -1792,7 +1802,7 @@ local function start_loading_health_probe(url)
 		capture_stdout = true,
 		capture_stderr = true,
 		args = {
-			curl_bin, "-sS", "-I", "-L",
+			curl_bin, "-g", "-sS", "-I", "-L",
 			"--connect-timeout", conn_timeout,
 			"--max-time", max_timeout,
 			"-A", ua,
@@ -1931,7 +1941,7 @@ local function execute_reconnect_probe()
 	local curl_bin = is_win and "curl.exe" or "curl"
 	local args = {
 		curl_bin,
-		"-I", "-L", "-s", "-k",
+		"-g", "-I", "-L", "-s", "-k",
 		"--connect-timeout", "3",
 		"--max-time", "4",
 		"-A", user_agent,
@@ -2914,8 +2924,9 @@ mp.register_script_message("open-url-load", function(...)
 	end
 
 	if url and url ~= "" then
-		-- Fresh user load (Search / Discover / Paste): NEVER steal a previous movie's failover resume timestamp!
+		-- Fresh user load (Search / Discover / Paste): cancel any stale failover and NEVER steal resume timestamp!
 		last_history_resume_pos = nil
+		mp.commandv("script-message", "archive-cancel-failover")
 		play_stream_url(url)
 	end
 end)
@@ -2944,6 +2955,7 @@ end)
 
 mp.register_script_message("open-url-stop-loading", function()
 	stop_loading_monitor()
+	stop_active_cache_download()
 	cancel_auto_reconnect(true)
 	is_loading_stream = false
 	last_history_resume_pos = nil

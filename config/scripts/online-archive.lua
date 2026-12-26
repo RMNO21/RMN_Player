@@ -2361,16 +2361,26 @@ end)
 local failover_attempted_urls = {}
 local failover_in_progress = false
 local failover_started_at = 0
+local failover_gen = 0
+
+local function cancel_active_failover()
+	failover_gen = failover_gen + 1
+	failover_in_progress = false
+end
 
 mp.register_event("playback-restart", function()
-	failover_in_progress = false
+	cancel_active_failover()
+end)
+
+mp.register_script_message("archive-cancel-failover", function()
+	cancel_active_failover()
 end)
 
 mp.register_script_message("archive-play-episode", function(idx_str)
 	local idx = tonumber(idx_str)
 	if not idx or not current_episodes or not current_episodes[idx] then return end
 	failover_attempted_urls = {}
-	failover_in_progress = false
+	cancel_active_failover()
 	mp.commandv("script-message-to", "uosc", "close-menu")
 
 	local ep_sel = current_episodes[idx]
@@ -2409,7 +2419,7 @@ mp.register_script_message("archive-play-url", function(...)
 	local url = table.concat({...}, " ")
 	if url == "" then return end
 	failover_attempted_urls = {}
-	failover_in_progress = false
+	cancel_active_failover()
 	mp.commandv("script-message-to", "uosc", "close-menu")
 	notify_info("⟳ Loading stream...")
 	if url:find("abrtech%.top") or url:find("pebblecdn%.ir") then
@@ -2505,8 +2515,13 @@ local function is_strict_title_match(target_title, cand_title, target_year, cand
 	return false
 end
 
-attempt_cross_provider_failover = function(failed_url)
+attempt_cross_provider_failover = function(failed_url, my_gen)
+	my_gen = my_gen or failover_gen
+	local function is_stale()
+		return my_gen ~= failover_gen
+	end
 	local function failover_exhausted(reason_msg)
+		if is_stale() then return end
 		failover_in_progress = false
 		local final_msg = reason_msg or "Unable to play — unavailable on all sources"
 		mp.commandv("script-message", "open-url-failover-exhausted", final_msg)
@@ -2560,6 +2575,7 @@ attempt_cross_provider_failover = function(failed_url)
 		end
 		local dead_hosts = {}
 		local function probe_i(i)
+			if is_stale() then return end
 			if i > #ordered then
 				on_all_failed()
 				return
@@ -2578,8 +2594,9 @@ attempt_cross_provider_failover = function(failed_url)
 				playback_only = false,
 				capture_stdout = true,
 				capture_stderr = true,
-				args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "3", "--max-time", "5", "-A", USER_AGENT, best.url },
+				args = { curl_bin, "-g", "-sS", "-I", "-L", "--connect-timeout", "3", "--max-time", "5", "-A", USER_AGENT, best.url },
 			}, function(ok, res)
+				if is_stale() then return end
 				local head_ok, code, reason = false, 0, "Connection failed"
 				local transport_err = (not ok) or (not res) or (res.status ~= 0)
 				if not transport_err then
@@ -2835,7 +2852,7 @@ local function get_donyaye_alt_urls(url)
 end
 
 -- Check if a DonyayeSerial host-swap mirror works first before full cross-provider search
-local function try_donyaye_host_failover(failed_url, on_exhausted)
+local function try_donyaye_host_failover(failed_url, my_gen, on_exhausted)
 	local alts = get_donyaye_alt_urls(failed_url)
 	if #alts == 0 then
 		on_exhausted()
@@ -2843,6 +2860,7 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 	end
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local function try_alt(i)
+		if my_gen ~= failover_gen then return end
 		if i > #alts then
 			on_exhausted()
 			return
@@ -2854,8 +2872,9 @@ local function try_donyaye_host_failover(failed_url, on_exhausted)
 			playback_only = false,
 			capture_stdout = true,
 			capture_stderr = true,
-			args = { curl_bin, "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, cand },
+			args = { curl_bin, "-g", "-sS", "-I", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", USER_AGENT, cand },
 		}, function(ok, res)
+			if my_gen ~= failover_gen then return end
 			local head_ok = ok and res and res.status == 0 and parse_last_head_ok(res.stdout)
 			if head_ok then
 				failover_in_progress = false
@@ -2877,11 +2896,14 @@ mp.register_script_message("archive-stream-failed", function(...)
 		msg.debug("Ignoring duplicate archive-stream-failed while failover is active: " .. failed_url)
 		return
 	end
+	failover_gen = failover_gen + 1
+	local my_gen = failover_gen
 	failover_in_progress = true
 	failover_started_at = mp.get_time()
 	failover_attempted_urls[failed_url] = true
-	try_donyaye_host_failover(failed_url, function()
-		attempt_cross_provider_failover(failed_url)
+	try_donyaye_host_failover(failed_url, my_gen, function()
+		if my_gen ~= failover_gen then return end
+		attempt_cross_provider_failover(failed_url, my_gen)
 	end)
 end)
 
