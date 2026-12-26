@@ -149,7 +149,7 @@ def main():
                                     is_chat = False
                                     try:
                                         obj = json.loads(line)
-                                        if isinstance(obj, dict) and obj.get("t") == "chat":
+                                        if isinstance(obj, dict) and obj.get("t") in ("chat", "presence"):
                                             is_chat = True
                                     except Exception:
                                         pass

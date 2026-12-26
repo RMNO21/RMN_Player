@@ -446,8 +446,45 @@ local function clear_safe_typing_keys()
     safe_bindings_active = false
 end
 
+local function send_presence(ev_type)
+    if not outbox_file or not my_pid then return end
+    local payload = {
+        t = "presence",
+        pid = my_pid,
+        ev = ev_type,
+        ts = os.time(),
+    }
+    local ok, body = pcall(utils.format_json, payload)
+    if ok and body then
+        local f = io.open(outbox_file, "a")
+        if f then
+            f:write(body .. "\n")
+            f:close()
+        end
+    end
+end
+
 local function stop_session(silent)
     local was_active = active
+    local leaving_bridge = nil
+    local leaving_out = nil
+    local leaving_in = nil
+    if was_active and outbox_file and not silent then
+        pcall(send_presence, "leave")
+        leaving_bridge = bridge_handle
+        leaving_out = outbox_file
+        leaving_in = inbox_file
+        bridge_handle = nil
+        outbox_file = nil
+        inbox_file = nil
+        mp.add_timeout(0.18, function()
+            if leaving_bridge and mp.abort_async_command then
+                pcall(mp.abort_async_command, leaving_bridge)
+            end
+            if leaving_out then pcall(os.remove, leaving_out) end
+            if leaving_in then pcall(os.remove, leaving_in) end
+        end)
+    end
     session_gen = session_gen + 1
     active = false
     clear_safe_typing_keys()
@@ -718,6 +755,7 @@ local function tail_inbox(my_gen)
                 else
                     set_join_status("waiting", "Connected • Waiting for stream...")
                 end
+                send_presence("join")
             elseif env.event == "rtt" and tonumber(env.rtt) then
                 my_rtt = tonumber(env.rtt)
                 sync_user_data()
@@ -726,6 +764,12 @@ local function tail_inbox(my_gen)
                 if ok2 and type(cmd) == "table" and cmd.pid ~= my_pid then
                     if cmd.t == "chat" and type(cmd.text) == "string" then
                         push_chat_message("Friend", cmd.text)
+                    elseif cmd.t == "presence" then
+                        if cmd.ev == "join" then
+                            push_chat_message("System", "یک نفر جوین شد")
+                        elseif cmd.ev == "leave" then
+                            push_chat_message("System", "یک نفر لفت داد")
+                        end
                     else
                         cmd._rx_time = tonumber(env.time)
                         local b_clk = best_cmd and (tonumber(best_cmd.clk) or 0) or -1
@@ -1016,6 +1060,38 @@ mp.register_script_message("wt-join-clipboard", function()
     end
 end)
 
+local function open_join_menu()
+    local clip = get_clipboard()
+    local clip_valid = (normalize_code(clip) ~= nil)
+    local items = {
+        {
+            title = "Enter Code Manually",
+            hint = "Type or paste",
+            icon = "keyboard",
+            value = "script-message wt-join-prompt",
+        },
+        {
+            title = "Paste from Clipboard",
+            hint = clip_valid and format_code_display(normalize_code(clip)) or "Clipboard empty",
+            icon = "content_paste",
+            value = "script-message wt-join-clipboard",
+        },
+    }
+    local ok, json = pcall(utils.format_json, {
+        type = "rmn-wt-join",
+        title = "Join Watch Together Room",
+        footnote = "Enter an invite code to sync playback",
+        items = items,
+        keep_open = false,
+    })
+    if ok and json then
+        mp.commandv("script-message-to", "uosc", "open-menu", json)
+    else
+        prompt_join_code()
+    end
+end
+
+mp.register_script_message("wt-open-join-menu", open_join_menu)
 mp.register_script_message("wt-join-prompt", prompt_join_code)
 
 mp.register_script_message("wt-join-code", function(code)

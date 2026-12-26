@@ -170,7 +170,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.21.1"
+local app_version = "3.22.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1528,8 +1528,7 @@ render = function(menu_type_override)
     end
     -- Compact Join Room button directly below Open (zero overlap with Battery/Theme)
     draw_button(out, s, "nav_wt_join_btn", 14 * s, ry + 8 * s, rail_w - 28 * s, 30 * s, wt_btn_lbl, wt_primary, function()
-        set_notice("info", "⟳ Joining Watch Together room...", 12)
-        mp.commandv("script-message", "wt-join-clipboard")
+        mp.commandv("script-message", "wt-open-join-menu")
         render()
     end, 10.5)
 

@@ -147,7 +147,7 @@ while ($true) {
               foreach ($ln in ($complete -split "`n")) {
                 $ln = $ln.Trim()
                 if ($ln -ne '') {
-                  $isChat = $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"')
+                  $isChat = $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"') -or $ln.Contains('"t":"presence"') -or $ln.Contains('"t": "presence"')
                   if ($isChat) {
                     $pPkt = Build-Publish $chatTopic $ln $false
                   } else {
