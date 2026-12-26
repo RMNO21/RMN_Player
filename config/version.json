@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.20.2",
-  "version_code": 3202,
+  "version": "3.20.3",
+  "version_code": 3203,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Windows Watch Together black screen on join: rewrite wt_mqtt_bridge.ps1 with explicit TLS 1.2, MemoryStream pure-byte packet encoding (no PowerShell array unwrapping), ssl.Read timeout loop (replaces unreliable TcpClient.Available on SslStream), error logging to inbox, and Windows backslash path normalization.",
+  "changelog": "Fix Watch Together chat red border caused by parsing mpv #AARRGGBB (#FF000000) as 6-digit #RRGGBB (#FF0000); properly decode 8-digit ARGB hex colors + alpha + sub-bold/sub-italic so chat matches subtitles 1-to-1.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

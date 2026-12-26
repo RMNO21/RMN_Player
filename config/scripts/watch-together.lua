@@ -276,14 +276,20 @@ local function ass_esc(s)
     return (tostring(s or ""):gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}"):gsub("[\r\n]+", " "))
 end
 
-local function mpv_color_to_ass(col, fallback)
-    if not col or col == "" then return fallback end
-    local hex = tostring(col):match("#(%x%x%x%x%x%x)")
-    if hex then
-        local r, g, b = hex:sub(1, 2), hex:sub(3, 4), hex:sub(5, 6)
-        return "&H" .. b:upper() .. g:upper() .. r:upper() .. "&"
+local function mpv_color_to_ass(col, fallback, fallback_alpha)
+    if not col or col == "" then return fallback, fallback_alpha end
+    local s = tostring(col)
+    local a_hex, r8, g8, b8 = s:match("#(%x%x)(%x%x)(%x%x)(%x%x)")
+    if a_hex then
+        -- mpv returns #AARRGGBB (AA=FF opaque -> ASS alpha 00)
+        local inv_a = 255 - (tonumber(a_hex, 16) or 255)
+        return "&H" .. b8:upper() .. g8:upper() .. r8:upper() .. "&", string.format("&H%02X&", inv_a)
     end
-    return fallback
+    local r6, g6, b6 = s:match("#(%x%x)(%x%x)(%x%x)")
+    if r6 then
+        return "&H" .. b6:upper() .. g6:upper() .. r6:upper() .. "&", fallback_alpha
+    end
+    return fallback, fallback_alpha
 end
 
 local function render_chat_overlay()
@@ -331,11 +337,13 @@ local function render_chat_overlay()
     local sub_font = mp.get_property("sub-font") or "Vazirmatn"
     local sub_size = (mp.get_property_number("sub-font-size", 38) or 38) * (mp.get_property_number("sub-scale", 1.0) or 1.0)
     local fs = math.max(14, math.floor(sub_size * (oh / 720.0) + 0.5))
-    local sub_col = mpv_color_to_ass(mp.get_property("sub-color"), "&HFFFFFF&")
-    local bord_col = mpv_color_to_ass(mp.get_property("sub-border-color"), "&H000000&")
-    local shad_col = mpv_color_to_ass(mp.get_property("sub-shadow-color"), "&H000000&")
+    local sub_col, sub_a = mpv_color_to_ass(mp.get_property("sub-color"), "&HFFFFFF&", "&H00&")
+    local bord_col, bord_a = mpv_color_to_ass(mp.get_property("sub-border-color"), "&H000000&", "&H00&")
+    local shad_col, shad_a = mpv_color_to_ass(mp.get_property("sub-shadow-color"), "&H000000&", "&H80&")
     local bord_sz = (mp.get_property_number("sub-border-size", 2.8) or 2.8) * (oh / 720.0)
     local shad_sz = (mp.get_property_number("sub-shadow-offset", 0.6) or 0.6) * (oh / 720.0)
+    local is_bold = mp.get_property_bool("sub-bold", false) and 1 or 0
+    local is_italic = mp.get_property_bool("sub-italic", false) and 1 or 0
 
     -- Keep clear of primary (bottom) and secondary (top) subtitles
     local sec_sid = mp.get_property_native("secondary-sid")
@@ -356,8 +364,8 @@ local function render_chat_overlay()
         an, x, y = 3, ow - pad_x, bot_y
     end
 
-    local header = string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord%.2f\\shad%.2f\\1c%s\\3c%s\\4c%s}",
-        an, x, y, sub_font, fs, bord_sz, shad_sz, sub_col, bord_col, shad_col)
+    local header = string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\b%d\\i%d\\bord%.2f\\shad%.2f\\1c%s\\1a%s\\3c%s\\3a%s\\4c%s\\4a%s}",
+        an, x, y, sub_font, fs, is_bold, is_italic, bord_sz, shad_sz, sub_col, sub_a, bord_col, bord_a, shad_col, shad_a)
     chat_overlay.data = header .. table.concat(lines, "\\N")
     chat_overlay:update()
 end
