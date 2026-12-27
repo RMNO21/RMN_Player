@@ -1789,36 +1789,56 @@ local function start_loading_health_probe(url)
 	health_probe_failed_url = nil
 	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1,1) == "\\")
 	local curl_bin = is_win and "curl.exe" or "curl"
+	local null_dev = is_win and "NUL" or "/dev/null"
 	local ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	local in_cooldown = is_host_in_cooldown(url)
-	local conn_timeout = in_cooldown and "2" or "4"
-	local max_timeout = in_cooldown and "3" or "7"
+	local conn_timeout = in_cooldown and "2" or "3"
+	local max_timeout = in_cooldown and "3" or "6"
 	if in_cooldown then
-		msg.info("Host in cooldown; using fast " .. max_timeout .. "s health probe: " .. extract_host(url))
+		msg.info("Host in cooldown; using fast " .. max_timeout .. "s GET probe: " .. extract_host(url))
 	end
+	-- Use a tiny 1KB GET range probe instead of HEAD: some CDNs answer HEAD 200 OK
+	-- while stalling/dropping the actual GET video bytes after a 302 redirect.
 	mp.command_native_async({
 		name = "subprocess",
 		playback_only = false,
 		capture_stdout = true,
 		capture_stderr = true,
 		args = {
-			curl_bin, "-g", "-sS", "-I", "-L",
+			curl_bin, "-g", "-sS", "-L", "-r", "0-1023",
 			"--connect-timeout", conn_timeout,
 			"--max-time", max_timeout,
 			"-A", ua,
+			"-o", null_dev,
+			"-w", "%{http_code}|%{content_type}|%{size_download}",
 			url,
 		},
 	}, function(ok, res)
 		if my_gen ~= health_probe_gen or is_shutting_down or playback_started_this_load then return end
 		if current_stream.url ~= url then return end
-		local head_ok, code, _, _, head_reason = false, 0, "", nil, "Connection failed"
-		if ok and res and res.status == 0 then
-			head_ok, code, _, _, head_reason = parse_last_head_response(res.stdout)
+		local probe_ok, code, ct, dl_size, detail = false, 0, "", 0, "Connection failed"
+		if ok and res and res.stdout then
+			local c_s, ct_s, sz_s = res.stdout:match("^(%d+)|([^|]*)|(%d+)")
+			code = tonumber(c_s) or 0
+			ct = (ct_s or ""):lower()
+			dl_size = tonumber(sz_s) or 0
+			if res.status == 0 and (code == 200 or code == 206) and dl_size > 0 and not ct:find("text/html", 1, true) then
+				probe_ok = true
+			elseif ct:find("text/html", 1, true) and code ~= 302 and code ~= 301 then
+				detail = "Server returned HTML error page (HTTP " .. tostring(code) .. ")"
+			elseif code == 404 or code == 410 then
+				detail = "File not found (HTTP " .. tostring(code) .. ")"
+			elseif code == 403 then
+				detail = "Access denied (HTTP 403)"
+			elseif code >= 500 then
+				detail = "Server error (HTTP " .. tostring(code) .. ")"
+			else
+				detail = "No media bytes received (HTTP " .. tostring(code) .. ")"
+			end
 		end
-		if not head_ok then
+		if not probe_ok then
 			local err_s = (res and res.stderr or "")
 			local err_low = err_s:lower()
-			local detail = head_reason
 			if not ok or not res or res.status ~= 0 then
 				if err_low:find("no alternative certificate subject name", 1, true) or err_low:find("ssl", 1, true) or err_low:find("certificate", 1, true) then
 					detail = "TLS certificate mismatch"
@@ -1831,12 +1851,13 @@ local function start_loading_health_probe(url)
 				end
 			end
 			local buf_pct = mp.get_property_number("buffering-progress", 0)
+			local speed = mp.get_property_number("cache-speed", 0)
 			-- Do not abort a stream that is actively buffering valid data on a mere curl timeout
-			if buf_pct > 0 and code == 0 then return end
+			if (buf_pct > 0 or speed > 2048) and code == 0 then return end
 			record_host_failure(url)
 			health_probe_failed_url = url
 			last_probe_was_soft_timeout = (code == 0 and not detail:find("DNS", 1, true) and not detail:find("TLS", 1, true))
-			msg.warn(string.format("Fast health probe failed for %s (%s, soft=%s) — triggering silent mirror failover!", url, detail, tostring(last_probe_was_soft_timeout)))
+			msg.warn(string.format("Fast GET health probe failed for %s (%s, soft=%s) — triggering silent mirror failover!", url, detail, tostring(last_probe_was_soft_timeout)))
 			mp.commandv("script-message", "rmn-home-notice", "info", "⟳ Loading stream...")
 			local save_pos = pending_resume_pos or current_stream.pos
 			if save_pos and save_pos >= 5 then
@@ -2626,9 +2647,7 @@ mp.add_periodic_timer(2.0, function()
 		local speed = mp.get_property_number("cache-speed", 0)
 		local time_pos = mp.get_property_number("time-pos", nil)
 		local still_opening = is_loading_stream or (time_pos == nil)
-		-- Slow TLS CDNs (e.g. abrtech -> pebblecdn) need 3x handshakes during MKV open;
-		-- allow 35s before timing out initial open so we don't kill a valid connection in a loop.
-		local stall_limit = still_opening and 35 or 15
+		local stall_limit = still_opening and 12 or 10
 
 		if not cache_stall_start then
 			cache_stall_start = mp.get_time()
