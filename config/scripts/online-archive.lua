@@ -1411,7 +1411,7 @@ local function update_search_menu(query)
 							if type(row) == "table" and row.url and row.title then
 								local sub = (row.subtype == "series") and "series" or "post"
 								local ct, yr = extract_display_title(row.title)
-								local dk = sub .. "|" .. normalize_text(ct)
+								local dk = sub .. "|" .. normalize_text(ct) .. "|" .. tostring(yr or 0)
 								if ct ~= "" and not seen_t[dk] then
 									seen_t[dk] = true
 									f2m_list[#f2m_list + 1] = {

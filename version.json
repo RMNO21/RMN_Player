@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.0",
-  "version_code": 3230,
+  "version": "3.23.1",
+  "version_code": 3231,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add Watch Together end-to-end encryption (SHA-256 + HMAC-SHA256 CTR via wt_crypto.lua), clear RETAIN on leave, fix guest film-switch broadcast, and add local private Saved Friends one-click rooms.",
+  "changelog": "Fix: Include release year in online search deduplication key so same-title movies from different years (e.g. The Wailing 2016 & 2024) are both shown.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
