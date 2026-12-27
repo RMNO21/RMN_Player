@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.1",
-  "version_code": 3231,
+  "version": "3.23.2",
+  "version_code": 3232,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Include release year in online search deduplication key so same-title movies from different years (e.g. The Wailing 2016 & 2024) are both shown.",
+  "changelog": "Fix: Include release year in build_search_items() and fetch_f2m_search() deduplication keys so same-title movies from different years (The Wailing 2016 & 2024) are never hidden.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

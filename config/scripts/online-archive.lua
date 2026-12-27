@@ -1183,7 +1183,7 @@ local function build_search_items(query, extra_online)
 				if entry.fa_title and entry.fa_title ~= "" and entry.fa_title ~= entry.title then
 					hint_parts[#hint_parts + 1] = entry.fa_title
 				end
-				local nk = entry.type .. "|" .. normalize_text(entry.title)
+				local nk = entry.type .. "|" .. normalize_text(entry.title) .. "|" .. tostring(entry.year or 0)
 				seen[nk] = true
 				-- Compute comparable relevance score (preserves local search ranking order)
 				local base_score = score_online_title(trimmed, entry.title)
@@ -1210,7 +1210,7 @@ local function build_search_items(query, extra_online)
 				local clean_t = r.clean_title or r.display_title or ""
 				local yr = tonumber(r.year) or 0
 				local norm_r = normalize_text(clean_t)
-				local dk = r_type .. "|" .. norm_r
+				local dk = r_type .. "|" .. norm_r .. "|" .. tostring(yr or 0)
 				if norm_r ~= "" and not seen[dk] then
 					seen[dk] = true
 					local title_str = (yr > 0) and string.format("%s (%d)", clean_t, yr) or clean_t
@@ -2035,12 +2035,12 @@ fetch_f2m_search = function(query, force_open)
 					for _, row in ipairs(data) do
 						if type(row) == "table" and row.url and row.title then
 							local sub = (row.subtype == "series") and "series" or "post"
-							local clean_t = clean_f2m_title(row.title)
-							local dedup = sub .. "|" .. normalize_text(clean_t)
+							local ct, yr = extract_display_title(row.title)
+							local dedup = sub .. "|" .. normalize_text(ct) .. "|" .. tostring(yr or 0)
 							if not seen_titles[dedup] then
 								seen_titles[dedup] = true
 								out[#out + 1] = {
-									display_title = clean_t,
+									display_title = (yr > 0) and string.format("%s (%d)", ct, yr) or ct,
 									url = row.url,
 									subtype = sub,
 								}
