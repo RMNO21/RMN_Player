@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.5",
-  "version_code": 3235,
+  "version": "3.23.6",
+  "version_code": 3236,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Fall back to Film2Media alternate qualities/versions when DonyayeSerial is blocked on the user's ISP, and stop blacklisting an entire CDN host on a single-file timeout.",
+  "changelog": "Fix critical failover bug: strip trailing (YYYY) from Film2Media ctx.title into ctx.year inside record_play_ctx() and is_strict_title_match() so cross-provider & alternate-quality failover matches every movie properly.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

@@ -354,11 +354,19 @@ local function pick_best_matching_link(links, target_q, target_audio, is_series,
 end
 
 local function record_play_ctx(provider, title, year, is_series, season, episode, url, filename)
+	local clean_t = tostring(title or "")
+	local yr = tonumber(year) or 0
+	local y_in_t = clean_t:match("%s*%((%d%d%d%d)%)%s*$")
+	if y_in_t then
+		if yr == 0 then yr = tonumber(y_in_t) or 0 end
+		clean_t = clean_t:gsub("%s*%(%d%d%d%d%)%s*$", "")
+	end
+	clean_t = clean_t:match("^%s*(.-)%s*$") or ""
 	local q, audio = extract_quality_audio((filename or "") .. " " .. (url or ""))
 	last_play_ctx = {
 		provider = provider,
-		title = title or "",
-		year = tonumber(year) or 0,
+		title = clean_t,
+		year = yr,
 		is_series = is_series == true,
 		season = tonumber(season),
 		episode = tonumber(episode),
@@ -2499,12 +2507,24 @@ local function canonicalize_spelling(norm_s)
 end
 
 local function is_strict_title_match(target_title, cand_title, target_year, cand_year)
-	local nt = canonicalize_spelling(normalize_text(target_title or ""))
-	local nc = canonicalize_spelling(normalize_text(cand_title or ""))
-	if nt == "" or nc == "" then return false end
-	-- Reject clear year mismatches when both years are known
+	local t_raw = tostring(target_title or "")
+	local c_raw = tostring(cand_title or "")
 	local ty = tonumber(target_year) or 0
 	local cy = tonumber(cand_year) or 0
+	local t_y = t_raw:match("%s*%((%d%d%d%d)%)%s*$")
+	if t_y then
+		if ty == 0 then ty = tonumber(t_y) or 0 end
+		t_raw = t_raw:gsub("%s*%(%d%d%d%d%)%s*$", "")
+	end
+	local c_y = c_raw:match("%s*%((%d%d%d%d)%)%s*$")
+	if c_y then
+		if cy == 0 then cy = tonumber(c_y) or 0 end
+		c_raw = c_raw:gsub("%s*%(%d%d%d%d%)%s*$", "")
+	end
+	local nt = canonicalize_spelling(normalize_text(t_raw))
+	local nc = canonicalize_spelling(normalize_text(c_raw))
+	if nt == "" or nc == "" then return false end
+	-- Reject clear year mismatches when both years are known
 	if ty > 1900 and cy > 1900 and math.abs(ty - cy) > 1 then
 		return false
 	end
