@@ -2543,7 +2543,7 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 	local function failover_exhausted(reason_msg)
 		if is_stale() then return end
 		failover_in_progress = false
-		local final_msg = reason_msg or "Unable to play — unavailable on all sources"
+		local final_msg = reason_msg or string.format('Unable to play "%s" — no working quality or mirror found', tostring(ctx.title or "stream"))
 		mp.commandv("script-message", "open-url-failover-exhausted", final_msg)
 	end
 
@@ -2645,7 +2645,21 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 					ctx.url = best.url
 					ctx.provider = provider_tag
 					msg.info(string.format("Silent failover succeeded (%s verified HTTP %d): %s (%s • %s, exact=%s)", provider_tag, code, tostring(ctx.title), tostring(best.quality), tostring(best.audio), tostring(entry_c.exact_q)))
-					notify_info("⟳ Loading stream...")
+					local want_q = tostring(ctx.quality or "")
+					local got_q = tostring(best.quality or "")
+					local got_a = tostring(best.audio or "")
+					local qa_parts = {}
+					if got_q ~= "" then qa_parts[#qa_parts + 1] = got_q end
+					if got_a ~= "" then qa_parts[#qa_parts + 1] = got_a end
+					local qa_str = (#qa_parts > 0) and table.concat(qa_parts, " • ") or "backup stream"
+					local switch_msg
+					if not entry_c.exact_q and want_q ~= "" and got_q ~= "" and want_q:lower() ~= got_q:lower() then
+						switch_msg = string.format("Switched to %s (%s unavailable)", qa_str, want_q)
+					else
+						switch_msg = string.format("Playing %s (backup mirror)", qa_str)
+					end
+					mp.commandv("script-message", "rmn-home-notice", "info", switch_msg)
+					mp.osd_message(switch_msg, 4.5)
 					mp.commandv("script-message", "open-url-load-failover", best.url)
 					return
 				end

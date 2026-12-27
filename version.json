@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.6",
-  "version_code": 3236,
+  "version": "3.23.7",
+  "version_code": 3237,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix critical failover bug: strip trailing (YYYY) from Film2Media ctx.title into ctx.year inside record_play_ctx() and is_strict_title_match() so cross-provider & alternate-quality failover matches every movie properly.",
+  "changelog": "Improve failover UX: clearly report which quality/version actually started playing (e.g. 'Switched to 720p • SoftSub (1080p unavailable)' or 'Playing 1080p • SoftSub (backup mirror)') and clear any stale warning.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
