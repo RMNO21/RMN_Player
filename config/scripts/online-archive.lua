@@ -2630,7 +2630,12 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 					return
 				end
 				if transport_err and cand_host ~= "" then
-					dead_hosts[cand_host] = true
+					local el = (res and res.stderr or ""):lower()
+					-- Only blacklist the whole host on DNS/TLS failure; a single file timeout
+					-- must NOT skip working alternate qualities (e.g. 720p when 1080p stalls).
+					if el:find("could not resolve host", 1, true) or el:find("certificate", 1, true) or el:find("ssl", 1, true) then
+						dead_hosts[cand_host] = true
+					end
 				end
 				msg.warn(string.format("Failover candidate rejected (%s) [%s]: %s", tostring(reason), provider_tag, tostring(best.url)))
 				probe_i(i + 1)
@@ -2835,11 +2840,77 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 		return
 	end
 
-	-- Film2Media -> DonyayeSerial silent failover (local catalog lookup, with quality & episode matching + live verification)
+	-- Film2Media -> DonyayeSerial -> Film2Media alternate qualities/versions failover
 	if ctx.provider == "film2media" and not ctx.tried_donyaye then
 		ctx.tried_donyaye = true
 		ctx.tried_donyaye_alts = true
-		try_donyaye_catalog_failover(failover_exhausted)
+		try_donyaye_catalog_failover(function(ds_reason)
+			if is_stale() then return end
+			if not ctx.tried_f2m_alts then
+				ctx.tried_f2m_alts = true
+				msg.info("Primary archive unavailable; trying alternate qualities/versions on Film2Media for " .. tostring(ctx.title))
+				local q_text = ctx.title .. ((ctx.year and ctx.year > 1900) and (" " .. tostring(ctx.year)) or "")
+				local encoded = url_encode(q_text)
+				local function try_f2m_alt(idx)
+					if is_stale() then return end
+					if idx > #f2m_mirrors then
+						failover_exhausted(ds_reason or "Stream link is broken or unavailable on all sources")
+						return
+					end
+					local api_url = f2m_mirrors[idx] .. "/wp-json/wp/v2/search?search=" .. encoded .. "&per_page=8"
+					mp.command_native_async({
+						name = "subprocess",
+						playback_only = false,
+						capture_stdout = true,
+						capture_stderr = true,
+						args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "6", "--max-time", "10", "-A", USER_AGENT, api_url },
+					}, function(ok, res)
+						if is_stale() then return end
+						if not ok or not res or res.status ~= 0 or not res.stdout or res.stdout:sub(1, 1) ~= "[" then
+							try_f2m_alt(idx + 1); return
+						end
+						local pok, data = pcall(utils.parse_json, res.stdout)
+						if not pok or type(data) ~= "table" then try_f2m_alt(idx + 1); return end
+						local chosen = nil
+						for _, row in ipairs(data) do
+							if type(row) == "table" and row.url and row.title then
+								if (row.subtype == "series") == ctx.is_series then
+									local ct, cy = extract_display_title(row.title)
+									if is_strict_title_match(ctx.title, ct, ctx.year, cy) then
+										chosen = row; break
+									end
+								end
+							end
+						end
+						if not chosen then
+							failover_exhausted(ds_reason or "Stream link unavailable for " .. tostring(ctx.title))
+							return
+						end
+						mp.command_native_async({
+							name = "subprocess",
+							playback_only = false,
+							capture_stdout = true,
+							capture_stderr = true,
+							args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "7", "--max-time", "12", "-A", USER_AGENT, chosen.url },
+						}, function(ok2, res2)
+							if is_stale() then return end
+							if not ok2 or not res2 or res2.status ~= 0 or not res2.stdout then
+								failover_exhausted(ds_reason or "Stream link is broken or unavailable on all sources")
+								return
+							end
+							local links = parse_f2m_media_links(res2.stdout)
+							local ordered = rank_candidates(links, ctx.quality, ctx.audio, ctx.is_series, ctx.season, ctx.episode, 6)
+							probe_and_play_candidates(ordered, "film2media", function()
+								failover_exhausted(ds_reason or "Stream link is broken or unavailable on all sources")
+							end)
+						end)
+					end)
+				end
+				try_f2m_alt(1)
+			else
+				failover_exhausted(ds_reason)
+			end
+		end)
 		return
 	end
 
