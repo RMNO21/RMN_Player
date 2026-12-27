@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "RMN_Player: OLED-Tuned Custom MPV Media Player with Dynamic Ambilight Glow"
+message: "If you use or reference RMN_Player in your work, please cite it using the metadata below."
+type: software
+authors:
+  - given-names: Raman
+    family-names: Tondro
+    alias: RMNO21
+    email: tondroraman83@gmail.com
+    orcid: "https://orcid.org/0009-0008-3052-1874"
+    affiliation: "Shiraz University"
+repository-code: "https://github.com/RMNO21/RMN_Player"
+url: "https://rmno21.github.io/projects/rmn-player.html"
+license: GPL-3.0
+keywords:
+  - mpv
+  - oled
+  - ambilight
+  - media-player
+  - lua
+  - glsl
+  - ffmpeg
