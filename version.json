@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.7",
-  "version_code": 3237,
+  "version": "3.24.0",
+  "version_code": 3240,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Improve failover UX: clearly report which quality/version actually started playing (e.g. 'Switched to 720p • SoftSub (1080p unavailable)' or 'Playing 1080p • SoftSub (backup mirror)') and clear any stale warning.",
+  "changelog": "Remove bundled third-party streaming URLs from the public repository, preserve existing local archive-sources.json on all updates, add Import Archive Sources file picker, and display contact link (https://t.me/RMNT21) when no source is configured.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

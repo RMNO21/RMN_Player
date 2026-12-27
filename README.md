@@ -75,6 +75,16 @@ curl -fsSL https://raw.githubusercontent.com/RMNO21/RMN_Player/main/install.sh |
 
 ---
 
+## Custom Archive Sources & Disclaimer
+
+RMN-Player is a general-purpose open-source media player built on `mpv`. It does **not** host, provide, bundle, or endorse any copyrighted media or third-party streaming sources.
+
+- **Existing users:** Updating **never deletes or overwrites** your existing local `archive-sources.json` or cache.
+- **Import local sources:** Use **`Stream & Cache` → `Import Archive Sources`** inside the app to select your own `archive-sources.json` file (see `config/archive-sources.example.json` for the schema).
+- **No source? More info:** [https://t.me/RMNT21](https://t.me/RMNT21)
+
+---
+
 ## Screenshots
 
 | Home Dashboard | Unified Online Archive Search | Overlay Menu |

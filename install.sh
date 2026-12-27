@@ -211,10 +211,12 @@ if [ -d "$PACKAGE_CONFIG" ]; then
         write_status "Copied script-modules" "Info"
     fi
 
-    # Multi-source archive mirrors config
-    if [ -f "$PACKAGE_CONFIG/archive-sources.json" ]; then
-        cp -f "$PACKAGE_CONFIG/archive-sources.json" "$CONFIG_DIR/archive-sources.json"
-        write_status "Copied archive-sources.json" "Info"
+    # Multi-source archive mirrors config (never overwrite an existing local user config!)
+    if [ -f "$PACKAGE_CONFIG/archive-sources.json" ] && [ ! -f "$CONFIG_DIR/archive-sources.json" ]; then
+        cp "$PACKAGE_CONFIG/archive-sources.json" "$CONFIG_DIR/archive-sources.json"
+        write_status "Seeded empty archive-sources.json" "Info"
+    elif [ -f "$CONFIG_DIR/archive-sources.json" ]; then
+        write_status "Preserved existing local archive-sources.json" "Info"
     fi
 
     # Updater script

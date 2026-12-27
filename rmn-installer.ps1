@@ -127,6 +127,11 @@ function Install-ConfigFiles {
             $src = Join-Path $PackageConfigDir $file
             if (Test-Path -LiteralPath $src) {
                 try {
+                    $dst = Join-Path $ConfigDir $file
+                    if ($file -eq "archive-sources.json" -and (Test-Path -LiteralPath $dst)) {
+                        Write-Status "Preserved existing local archive-sources.json" "Info"
+                        continue
+                    }
                     Copy-Item -LiteralPath $src -Destination $ConfigDir -Force
                     Write-Status "Copied $file" "Info"
                 } catch {

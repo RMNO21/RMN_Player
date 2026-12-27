@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "note": "Example local source configuration. Import as archive-sources.json via Stream & Cache -> Import Archive Sources.",
+  "donyayeserial_mirrors": [
+    "https://example.com/catalog/index.js"
+  ],
+  "donyayeserial_web_mirrors": [
+    "https://example.com"
+  ],
+  "film2media_mirrors": [
+    "https://example.org"
+  ]
+}

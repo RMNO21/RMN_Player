@@ -1249,6 +1249,7 @@ function create_default_menu_items()
 			icon = 'cached',
 			items = {
 				{title = t('Open URL / Stream Online'), hint = 'U', value = 'script-message open-url-menu'},
+				{title = t('Import Archive Sources'), hint = 'archive-sources.json', icon = 'folder_open', value = 'script-message archive-import-sources'},
 				{title = t('Reconnect Stream'), hint = '^R', value = 'script-message stream-reconnect', separator = true},
 				{
 					title = t('Stream Cache Mode'),

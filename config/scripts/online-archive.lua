@@ -25,22 +25,9 @@ end
 -- ============================================================================
 -- Configuration & Paths (Multi-Source Mirrors)
 -- ============================================================================
-local DEFAULT_DONYAYE_MIRRORS = {
-	"https://dls6.fardadkhodro-host.top/DonyayeSerial/10_thous.js",
-	"https://dls6.farsi-servicesapi.icu/DonyayeSerial/10_thous.js",
-	"https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.js",
-}
-local DONYAYE_MEDIA_HOSTS = {
-	"farsi-servicesapi.icu",
-	"fardadkhodro-host.top",
-	"aparatchi-dlcenter.top",
-	"digi-kala-center-vip.top",
-}
-local DEFAULT_F2M_MIRRORS = {
-	"https://www.myfilm2mx.top",
-	"https://www.novigrad.top",
-	"https://www.f2medx.top",
-}
+local DEFAULT_DONYAYE_MIRRORS = {}
+local DONYAYE_MEDIA_HOSTS = {}
+local DEFAULT_F2M_MIRRORS = {}
 local ARCHIVE_TTL_SEC = 86400 -- 24 hours
 local MAX_RESULTS = 40
 local USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -62,43 +49,66 @@ local archive_dir = config_dir .. "/archive_cache"
 local archive_file = archive_dir .. "/10_thous.js"
 local archive_tmp = archive_dir .. "/10_thous.js.tmp"
 local sources_file = config_dir .. "/archive-sources.json"
+local alt_sources_file = config_dir .. "/sources.json"
+
+local function extract_root_domain(url)
+	local host = tostring(url or ""):match("^https?://([^/:?#]+)")
+	if not host then return nil end
+	host = host:lower():gsub("^www%.", "")
+	local p1 = host:match("([^%.]+%.[^%.]+)$")
+	return p1 or host
+end
 
 local function load_archive_sources()
 	local d_mirrors = {}
-	for _, u in ipairs(DEFAULT_DONYAYE_MIRRORS) do d_mirrors[#d_mirrors + 1] = u end
 	local f_mirrors = {}
-	for _, u in ipairs(DEFAULT_F2M_MIRRORS) do f_mirrors[#f_mirrors + 1] = u end
+	local hosts_seen = {}
+	local hosts = {}
 
-	local f = io.open(sources_file, "r")
-	if f then
+	local function add_host(u)
+		local rd = extract_root_domain(u)
+		if rd and rd ~= "" and not hosts_seen[rd] then
+			hosts_seen[rd] = true
+			hosts[#hosts + 1] = rd
+		end
+	end
+
+	local function read_from(path)
+		local f = io.open(path, "r")
+		if not f then return false end
 		local raw = f:read("*a")
 		f:close()
 		local ok, data = pcall(utils.parse_json, raw)
-		if ok and type(data) == "table" then
-			if type(data.donyayeserial_mirrors) == "table" and #data.donyayeserial_mirrors > 0 then
-				d_mirrors = {}
-				for _, u in ipairs(data.donyayeserial_mirrors) do
-					if type(u) == "string" and u:match("^https?://") then d_mirrors[#d_mirrors + 1] = u end
-				end
-			end
-			if type(data.film2media_mirrors) == "table" and #data.film2media_mirrors > 0 then
-				f_mirrors = {}
-				for _, u in ipairs(data.film2media_mirrors) do
-					if type(u) == "string" and u:match("^https?://") then f_mirrors[#f_mirrors + 1] = (u:gsub("/+$", "")) end
+		if not ok or type(data) ~= "table" then return false end
+		local found = false
+		if type(data.donyayeserial_mirrors) == "table" and #data.donyayeserial_mirrors > 0 then
+			for _, u in ipairs(data.donyayeserial_mirrors) do
+				if type(u) == "string" and u:match("^https?://") then
+					d_mirrors[#d_mirrors + 1] = u
+					add_host(u)
+					found = true
 				end
 			end
 		end
+		if type(data.film2media_mirrors) == "table" and #data.film2media_mirrors > 0 then
+			for _, u in ipairs(data.film2media_mirrors) do
+				if type(u) == "string" and u:match("^https?://") then
+					f_mirrors[#f_mirrors + 1] = (u:gsub("/+$", ""))
+					found = true
+				end
+			end
+		end
+		return found
 	end
-	if #d_mirrors == 0 then d_mirrors = DEFAULT_DONYAYE_MIRRORS end
-	if #f_mirrors == 0 then f_mirrors = DEFAULT_F2M_MIRRORS end
+
+	if not read_from(sources_file) then
+		read_from(alt_sources_file)
+	end
+	DONYAYE_MEDIA_HOSTS = hosts
 	return d_mirrors, f_mirrors
 end
 
 local donyaye_mirrors, f2m_mirrors = load_archive_sources()
-local REMOTE_SOURCES_URLS = {
-	"https://raw.githubusercontent.com/RMNO21/RMN_Player/main/config/archive-sources.json",
-	"https://cdn.jsdelivr.net/gh/RMNO21/RMN_Player@main/config/archive-sources.json",
-}
 local last_remote_sources_fetch = 0
 local search_type_filter = "all" -- "all" | "movie" | "series"
 
@@ -159,47 +169,10 @@ local function parse_last_head_ok(raw_headers)
 end
 
 local function refresh_remote_archive_sources(on_done)
-	local now = os.time()
-	if (now - last_remote_sources_fetch) < 21600 then
-		if on_done then on_done(false) end
-		return
-	end
-	last_remote_sources_fetch = now
-	local curl_bin = (mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\") and "curl.exe" or "curl"
-	local function try_src(idx)
-		if idx > #REMOTE_SOURCES_URLS then
-			if on_done then on_done(false) end
-			return
-		end
-		local url = REMOTE_SOURCES_URLS[idx]
-		mp.command_native_async({
-			name = "subprocess",
-			playback_only = false,
-			capture_stdout = true,
-			capture_stderr = false,
-			args = { curl_bin, "-s", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
-		}, function(ok, res)
-			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
-				local pok, data = pcall(utils.parse_json, res.stdout)
-				if pok and type(data) == "table" and (type(data.donyayeserial_mirrors) == "table" or type(data.film2media_mirrors) == "table") then
-					local tmp_s = sources_file .. ".tmp"
-					local f = io.open(tmp_s, "w")
-					if f then
-						f:write(res.stdout)
-						f:flush()
-						f:close()
-						safe_replace_file(tmp_s, sources_file)
-					end
-					donyaye_mirrors, f2m_mirrors = load_archive_sources()
-					msg.info("Updated archive-sources.json from " .. url)
-					if on_done then on_done(true) end
-					return
-				end
-			end
-			try_src(idx + 1)
-		end)
-	end
-	try_src(1)
+	-- Never overwrite or delete an existing user's local archive-sources.json from remote GitHub.
+	-- Reload strictly from local disk (archive-sources.json / sources.json).
+	donyaye_mirrors, f2m_mirrors = load_archive_sources()
+	if on_done then on_done(#donyaye_mirrors > 0 or #f2m_mirrors > 0) end
 end
 
 local function classify_curl_error(status, stderr_text)
@@ -1735,7 +1708,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		if sub and host and rest then
 			local hl = host:lower()
 			for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
-				if h ~= hl and h ~= "digi-kala-center-vip.top" and h ~= "aparatchi-dlcenter.top" then
+				if h ~= hl then
 					cand_bases[#cand_bases + 1] = sub .. h .. rest
 				end
 			end
@@ -1841,7 +1814,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 end
 
 -- ============================================================================
--- Provider 2: Film2Media Live Search & Streaming (f2medx.top / myfilm2mx.top)
+-- Provider 2: Live Web Search & Streaming (configured via local archive-sources.json)
 -- ============================================================================
 clean_f2m_title = function(raw)
 	local t = decode_html_entities(raw or "")
@@ -2246,7 +2219,108 @@ end
 -- ============================================================================
 -- Script Message Registrations
 -- ============================================================================
+local function open_no_sources_menu()
+	local ok, json = pcall(utils.format_json, {
+		type = "online-archive-no-sources",
+		title = "No Source Configured",
+		footnote = "Text https://t.me/RMNT21 for more info & sources",
+		items = {
+			{
+				title = "No source — text t.me/RMNT21 for sources",
+				hint = "Telegram",
+				icon = "info",
+				muted = true,
+				selectable = false,
+			},
+			{
+				title = "Import archive-sources.json",
+				hint = "Select existing local file",
+				icon = "folder_open",
+				value = "script-message archive-import-sources",
+				separator = true,
+			},
+			{
+				title = "Existing local configs are never deleted",
+				muted = true,
+				italic = true,
+				selectable = false,
+			},
+		},
+		keep_open = false,
+	})
+	if ok and json then
+		mp.commandv("script-message-to", "uosc", "open-menu", json)
+	end
+end
+
+mp.register_script_message("archive-import-sources", function()
+	local is_win = (mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\")
+	local args
+	if is_win then
+		local ps = [[
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = "Select archive-sources.json"
+$dlg.Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*"
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }
+]]
+		args = { "powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps }
+	else
+		local has_zenity = os.execute("command -v zenity >/dev/null 2>&1") == 0 or os.execute("command -v zenity >/dev/null 2>&1") == true
+		if has_zenity then
+			args = { "zenity", "--file-selection", "--title=Select archive-sources.json", "--file-filter=JSON files (*.json) | *.json" }
+		else
+			args = { "kdialog", "--getopenfilename", os.getenv("HOME") or ".", "*.json | JSON files" }
+		end
+	end
+	mp.command_native_async({
+		name = "subprocess",
+		playback_only = false,
+		capture_stdout = true,
+		capture_stderr = false,
+		args = args,
+	}, function(ok, res)
+		if not ok or not res or res.status ~= 0 or not res.stdout then return end
+		local picked = (res.stdout:gsub("[\r\n]+$", "")):match("^%s*(.-)%s*$") or ""
+		if picked == "" then return end
+		local sf = io.open(picked, "r")
+		if not sf then
+			notify_warn("Could not read selected file")
+			return
+		end
+		local raw = sf:read("*a")
+		sf:close()
+		local pok, data = pcall(utils.parse_json, raw or "")
+		if not pok or type(data) ~= "table" or (type(data.donyayeserial_mirrors) ~= "table" and type(data.film2media_mirrors) ~= "table") then
+			notify_warn("Invalid sources JSON. Text https://t.me/RMNT21 for help")
+			return
+		end
+		local tmp_s = sources_file .. ".tmp"
+		local df = io.open(tmp_s, "w")
+		if df then
+			df:write(raw)
+			df:flush()
+			df:close()
+			safe_replace_file(tmp_s, sources_file)
+			donyaye_mirrors, f2m_mirrors = load_archive_sources()
+			archive_failed_session = false
+			online_failed_session = false
+			notify_info("Archive sources imported successfully!")
+			if #donyaye_mirrors > 0 and #catalog == 0 and not is_downloading then
+				download_archive(nil, false)
+			end
+			if #f2m_mirrors > 0 then
+				fetch_discover_feeds(true, function() end)
+			end
+		end
+	end)
+end)
+
 mp.register_script_message("archive-search", function()
+	if #donyaye_mirrors == 0 and #f2m_mirrors == 0 and #catalog == 0 then
+		open_no_sources_menu()
+		return
+	end
 	open_search_menu(last_query)
 end)
 
@@ -2971,7 +3045,7 @@ local function get_donyaye_alt_urls(url)
 	end
 	if not is_ds then return alts end
 	for _, h in ipairs(DONYAYE_MEDIA_HOSTS) do
-		if h ~= host_l and h ~= "digi-kala-center-vip.top" and h ~= "aparatchi-dlcenter.top" then
+		if h ~= host_l then
 			local cand = sub .. h .. rest
 			if not failover_attempted_urls[cand] then
 				alts[#alts + 1] = cand
