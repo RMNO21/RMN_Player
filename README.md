@@ -155,6 +155,9 @@ Released under the [MIT License](LICENSE).
 
 ## Author, Dossier & Citation
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25700013.svg)](https://doi.org/10.5281/zenodo.25700013)
+
+
 - **Author:** [Raman Tondro (رامان تندرو / RMNO21)](https://rmno21.github.io/) — Computer Engineering @ Shiraz University
 - **Official Project Dossier:** [RMN_Player Technical Dossier](https://rmno21.github.io/projects/rmn-player.html)
 - **Verified Identities:** [ORCID](https://orcid.org/0009-0008-3052-1874) · [Wikidata (Q141601053)](https://www.wikidata.org/wiki/Q141601053) · [Google Scholar](https://scholar.google.com/citations?user=Imj4YjEAAAAJ) · [OpenAlex](https://openalex.org/A5168784691) · [YouTube (@RMNT21)](https://www.youtube.com/@RMNT21)
