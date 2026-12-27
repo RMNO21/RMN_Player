@@ -2589,22 +2589,38 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 				return
 			end
 			failover_attempted_urls[best.url] = true
+			local null_dev = is_windows() and "NUL" or "/dev/null"
 			mp.command_native_async({
 				name = "subprocess",
 				playback_only = false,
 				capture_stdout = true,
 				capture_stderr = true,
-				args = { curl_bin, "-g", "-sS", "-I", "-L", "--connect-timeout", "3", "--max-time", "5", "-A", USER_AGENT, best.url },
+				args = {
+					curl_bin, "-g", "-sS", "-L", "-r", "0-1023",
+					"--connect-timeout", "3", "--max-time", "6",
+					"-A", USER_AGENT,
+					"-o", null_dev,
+					"-w", "%{http_code}|%{content_type}|%{size_download}",
+					best.url,
+				},
 			}, function(ok, res)
 				if is_stale() then return end
-				local head_ok, code, reason = false, 0, "Connection failed"
+				local probe_ok, code, reason = false, 0, "Connection failed"
 				local transport_err = (not ok) or (not res) or (res.status ~= 0)
-				if not transport_err then
-					head_ok, code, reason = parse_last_head_ok(res.stdout)
+				if not transport_err and res.stdout then
+					local c_s, ct_s, sz_s = res.stdout:match("^(%d+)|([^|]*)|(%d+)")
+					code = tonumber(c_s) or 0
+					local ct = (ct_s or ""):lower()
+					local dl_sz = tonumber(sz_s) or 0
+					if (code == 200 or code == 206) and dl_sz > 0 and not ct:find("text/html", 1, true) then
+						probe_ok = true
+					else
+						reason = string.format("HTTP %d, %dB, %s", code, dl_sz, ct)
+					end
 				elseif res and res.stderr then
 					reason = res.stderr:match("^[^\r\n]+") or reason
 				end
-				if head_ok then
+				if probe_ok then
 					failover_in_progress = false
 					ctx.url = best.url
 					ctx.provider = provider_tag
@@ -2629,12 +2645,19 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 			on_exhausted("Stream link is broken or unavailable on all sources")
 			return
 		end
-		local matches = search_catalog(ctx.title, 8)
+		local matches = search_catalog(ctx.title, 20)
 		local picked = nil
 		for _, cidx in ipairs(matches) do
 			local e = catalog[cidx]
 			if e and (e.type == "series") == ctx.is_series and is_strict_title_match(ctx.title, e.title, ctx.year, e.year) then
 				picked = cidx; break
+			end
+		end
+		if not picked then
+			for cidx, e in ipairs(catalog) do
+				if e and (e.type == "series") == ctx.is_series and is_strict_title_match(ctx.title, e.title, ctx.year, e.year) then
+					picked = cidx; break
+				end
 			end
 		end
 		if not picked then

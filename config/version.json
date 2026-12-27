@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.23.3",
-  "version_code": 3233,
+  "version": "3.23.4",
+  "version_code": 3234,
   "release_date": "2026-12-27",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix: Replace HEAD health probe with 1KB GET range probe (conn 3s / max 6s) to catch CDNs that accept HEAD while stalling GET redirects, and shorten stream-open stall watchdog from 35s to 12s for fast silent failover.",
+  "changelog": "Fix: Upgrade probe_and_play_candidates() to 1KB GET range probe and scan full catalog on strict failover match so alternate qualities (e.g. 720p when 1080p CDN stalls) are always found.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
