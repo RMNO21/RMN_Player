@@ -283,7 +283,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.2"
+local app_version = "3.26.3"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -445,6 +445,10 @@ local function apply_poster_overlay(slot_idx)
     local st = poster_slots[slot_idx]
     local oid = POSTER_OVERLAY_BASE + slot_idx - 1
     if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") or not st or not st.bgra then
+        remove_poster_slot(slot_idx)
+        return false
+    end
+    if active_tab == "discover" and slot_idx > 5 then
         remove_poster_slot(slot_idx)
         return false
     end
@@ -1793,6 +1797,7 @@ render = function(menu_type_override)
             active_tab = "discover"
             discover_page = 0
             remove_thumb_overlay()
+            remove_all_poster_overlays()
             if (#discover_cache.featured == 0 and #discover_cache.movies == 0 and #discover_cache.series == 0)
                 or (#discover_cache.imdb_movies == 0 and #discover_cache.imdb_series == 0) then
                 mp.commandv("script-message", "archive-discover-refresh")
@@ -2563,6 +2568,10 @@ render = function(menu_type_override)
 
     if active_tab == "discover" then
         remove_thumb_overlay()
+        for s_i = 6, 9 do
+            poster_slots[s_i] = nil
+            remove_poster_slot(s_i)
+        end
         -- Top Discover Filter Bar (5 clean categories + Year filter)
         local pill_y = cy
         local pill_h = 34 * s
@@ -3035,7 +3044,11 @@ local function on_wheel(delta)
         return
     end
     if active_tab == "watchlist" then
-        WL.scroll = math.max(0, WL.scroll + delta)
+        if WL.filter == "continue" then
+            WL.cw_page = math.max(0, WL.cw_page + delta)
+        else
+            WL.page = math.max(0, WL.page + delta)
+        end
         render()
         return
     end

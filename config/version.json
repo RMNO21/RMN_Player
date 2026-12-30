@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.2",
-  "version_code": 3262,
+  "version": "3.26.3",
+  "version_code": 3263,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Watchlist poster overlays (allow slots 1-9 on watchlist tab), fix black screen when clicking Resume in Continue Watching (preserve key/idx and harden play_item), turn Resume into a real hoverable button, and resolve IMDb posters for Continue Watching cards.",
+  "changelog": "Fix Continue Watching poster overlays (slots 6-9) leaking onto Discover tab when switching tabs, and fix Watchlist mouse-wheel scrolling to cleanly page cards and posters.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
