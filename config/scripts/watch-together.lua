@@ -197,7 +197,7 @@ local function load_settings()
                 safe_typing_mode = d.safe_typing
             end
             if type(d.display_name) == "string" and d.display_name ~= "" then
-                local cleaned_dn = d.display_name:gsub("%s+%(?root%)?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                local cleaned_dn = d.display_name:gsub("%s+[%({]?root[%)}]?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
                 display_name = sanitize_name(cleaned_dn, display_name)
             end
             if type(d.my_room_code) == "string" then
@@ -209,7 +209,7 @@ local function load_settings()
                     if type(fr) == "table" and type(fr.name) == "string" and fr.name ~= "" and type(fr.code) == "string" then
                         local clean = normalize_code(fr.code)
                         if clean then
-                            local cleaned_fn = fr.name:gsub("%s+%(?root%)?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                            local cleaned_fn = fr.name:gsub("%s+[%({]?root[%)}]?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
                             saved_friends[#saved_friends + 1] = { name = sanitize_name(cleaned_fn, "Friend"), code = clean }
                         end
                     end
@@ -2232,13 +2232,18 @@ end)
 
 mp.register_script_message("wt-edit-name", prompt_edit_name)
 
--- uosc passes menu.id ("root") as the final argument to on_search / on_paste handlers
+-- uosc passes menu.id ("{root}" / "root") as the final argument to on_search / on_paste handlers
 local function extract_palette_arg(...)
     local args = { ... }
-    if #args >= 2 and (args[#args] == "root" or args[#args] == "{root}") then
-        table.remove(args, #args)
+    if #args >= 2 then
+        local last = tostring(args[#args] or ""):lower()
+        if last == "root" or last == "{root}" or last == "(root)" then
+            table.remove(args, #args)
+        end
     end
-    return table.concat(args, " ")
+    local s = table.concat(args, " ")
+    s = s:gsub("%s+[%({]?root[%)}]?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    return s
 end
 
 mp.register_script_message("wt-set-name", function(...)

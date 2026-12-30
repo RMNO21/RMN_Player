@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.10",
-  "version_code": 3270,
+  "version": "3.26.11",
+  "version_code": 3271,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Critical Watch Together fix: strip uosc menu.id ('root') appended by on_search/on_paste in Join Room, Display Name, Save Friend, and Chat modals (fixes corrupted room codes like ...ROOT and '(root)' display names).",
+  "changelog": "Fix Watch Together curly-brace '{root}' cleanup in display names, saved friends, and palette input handlers.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
