@@ -720,10 +720,15 @@ local sleep_timer = {
     target_time = 0,
 }
 
+local sleep_status_timer = nil
+
 local function clear_sleep_timer(silent)
     if sleep_timer.handle then
         sleep_timer.handle:kill()
         sleep_timer.handle = nil
+    end
+    if sleep_status_timer then
+        sleep_status_timer:stop()
     end
     local had = sleep_timer.action ~= nil
     sleep_timer.action = nil
@@ -738,8 +743,10 @@ end
 update_sleep_timer_status = function()
     if not sleep_timer.action then
         mp.set_property("user-data/rmn/sleep-timer-status", "Off")
+        if sleep_status_timer then sleep_status_timer:stop() end
         return
     end
+    if sleep_status_timer then sleep_status_timer:resume() end
     local label = (sleep_timer.action == "shutdown") and "Shutdown" or "Sleep"
     if sleep_timer.on_eof then
         mp.set_property("user-data/rmn/sleep-timer-status", label .. " after EP")
@@ -751,9 +758,14 @@ update_sleep_timer_status = function()
     end
 end
 
-mp.add_periodic_timer(30, function()
-    if sleep_timer.action then update_sleep_timer_status() end
+sleep_status_timer = mp.add_periodic_timer(30, function()
+    if sleep_timer.action then
+        update_sleep_timer_status()
+    else
+        sleep_status_timer:stop()
+    end
 end)
+sleep_status_timer:stop()
 
 local function execute_power_action(action)
     clear_sleep_timer(true)
@@ -1054,14 +1066,19 @@ mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
     end
 end)
 
+local oled_guard_timer = nil
+local schedule_oled_guard
+
 mp.observe_property("mouse-pos", "native", function(_, pos)
     if type(pos) ~= "table" then return end
     local mx, my = tonumber(pos.x) or 0, tonumber(pos.y) or 0
     if oled_last_mx ~= nil and (math.abs(mx - oled_last_mx) > 6 or math.abs(my - oled_last_my) > 6) then
         if oled_stage > 0 then
             wake_oled_rest(false)
+            if schedule_oled_guard then schedule_oled_guard() end
         elseif mp.get_property_bool("pause", false) then
             oled_paused_since = mp.get_time() or 0
+            if schedule_oled_guard then schedule_oled_guard() end
         end
     end
     oled_last_mx, oled_last_my = mx, my
@@ -1070,7 +1087,11 @@ end)
 mp.register_event("seek", function() wake_oled_rest(false) end)
 mp.register_event("file-loaded", function() wake_oled_rest(true) end)
 
-local oled_guard_timer = mp.add_periodic_timer(2.0, function()
+schedule_oled_guard = function()
+    if oled_guard_timer then
+        oled_guard_timer:kill()
+        oled_guard_timer = nil
+    end
     if state.video_preset ~= "oled_punch" or (state.oled_guard_mins or 0) <= 0 then
         if oled_stage > 0 then wake_oled_rest(true) end
         return
@@ -1079,48 +1100,61 @@ local oled_guard_timer = mp.add_periodic_timer(2.0, function()
         if oled_stage > 0 then wake_oled_rest(true) end
         return
     end
-    local menu_open = mp.get_property_native("user-data/uosc/menu/type")
-    if menu_open and menu_open ~= "" then
-        oled_paused_since = mp.get_time() or 0
-        if oled_stage > 0 then wake_oled_rest(false) end
-        return
-    end
     local now = mp.get_time() or 0
-    if not oled_paused_since then
-        oled_paused_since = now
-        return
-    end
+    if not oled_paused_since then oled_paused_since = now end
     local target_sec = state.oled_guard_mins * 60
     local dim_start = math.max(15, target_sec - 30)
     local elapsed = now - oled_paused_since
-
+    local wait_sec
     if oled_stage == 2 then
-        -- Pixel-orbit ONLY every 20s (0 GPU frames rendered in between!)
-        if (now - oled_last_orbit) >= 20.0 then
-            oled_last_orbit = now
+        wait_sec = 20.0
+    elseif elapsed >= target_sec then
+        wait_sec = 0.05
+    elseif elapsed >= dim_start then
+        wait_sec = math.max(0.5, target_sec - elapsed)
+    else
+        wait_sec = math.max(0.5, dim_start - elapsed)
+    end
+
+    oled_guard_timer = mp.add_timeout(wait_sec, function()
+        oled_guard_timer = nil
+        if state.video_preset ~= "oled_punch" or (state.oled_guard_mins or 0) <= 0 then
+            if oled_stage > 0 then wake_oled_rest(true) end
+            return
+        end
+        if mp.get_property_bool("idle-active", true) or not mp.get_property_bool("pause", false) then
+            if oled_stage > 0 then wake_oled_rest(true) end
+            return
+        end
+        local menu_open = mp.get_property_native("user-data/uosc/menu/type")
+        if menu_open and menu_open ~= "" then
+            oled_paused_since = mp.get_time() or 0
+            if oled_stage > 0 then wake_oled_rest(false) end
+            schedule_oled_guard()
+            return
+        end
+        local t = mp.get_time() or 0
+        if not oled_paused_since then oled_paused_since = t end
+        local tgt = state.oled_guard_mins * 60
+        local ds = math.max(15, tgt - 30)
+        local el = t - oled_paused_since
+        if oled_stage == 2 then
+            oled_last_orbit = t
             oled_orbit_x = 0.20 + math.random() * 0.60
             oled_orbit_y = 0.20 + math.random() * 0.60
             render_oled_guard(0)
+        elseif el >= tgt then
+            enter_oled_rest()
+        elseif el >= ds then
+            oled_stage = 1
+            render_oled_guard(tgt - el)
         end
-    elseif elapsed >= target_sec then
-        enter_oled_rest()
-    elseif elapsed >= dim_start then
-        oled_stage = 1
-        render_oled_guard(target_sec - elapsed)
-    end
-end)
-oled_guard_timer:stop()
+        schedule_oled_guard()
+    end)
+end
 
 local function sync_oled_guard_timer()
-    local should_run = (state.video_preset == "oled_punch")
-        and ((state.oled_guard_mins or 0) > 0)
-        and mp.get_property_bool("pause", false)
-        and (not mp.get_property_bool("idle-active", true))
-    if should_run then
-        oled_guard_timer:resume()
-    else
-        oled_guard_timer:stop()
-    end
+    schedule_oled_guard()
 end
 
 mp.observe_property("pause", "bool", sync_oled_guard_timer)

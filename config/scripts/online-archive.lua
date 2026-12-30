@@ -761,11 +761,59 @@ local function build_index()
 	local info = utils.file_info(archive_file)
 	catalog_mtime = info and info.mtime or os.time()
 	is_indexing = false
+	-- Release temporary parse buffer immediately so peak RAM drops back down
+	raw = nil
+	new_catalog = nil
+	collectgarbage("collect")
 
 	msg.info(string.format("Online archive indexed %d titles (%d movies, %d series) in %.2fs",
 		#catalog, movie_count, series_count, mp.get_time() - t0))
 	if write_top_rated_cache then pcall(write_top_rated_cache) end
 	return #catalog > 0
+end
+
+local last_catalog_touch = 0
+local catalog_gc_timer = nil
+
+local function schedule_catalog_gc()
+	if catalog_gc_timer then
+		catalog_gc_timer:kill()
+		catalog_gc_timer = nil
+	end
+	if #catalog == 0 then return end
+	catalog_gc_timer = mp.add_timeout(120, function()
+		catalog_gc_timer = nil
+		if #catalog == 0 then return end
+		local menu_type = mp.get_property_native("user-data/uosc/menu/type")
+		if type(menu_type) == "string" and menu_type:find("archive") then
+			schedule_catalog_gc()
+			return
+		end
+		if not mp.get_property_bool("idle-active", true) and (mp.get_time() - last_catalog_touch) >= 115 then
+			catalog = {}
+			movie_count = 0
+			series_count = 0
+			collectgarbage("collect")
+			msg.info("Online archive index reclaimed from RAM after idle period")
+		elseif (mp.get_time() - last_catalog_touch) < 115 then
+			schedule_catalog_gc()
+		end
+	end)
+end
+
+local function ensure_index_loaded()
+	last_catalog_touch = mp.get_time()
+	if #catalog > 0 then
+		schedule_catalog_gc()
+		return true
+	end
+	local info = utils.file_info(archive_file)
+	if info and info.is_file and info.size and info.size > 1000000 then
+		local ok = build_index()
+		if ok then schedule_catalog_gc() end
+		return ok
+	end
+	return false
 end
 
 -- ============================================================================
@@ -2325,9 +2373,19 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Outpu
 end)
 
 mp.register_script_message("archive-search", function()
+	ensure_index_loaded()
 	if #donyaye_mirrors == 0 and #f2m_mirrors == 0 and #catalog == 0 then
 		open_no_sources_menu()
 		return
+	end
+	if last_remote_sources_fetch == 0 then
+		refresh_remote_archive_sources(function() end)
+	end
+	local info = utils.file_info(archive_file)
+	local stale = (not info) or (not info.is_file) or (not info.size) or (info.size <= 1000000)
+		or ((os.time() - (info.mtime or 0)) >= ARCHIVE_TTL_SEC)
+	if stale and #donyaye_mirrors > 0 and not is_downloading then
+		download_archive(nil, false)
 	end
 	open_search_menu(last_query)
 end)
@@ -2762,6 +2820,7 @@ attempt_cross_provider_failover = function(failed_url, my_gen)
 
 	-- Reusable DonyayeSerial catalog failover (works for BOTH F2M->DS AND DS alternate quality/version fallback)
 	local function try_donyaye_catalog_failover(on_exhausted)
+		ensure_index_loaded()
 		if #catalog == 0 then
 			on_exhausted("Stream link is broken or unavailable on all sources")
 			return
@@ -3796,6 +3855,7 @@ mp.register_script_message("archive-open-imdb-item", function(imdb_id, subtype, 
 	local want_norm = normalize_text(title)
 
 	-- 1) Exact IMDb ID lookup in offline DonyayeSerial catalog (instant, zero ambiguity)
+	ensure_index_loaded()
 	if imdb_id and imdb_id ~= "" and #catalog > 0 then
 		for idx, entry in ipairs(catalog) do
 			if entry.imdb == imdb_id then
@@ -3884,32 +3944,10 @@ mp.register_script_message("archive-open-imdb-item", function(imdb_id, subtype, 
 	try_mirror(1)
 end)
 
--- Pre-load cached index silently on startup if present
-mp.add_timeout(0.8, function()
-	load_discover_cache()
-	local info = utils.file_info(archive_file)
-	if info and info.is_file and info.size and info.size > 1000000 then
-		build_index()
-	end
-end)
-
--- Silently refresh archive-sources.json and stale/missing 10_thous.js index in background
-mp.add_timeout(2.5, function()
-	refresh_remote_archive_sources(function() end)
-	local info = utils.file_info(archive_file)
-	local stale = (not info) or (not info.is_file) or (not info.size) or (info.size <= 1000000)
-		or ((os.time() - (info.mtime or 0)) >= ARCHIVE_TTL_SEC)
-	if stale and not is_downloading then
-		download_archive(nil, false)
-	end
-end)
-
--- Silently refresh Discover feeds in background if missing or stale (>30 min)
-mp.add_timeout(1.8, function()
-	if (os.time() - (discover_data.updated_at or 0)) >= DISCOVER_TTL_SEC
-		or (#discover_data.featured == 0 and #discover_data.movies == 0 and #discover_data.series == 0) then
-		fetch_discover_feeds(false, function() end)
-	end
+-- Lazy loading: offline catalog (10_thous.js) and Discover feeds are loaded on demand
+-- instead of at startup, keeping idle/paused RAM & CPU minimal.
+mp.observe_property("pause", "bool", function()
+	if #catalog > 0 then schedule_catalog_gc() end
 end)
 
 local next_season_busy = false
@@ -4487,6 +4525,7 @@ local function load_next_season_impl(cur_url, next_s, mode)
 
 	local function probe_donyaye(on_fail)
 		if is_stale() then return end
+		ensure_index_loaded()
 		if #catalog == 0 then on_fail(); return end
 		local picked = nil
 		if ctx.catalog_idx and catalog[ctx.catalog_idx] and catalog[ctx.catalog_idx].type == "series" then
@@ -4741,6 +4780,7 @@ mp.register_script_message("archive-find-next-episode", function(cur_url)
 	end
 
 	-- Try DonyayeSerial catalog season folder first, then Film2Media
+	ensure_index_loaded()
 	if #catalog > 0 then
 		local matches = search_catalog(ctx.title, 8)
 		local picked = nil
@@ -4825,7 +4865,9 @@ local function rank_movie_quality(str)
 end
 
 local function find_catalog_index_for_watchlist(item)
-	if #catalog == 0 or not item then return nil end
+	if not item then return nil end
+	ensure_index_loaded()
+	if #catalog == 0 then return nil end
 	local idx = tonumber(item.idx)
 	if idx and catalog[idx] then
 		local e = catalog[idx]
