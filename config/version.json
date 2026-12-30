@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.27.0",
-  "version_code": 3280,
+  "version": "3.27.1",
+  "version_code": 3281,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Add personalized 'For You' tab in Discover (Cinemeta taste engine based on Watchlist & history), 'Info & Plot' + 'Similar Titles' inside Movie/Series menus, and live TVMaze series status & next episode air countdown in Watchlist.",
+  "changelog": "Always display TVMaze live series status & next episode countdown (⏱ S04E07 • Tomorrow, etc.) prominently in Watchlist card and row footers with green highlight even when watch progress exists.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

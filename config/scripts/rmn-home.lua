@@ -338,7 +338,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.27.0"
+local app_version = "3.27.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2545,20 +2545,36 @@ render = function(menu_type_override)
                         draw_text(out, card_x + 8 * s, cy + poster_h + 17 * s, short_t, 12 * s, C.text, 4, true)
 
                         local sub_p = {}
+                        local air_lbl = (it.next_air_label and it.next_air_label ~= "") and tostring(it.next_air_label) or nil
+                        local is_upcoming = air_lbl and (air_lbl:find("Today", 1, true) or air_lbl:find("Tomorrow", 1, true) or air_lbl:find(" in %d+d"))
+                        local p_it = prog_map[WL.norm_title(it.title)]
+                        local sub_col = C.muted
+                        local sub_bold = false
                         if it.update_badge and it.update_badge ~= "" then
                             sub_p[#sub_p + 1] = tostring(it.update_badge)
-                        elseif prog_map[WL.norm_title(it.title)] then
-                            local p_it = prog_map[WL.norm_title(it.title)]
+                            sub_col = (it.update_kind == "quality") and C.badge_q_fg or C.badge_ep_fg
+                            sub_bold = true
+                        elseif air_lbl then
+                            if is_upcoming then
+                                sub_p[#sub_p + 1] = "⏱ " .. air_lbl
+                                sub_col = C.success
+                                sub_bold = true
+                            elseif p_it then
+                                sub_p[#sub_p + 1] = (p_it.completed and "✓ Done" or (p_it.badge or "Watching")) .. " • " .. air_lbl
+                                sub_col = C.accent
+                            else
+                                sub_p[#sub_p + 1] = air_lbl
+                                if it.year and tonumber(it.year) and tonumber(it.year) > 0 then sub_p[#sub_p + 1] = tostring(it.year) end
+                                sub_col = (air_lbl == "Ended") and C.dim or C.muted
+                            end
+                        elseif p_it then
                             sub_p[#sub_p + 1] = p_it.completed and "✓ Done" or (p_it.badge or "Watching")
-                        elseif it.next_air_label and it.next_air_label ~= "" then
-                            sub_p[#sub_p + 1] = tostring(it.next_air_label)
+                            sub_col = C.accent
                         else
                             if it.year and tonumber(it.year) and tonumber(it.year) > 0 then sub_p[#sub_p + 1] = tostring(it.year) end
                             if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then sub_p[#sub_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
                         end
-                        local sub_col = (it.update_badge and it.update_badge ~= "") and ((it.update_kind == "quality") and C.badge_q_fg or C.badge_ep_fg)
-                            or (prog_map[WL.norm_title(it.title)] and C.accent or C.muted)
-                        draw_text(out, card_x + 8 * s, cy + poster_h + 38 * s, table.concat(sub_p, " • "), 10 * s, sub_col, 4, (it.update_badge ~= nil and it.update_badge ~= ""))
+                        draw_text(out, card_x + 8 * s, cy + poster_h + 38 * s, table.concat(sub_p, " • "), 10 * s, sub_col, 4, sub_bold)
 
                         draw_icon_btn(out, s, cid .. "_rm", card_x + card_w - 28 * s, cy + poster_h + 26 * s, 22 * s, 22 * s, "✕", C.close_hover, function()
                             wl_remove(it)
@@ -2594,10 +2610,12 @@ render = function(menu_type_override)
                         draw_text(out, b_x + b_w / 2, cy + 23 * s, b_txt, 9.5 * s, is_qual and C.badge_q_fg or C.badge_ep_fg, 5, true)
                     end
                     local hint_p = {}
-                    if it.next_air_label and it.next_air_label ~= "" then hint_p[#hint_p + 1] = tostring(it.next_air_label) end
+                    local row_air = (it.next_air_label and it.next_air_label ~= "") and tostring(it.next_air_label) or nil
+                    local row_upcoming = row_air and (row_air:find("Today", 1, true) or row_air:find("Tomorrow", 1, true) or row_air:find(" in %d+d"))
+                    if row_air then hint_p[#hint_p + 1] = (row_upcoming and "⏱ " or "") .. row_air end
                     if it.year and tonumber(it.year) and tonumber(it.year) > 0 then hint_p[#hint_p + 1] = tostring(it.year) end
                     if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then hint_p[#hint_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
-                    draw_text(out, cx + cw - 102 * s, cy + 23 * s, table.concat(hint_p, " • "), 11 * s, C.muted, 6, false)
+                    draw_text(out, cx + cw - 102 * s, cy + 23 * s, table.concat(hint_p, " • "), 11 * s, row_upcoming and C.success or C.muted, 6, row_upcoming == true)
                     draw_icon_btn(out, s, rid .. "_rm", cx + cw - 86 * s, cy + 8 * s, 32 * s, 30 * s, "✕", C.close_hover, function()
                         wl_remove(it)
                     end)
