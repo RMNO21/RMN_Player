@@ -86,8 +86,8 @@ local my_room_code = nil -- persistent 12-char normalized personal room code
 local saved_friends = {} -- { { name = "Ali", code = "XXXX..." }, ... }
 
 local SAFE_TYPING_KEYS = {
-    "a", "b", "c", "d", "e", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "v", "w", "x", "y", "z",
-    "A", "B", "C", "D", "E", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q", "R", "S", "U", "V", "W", "X", "Y", "Z",
+    "a", "b", "c", "d", "e", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    "A", "B", "C", "D", "E", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
     "ض", "ص", "ث", "ق", "غ", "ع", "ه", "خ", "ح", "ج", "چ", "ش", "س", "ی", "ب", "ل", "ا", "ت", "ن", "م", "ک", "گ",
     "ظ", "ط", "ز", "ر", "ذ", "د", "پ", "و",
 }

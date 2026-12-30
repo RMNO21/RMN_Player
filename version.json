@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.11",
-  "version_code": 3271,
+  "version": "3.26.12",
+  "version_code": 3272,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Watch Together curly-brace '{root}' cleanup in display names, saved friends, and palette input handlers.",
+  "changelog": "Watch Together Safe Typing Mode: include 't' and 'T' in inline auto-chat keys so pressing 't' starts typing directly instead of opening the center chat palette menu.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
