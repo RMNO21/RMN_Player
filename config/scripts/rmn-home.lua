@@ -263,6 +263,47 @@ function WL.request_missing_recent_posters(items, start_idx, count)
     end
 end
 
+function WL.air_days_rank(label)
+    local lo = tostring(label or ""):lower()
+    if lo:find("today", 1, true) then return 0 end
+    if lo:find("tomorrow", 1, true) then return 1 end
+    local d = lo:match("in%s+(%d+)d")
+    if d then return tonumber(d) or 9999 end
+    return 9999
+end
+
+function WL.sort_items(list, prog_map)
+    table.sort(list, function(a, b)
+        local function item_rank(w)
+            local nt = WL.norm_title(w.title)
+            local has_upd = (w.update_badge and w.update_badge ~= "")
+            if has_upd then
+                local sub_r = (w.update_kind == "episode") and 0 or 1
+                return 1, sub_r, -(tonumber(w.added_at) or 0)
+            end
+            local pg = prog_map and prog_map[nt]
+            if pg then
+                return 2, -(tonumber(pg.updated_at) or 0), 0
+            end
+            local ad = WL.air_days_rank(w.next_air_label)
+            if ad < 9999 then
+                return 3, ad, -(tonumber(w.added_at) or 0)
+            end
+            local st = tostring(w.tv_status or ""):lower()
+            if st == "running" or st == "in development" then
+                return 4, -(tonumber(w.added_at) or 0), 0
+            end
+            return 5, -(tonumber(w.added_at) or 0), 0
+        end
+        local ap1, ap2, ap3 = item_rank(a)
+        local bp1, bp2, bp3 = item_rank(b)
+        if ap1 ~= bp1 then return ap1 < bp1 end
+        if ap2 ~= bp2 then return ap2 < bp2 end
+        if ap3 ~= bp3 then return ap3 < bp3 end
+        return tostring(a.title or "") < tostring(b.title or "")
+    end)
+end
+
 function WL.norm_title(t)
     local s = tostring(t or ""):gsub("%s*%(%d%d%d%d%)%s*$", "")
     s = s:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
@@ -408,7 +449,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.31.0"
+local app_version = "3.31.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1567,7 +1608,20 @@ local function load_state()
             end
         end
     end
-    table.sort(cw_list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+    -- Bubble series with new episodes to the top of Continue Watching, then most recently watched
+    local wl_new_ep = {}
+    for _, w in ipairs(WL.items or {}) do
+        if w.update_badge and w.update_badge ~= "" and w.update_kind == "episode" then
+            local nt = WL.norm_title(w.title)
+            if nt ~= "" then wl_new_ep[nt] = true end
+        end
+    end
+    table.sort(cw_list, function(a, b)
+        local anew = wl_new_ep[WL.norm_title(a.title)] and 1 or 0
+        local bnew = wl_new_ep[WL.norm_title(b.title)] and 1 or 0
+        if anew ~= bnew then return anew > bnew end
+        return (a.updated_at or 0) > (b.updated_at or 0)
+    end)
     WL.cw_all_items = cw_list
     WL.rebuild_cw_visible()
 
@@ -2709,6 +2763,8 @@ render = function(menu_type_override)
                 elseif WL.filter == "series" then keep = is_ser end
                 if keep then filtered_wl[#filtered_wl + 1] = w end
             end
+
+            WL.sort_items(filtered_wl, prog_map)
 
             local sec_title = "★  Saved Watchlist (" .. #filtered_wl .. ")"
             if WL.filter == "updates" then sec_title = "🔔  New Updates (" .. #filtered_wl .. ")"

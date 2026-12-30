@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.31.0",
-  "version_code": 3320,
+  "version": "3.31.1",
+  "version_code": 3321,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Major ✨ For You overhaul: separate TV Series and Movies sub-tabs; full watch-history IMDb resolution (URL + cache + local catalog); strict anti-junk filtering (zero behind-the-scenes/specials/unrated/unreleased items); cosine-normalized multi-genre + creator + cast + synopsis keyword scoring; and franchise deduplication.",
+  "changelog": "Smart 5-tier priority sorting for Watchlist (new episodes/updates first, then currently watching, soonest upcoming airdate, running series, and plan/ended) and bubbling new episodes to the top of Continue Watching.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
