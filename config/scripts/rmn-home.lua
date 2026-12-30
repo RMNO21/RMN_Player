@@ -389,7 +389,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.28.2"
+local app_version = "3.28.3"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2574,8 +2574,10 @@ render = function(menu_type_override)
             local cw_cols = 4
             local cw_gap = 12 * s
             local cw_card_w = (cw - cw_gap * (cw_cols - 1)) / cw_cols
-            local cw_card_h = (WL.filter == "continue") and 168 * s or 116 * s
-            local cw_thumb_w = math.floor(cw_card_w * 0.34)
+            local cw_card_h = (WL.filter == "continue") and 148 * s or 116 * s
+            local cw_thumb_h = cw_card_h - 10 * s
+            -- Keep exact 3:4 portrait aspect ratio (matches 180x240 BGRA cache, zero stretching)
+            local cw_thumb_w = math.min(math.floor(cw_card_w * 0.44), math.floor(cw_thumb_h * 0.75)) + 2 * s
             local max_cw_page = math.max(0, #WL.cw_items - cw_cols)
             if WL.cw_page > max_cw_page then WL.cw_page = max_cw_page end
 
@@ -2613,7 +2615,7 @@ render = function(menu_type_override)
                     draw_box(out, card_x + 4 * s, card_y + 4 * s, cw_thumb_w, cw_card_h - 8 * s, C.poster, nil, 3 * s)
                     draw_text(out, card_x + 4 * s + cw_thumb_w / 2, card_y + cw_card_h / 2, ci.is_series and "TV" or "FILM", 13 * s, C.dim, 5, true)
 
-                    local pslot = 5 + slot_i
+                    local pslot = (WL.filter == "continue") and slot_i or (5 + slot_i)
                     if pslot <= 9 and ci.poster and ci.poster ~= "" then
                         used_slots[pslot] = true
                         request_poster_slot(pslot, ci.poster, card_x + 5 * s, card_y + 5 * s, cw_thumb_w - 2 * s, cw_card_h - 10 * s)

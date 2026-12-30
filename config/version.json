@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.28.2",
-  "version_code": 3292,
+  "version": "3.28.3",
+  "version_code": 3293,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fixed Home Recently Watched thumbnails showing only 2 rows (overlay-add IDs moved to 44..63 within mpv's 0..63 limit, zero conflict with thumbfast ID 42); fixed Skip Intro missing intros that start at 0:00 (TheIntroDB v2 start_ms: null); and removed subtitle rolling.",
+  "changelog": "Fixed Watchlist Continue tab posters: exact 3:4 aspect ratio (zero stretching) and allocated slots 1..8 so both rows load all posters.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
