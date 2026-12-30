@@ -68,13 +68,20 @@ end
 package.path = "config/script-modules/?.lua;" .. package.path
 local common = assert(require("rmn_common"), "Failed to load rmn_common")
 
--- is_media_completed: 5% from end, capped at max 10 seconds
-assert(common.is_media_completed(2500, 2640) == false, "FAIL dur=2640 pos=2500")
-assert(common.is_media_completed(2629, 2640) == false, "FAIL dur=2640 pos=2629")
-assert(common.is_media_completed(2630, 2640) == true,  "FAIL dur=2640 pos=2630")
-assert(common.is_media_completed(56, 60) == false,     "FAIL dur=60 pos=56")
-assert(common.is_media_completed(57, 60) == true,      "FAIL dur=60 pos=57")
-assert(common.is_media_completed(10, 0) == false,      "FAIL dur=0")
+-- is_media_completed: series=30s credits, movie=5m credits (dur>=2700), short<=300s=min(10,5%)
+assert(common.is_media_completed(2500, 2640, true) == false,  "FAIL series dur=2640 pos=2500")
+assert(common.is_media_completed(2609, 2640, true) == false,  "FAIL series dur=2640 pos=2609")
+assert(common.is_media_completed(2610, 2640, true) == true,   "FAIL series dur=2640 pos=2610")
+assert(common.is_media_completed(6899, 7200, false) == false, "FAIL movie dur=7200 pos=6899")
+assert(common.is_media_completed(6900, 7200, false) == true,  "FAIL movie dur=7200 pos=6900")
+assert(common.is_media_completed(56, 60) == false,            "FAIL short dur=60 pos=56")
+assert(common.is_media_completed(57, 60) == true,             "FAIL short dur=60 pos=57")
+assert(common.is_media_completed(10, 0) == false,             "FAIL dur=0")
+assert(common.format_remaining(2695, 2700, true) == "✓",      "FAIL format_remaining never -00:00")
+assert(common.format_remaining(7199, 7200, false) == "✓",     "FAIL format_remaining movie end")
+assert(common.format_remaining(1800, 2700, true) == "-15:00", "FAIL format_remaining series -15:00")
+assert(common.is_series_hint("Dexter.S02E08.mkv") == true,    "FAIL is_series_hint S02E08")
+assert(common.is_series_hint("Inception.2010.mkv") == false,  "FAIL is_series_hint movie")
 
 -- extract_ep_nums
 local s, e = common.extract_ep_nums("Dexter.Resurrection.S02E08.1080p.mkv")

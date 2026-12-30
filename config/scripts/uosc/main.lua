@@ -1081,6 +1081,7 @@ function create_default_menu_items()
 		-- 1. Discovery & Quick Open
 		{title = t('Home Dashboard'), hint = 'Home', value = 'script-message rmn-go-home', icon = 'home'},
 		{title = t('Online Archive Search'), hint = '^F', value = 'script-message archive-search', icon = 'search'},
+		{title = (mp.get_property_native('user-data/rmn/current-in-watchlist') == 'yes') and t('★ Remove from Watchlist') or t('☆ Add to Watchlist'), hint = t('Save'), value = 'script-message rmn-watchlist-toggle-current', icon = (mp.get_property_native('user-data/rmn/current-in-watchlist') == 'yes') and 'star' or 'star_border'},
 		{title = t('Playlist'), hint = 'F8', value = 'script-binding uosc/items', icon = 'playlist_play'},
 		{title = t('Recently Played'), hint = t('Local & Online'), items = get_recent_files_items(), icon = 'history'},
 		{title = t('Open File'), hint = 'O', value = 'script-binding uosc/open-file', icon = 'folder_open', separator = true},

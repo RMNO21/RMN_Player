@@ -42,13 +42,14 @@ local MAX_CACHE_AGE_SEC = 172800 -- 48 hours
 local PROGRESSIVE_START_BYTES = 512 * 1024 -- 512 KB preroll for snappy start even on slow connections
 local PROGRESSIVE_WAIT_MAX_SEC = 3.5
 
--- Completion rule: 5% from end, capped at max 10 seconds
-local function is_media_completed(pos, dur)
+-- Media-aware completion rule (movies: up to 5 min credits, series: 30s credits)
+local function is_media_completed(pos, dur, hint_str)
 	if has_rmn_common and rmn_common.is_media_completed then
-		return rmn_common.is_media_completed(pos, dur)
+		local is_series = (hint_str ~= nil and rmn_common.is_series_hint) and rmn_common.is_series_hint(hint_str) or nil
+		return rmn_common.is_media_completed(pos, dur, is_series)
 	end
 	if not dur or dur <= 0 then return false end
-	local tail_margin = math.min(10, dur * 0.05)
+	local tail_margin = (dur >= 3900) and math.min(300, dur * 0.08) or math.min(30, dur * 0.05)
 	return pos >= (dur - tail_margin)
 end
 
@@ -685,7 +686,7 @@ local function load_history()
 					end
 				end
 				if v then
-					if is_media_completed(pos, dur) then
+					if is_media_completed(pos, dur, tostring(v.url or "") .. " " .. tostring(v.title or "")) then
 						v.position = 0
 						v.completed = true
 					end
@@ -1736,7 +1737,7 @@ local function record_current_position()
 
 	local save_pos = pos
 	local is_completed = false
-	if is_media_completed(pos, dur) then
+	if is_media_completed(pos, dur, tostring(path or "") .. " " .. tostring(title or "")) then
 		save_pos = 0
 		is_completed = true
 	end
@@ -2310,7 +2311,7 @@ mp.register_event("file-loaded", function()
 	if resume_pos and resume_pos > 15 then
 		local dur = mp.get_property_number("duration", 0)
 		-- Safety check: only seek if duration is unknown (live stream) or resume_pos is safely within duration
-		if dur <= 0 or not is_media_completed(resume_pos, dur) then
+		if dur <= 0 or not is_media_completed(resume_pos, dur, path) then
 			mp.commandv("seek", resume_pos, "absolute", "exact")
 			local mins = math.floor(resume_pos / 60)
 			local secs = math.floor(resume_pos % 60)

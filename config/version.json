@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.25.5",
-  "version_code": 3255,
+  "version": "3.26.0",
+  "version_code": 3260,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Optimize idle/paused CPU & RAM footprint (0.00% CPU idle/paused, ~55-75 MB less RAM) via lazy-loading & auto-reclaiming the online archive catalog, event-driven OLED burn-in guard & sleep status timers, and right-sized demuxer RAM caps with zero quality or resume-speed loss.",
+  "changelog": "Major Watchlist redesign with smart Continue Watching (series >=2 eps / movies in-progress), filter pills, Add-to-Watchlist from Search/History/Hero/Right-Click, automatic IMDb poster fetching, online-first (non-local) new episode & quality checker, and media-aware credits completion (movies 5 min, series 30s, zero -00:00).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

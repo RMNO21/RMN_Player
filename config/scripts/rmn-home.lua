@@ -127,7 +127,110 @@ local watchlist_file = thumb_dir .. "/watchlist.json"
 local theme_file = config_dir .. "/theme-settings.json"
 local watchlist_items = {}
 local watchlist_scroll = 0
+local watchlist_filter = "all" -- "all" | "continue" | "updates" | "plan" | "movies" | "series"
+local watchlist_page = 0
+local continue_page = 0
+local continue_items = {}
+local continue_dismissed_file = thumb_dir .. "/continue-dismissed.json"
+local continue_dismissed = {}
 local last_watchlist_check_ts = 0
+
+local function wl_norm_title(t)
+    local s = tostring(t or ""):gsub("%s*%(%d%d%d%d%)%s*$", "")
+    s = s:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
+    return s
+end
+
+local function is_item_in_watchlist(it)
+    if not it then return false end
+    local want_t = wl_norm_title(it.title)
+    local want_sub = (it.subtype == "series" or it.season or it.episode) and "series" or "movie"
+    for _, w in ipairs(watchlist_items) do
+        if it.imdb and w.imdb and it.imdb ~= "" and w.imdb ~= "" and tostring(it.imdb):lower() == tostring(w.imdb):lower() then
+            return true
+        end
+        if it.url and w.url and it.url ~= "" and w.url ~= "" and it.url:gsub("[?#].*$", ""):lower() == w.url:gsub("[?#].*$", ""):lower() then
+            return true
+        end
+        if it.local_path and w.local_path and it.local_path ~= "" and w.local_path ~= ""
+            and tostring(it.local_path):gsub("\\", "/"):lower() == tostring(w.local_path):gsub("\\", "/"):lower() then
+            return true
+        end
+        if want_t ~= "" and wl_norm_title(w.title) == want_t then
+            local ws = (w.subtype == "series") and "series" or "movie"
+            if ws == want_sub then return true end
+        end
+    end
+    return false
+end
+
+local function toggle_wl_via_archive(it)
+    if not it or not it.title or it.title == "" then return end
+    local payload = {
+        title = tostring(it.title):gsub("%s*%(%d%d%d%d%)%s*$", ""),
+        year = tonumber(it.year) or 0,
+        rating = tonumber(it.rating) or 0,
+        subtype = (it.subtype == "series" or it.season or it.episode) and "series" or "movie",
+        url = (it.source == "stream" or (type(it.url) == "string" and it.url:match("^https?://"))) and it.url or nil,
+        f2m_url = it.f2m_url,
+        local_path = (it.source == "local" or (it.path and not tostring(it.path):match("^https?://"))) and (it.path or it.local_path) or it.local_path,
+        idx = it.idx,
+        imdb = it.imdb,
+        poster = it.poster,
+    }
+    local ok, json = pcall(utils.format_json, payload)
+    if ok and json then
+        mp.commandv("script-message", "rmn-watchlist-toggle", json)
+    end
+end
+
+local function fmt_safe_remaining(pos, dur, is_series)
+    pos = tonumber(pos) or 0
+    dur = tonumber(dur) or 0
+    if dur <= 0 then return "" end
+    if has_rmn_common and rmn_common.format_remaining then
+        return rmn_common.format_remaining(pos, dur, is_series)
+    end
+    local rem = math.floor(dur - pos)
+    if dur > 120 and rem < 15 then return "✓" end
+    if rem <= 0 then return "✓" end
+    local h = math.floor(rem / 3600)
+    local m = math.floor((rem % 3600) / 60)
+    local s = rem % 60
+    if h > 0 then return string.format("-%d:%02d:%02d", h, m, s) end
+    return string.format("-%02d:%02d", m, s)
+end
+
+local function resolve_poster_from_caches(title, is_series, imdb)
+    if imdb and imdb ~= "" then
+        return "https://live.metahub.space/poster/small/" .. tostring(imdb) .. "/img"
+    end
+    local nt = wl_norm_title(title)
+    if nt == "" then return nil end
+    local want_sub = is_series and "series" or "movie"
+    for _, w in ipairs(watchlist_items) do
+        if w.poster and w.poster ~= "" and wl_norm_title(w.title) == nt then
+            return w.poster
+        end
+    end
+    for _, src in ipairs({ discover_cache.featured, discover_cache.imdb_movies, discover_cache.imdb_series, discover_cache.movies, discover_cache.series }) do
+        if type(src) == "table" then
+            for _, d in ipairs(src) do
+                if type(d) == "table" and d.poster and d.poster ~= "" and wl_norm_title(d.title) == nt then
+                    local ds = (d.subtype == "series") and "series" or "movie"
+                    if ds == want_sub then return d.poster end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local set_active
+local function open_local_file_from_wl(p)
+    if set_active then set_active(false) end
+    mp.commandv("loadfile", p, "replace")
+end
 
 local function count_watchlist_updates()
     local n = 0
@@ -172,7 +275,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.25.5"
+local app_version = "3.26.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -243,7 +346,7 @@ local function remove_poster_slot(slot_idx)
 end
 
 local function remove_all_poster_overlays()
-    for slot_idx = 1, 5 do
+    for slot_idx = 1, 9 do
         poster_slots[slot_idx] = nil
         remove_poster_slot(slot_idx)
     end
@@ -1220,6 +1323,95 @@ local function load_state()
     local wl = read_json(watchlist_file)
     watchlist_items = (type(wl) == "table") and wl or {}
 
+    local cd = read_json(continue_dismissed_file)
+    continue_dismissed = (type(cd) == "table") and cd or {}
+
+    -- Build smart Continue Watching list:
+    --   Series: >= 2 watched/started episodes OR currently mid-episode (> 120s & not in last 30s credits)
+    --   Movies: in-progress (>= 15 min, or >= 10% for shorter films > 5 min) & not in last 5 min credits
+    local sp_cache = read_json(config_dir .. "/archive_cache/season_playlists.json")
+    local cw_list = {}
+    for _, gid in ipairs(group_order) do
+        local grp = groups[gid]
+        if grp and grp.items and #grp.items > 0 then
+            local rep = grp.items[1]
+            local dismissed_at = tonumber(continue_dismissed[gid]) or 0
+            local rep_ts = tonumber(rep.updated_at) or 0
+            if rep_ts > dismissed_at then
+                local pos = tonumber(rep.pos) or 0
+                local dur = tonumber(rep.dur) or 0
+                local is_comp = rep.completed == true
+                if has_rmn_common and rmn_common.is_media_completed and dur > 0 then
+                    is_comp = is_comp or rmn_common.is_media_completed(pos, dur, grp.is_series)
+                end
+                local include = false
+                local next_url, next_badge = nil, nil
+                if grp.is_series then
+                    local ep_seen = {}
+                    local ep_count = 0
+                    for _, gi in ipairs(grp.items) do
+                        local ek = string.format("%d:%d", tonumber(gi.season) or 1, tonumber(gi.episode) or 1)
+                        if not ep_seen[ek] then
+                            ep_seen[ek] = true
+                            if gi.completed or (tonumber(gi.pos) or 0) > 60 then
+                                ep_count = ep_count + 1
+                            end
+                        end
+                    end
+                    if ep_count >= 2 or ((not is_comp) and pos > 120) then
+                        include = true
+                        if is_comp and rep.source == "stream" and rep.url and sp_cache and type(sp_cache._map) == "table" and type(sp_cache._groups) == "table" then
+                            local tk = rep.url:gsub("[?#].*$", ""):lower()
+                            local gk = sp_cache._map[tk]
+                            local sgrp = gk and sp_cache._groups[gk]
+                            if type(sgrp) == "table" then
+                                for si, su in ipairs(sgrp) do
+                                    if tostring(su):gsub("[?#].*$", ""):lower() == tk and sgrp[si + 1] then
+                                        next_url = sgrp[si + 1]
+                                        local ns, ne
+                                        if has_rmn_common and rmn_common.extract_ep_nums then
+                                            ns, ne = rmn_common.extract_ep_nums(next_url)
+                                        end
+                                        next_badge = (ns and ne) and string.format("S%02dE%02d", ns, ne) or "Next"
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                else
+                    if (not is_comp) and (pos >= 900 or (dur > 300 and pos >= dur * 0.10)) then
+                        include = true
+                    end
+                end
+                if include then
+                    cw_list[#cw_list + 1] = {
+                        gid = gid,
+                        title = rep.title,
+                        source = rep.source,
+                        path = rep.path,
+                        url = rep.url,
+                        tag = rep.tag,
+                        badge = rep.badge,
+                        season = rep.season,
+                        episode = rep.episode,
+                        is_series = grp.is_series,
+                        subtype = grp.is_series and "series" or "movie",
+                        pos = pos,
+                        dur = dur,
+                        completed = is_comp,
+                        updated_at = rep_ts,
+                        next_url = next_url,
+                        next_badge = next_badge,
+                        poster = resolve_poster_from_caches(rep.title, grp.is_series, rep.imdb),
+                    }
+                end
+            end
+        end
+    end
+    table.sort(cw_list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+    continue_items = cw_list
+
     local tr = read_json(thumb_dir .. "/top_rated_cache.json")
     discover_cache.top = (type(tr) == "table") and tr or {}
 
@@ -1587,13 +1779,17 @@ render = function(menu_type_override)
         { id = "nav_watchlist", label = "★   Watchlist", hint = (function()
             local upd = count_watchlist_updates()
             if upd > 0 then return tostring(upd) .. " NEW" end
-            return (#watchlist_items > 0) and tostring(#watchlist_items) or ""
+            local tot = #watchlist_items + #continue_items
+            return (tot > 0) and tostring(#watchlist_items > 0 and #watchlist_items or #continue_items) or ""
         end)(), active = (active_tab == "watchlist"), fn = function()
             active_tab = "watchlist"
             watchlist_scroll = 0
+            watchlist_page = 0
+            continue_page = 0
             remove_thumb_overlay()
             remove_all_poster_overlays()
             load_state()
+            mp.commandv("script-message", "rmn-watchlist-backfill-posters")
             trigger_watchlist_check(false)
             render()
         end },
@@ -1959,37 +2155,15 @@ render = function(menu_type_override)
 
     if active_tab == "watchlist" then
         remove_thumb_overlay()
-        remove_all_poster_overlays()
         local upd_count = count_watchlist_updates()
-        draw_text(out, cx, cy + 16 * s, "★  Watchlist", 20 * s, C.text, 4, true)
-        local sub_txt = tostring(#watchlist_items) .. " saved"
-        if upd_count > 0 then
-            sub_txt = sub_txt .. "  •  " .. tostring(upd_count) .. " new update" .. (upd_count > 1 and "s" or "")
-        end
-        local btn_w_chk = 116 * s
-        local btn_x_chk = cx + cw - btn_w_chk
-        draw_button(out, s, "wl_check_btn", btn_x_chk, cy + 2 * s, btn_w_chk, 28 * s, "↻ Check Updates", false, function()
-            trigger_watchlist_check(true)
-        end, 11.0)
-        local info_right = btn_x_chk - 12 * s
-        if upd_count > 0 then
-            local btn_w_seen = 96 * s
-            local btn_x_seen = btn_x_chk - btn_w_seen - 8 * s
-            draw_button(out, s, "wl_seen_btn", btn_x_seen, cy + 2 * s, btn_w_seen, 28 * s, "✓ Mark Seen", true, function()
-                for _, w in ipairs(watchlist_items) do clear_wl_update_fields(w) end
-                write_json(watchlist_file, watchlist_items)
-                set_notice("info", "All watchlist updates marked as seen", 2.0)
-                render()
-            end, 11.0)
-            info_right = btn_x_seen - 12 * s
-        end
-        draw_text(out, info_right, cy + 16 * s, sub_txt, 12 * s, (upd_count > 0) and C.accent or C.muted, 6, upd_count > 0)
-        cy = cy + 44 * s
 
         local function wl_remove(target)
             local kept = {}
             for _, v in ipairs(watchlist_items) do
-                local same = (target.url and v.url == target.url) or (target.title and v.title == target.title)
+                local same = (target.url and v.url and v.url == target.url)
+                    or (target.imdb and v.imdb and v.imdb ~= "" and v.imdb == target.imdb)
+                    or (target.local_path and v.local_path and v.local_path == target.local_path)
+                    or (target.title and v.title == target.title and (v.subtype or "") == (target.subtype or ""))
                 if not same then kept[#kept + 1] = v end
             end
             watchlist_items = kept
@@ -1997,68 +2171,352 @@ render = function(menu_type_override)
             render()
         end
 
-        if #watchlist_items == 0 then
-            draw_box(out, cx, cy, cw, 160 * s, C.card, C.border, 6 * s, hair)
-            draw_text(out, cx + cw / 2, cy + 68 * s, "Your watchlist is empty", 15 * s, C.muted, 5, true)
-            draw_text(out, cx + cw / 2, cy + 96 * s, "Click ☆ on any card in Discover to save it here", 12 * s, C.dim, 5, false)
-        else
-            local row_h = 54 * s
-            local rgap = 8 * s
-            local max_rows = math.max(1, math.floor((wh - cy - 16 * s) / (row_h + rgap)))
-            local max_sc = math.max(0, #watchlist_items - max_rows)
-            if watchlist_scroll > max_sc then watchlist_scroll = max_sc end
-            for r = 1, math.min(max_rows, #watchlist_items - watchlist_scroll) do
-                local it = watchlist_items[watchlist_scroll + r]
-                if not it then break end
-                local rid = "wl_row_" .. r
-                local is_h = (hover_id == rid)
-                draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
-                local tag = (it.subtype == "series") and "TV" or "FILM"
-                draw_box(out, cx + 14 * s, cy + 15 * s, 42 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
-                draw_text(out, cx + 35 * s, cy + 27 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
-                local title_txt = it.title or "Untitled"
-                draw_text(out, cx + 68 * s, cy + 27 * s, title_txt, 13.5 * s, C.text, 4, true)
-                if it.update_badge and it.update_badge ~= "" then
-                    local is_qual = (it.update_kind == "quality")
-                    local badge_txt = tostring(it.update_badge)
-                    local badge_w = math.max(58 * s, (#badge_txt * 7.2 + 16) * s)
-                    local badge_x = math.min(cx + cw - 230 * s - badge_w, cx + 68 * s + (#title_txt * 7.6 + 14) * s)
-                    if badge_x > cx + 68 * s then
-                        local b_bg = is_qual and C.badge_q_bg or C.badge_ep_bg
-                        local b_fg = is_qual and C.badge_q_fg or C.badge_ep_fg
-                        draw_box(out, badge_x, cy + 16 * s, badge_w, 22 * s, b_bg, b_fg, 3 * s, hair)
-                        draw_text(out, badge_x + badge_w / 2, cy + 27 * s, badge_txt, 9.5 * s, b_fg, 5, true)
+        local function open_wl_item(item)
+            if item.update_badge and item.update_badge ~= "" then
+                clear_wl_update_fields(item)
+                write_json(watchlist_file, watchlist_items)
+            end
+            if item.latest_ep_url and item.update_kind == "episode" then
+                set_notice("info", "⟳ Playing " .. tostring(item.title or "") .. " " .. tostring(item.latest_ep_label or ""), 10)
+                mp.commandv("script-message", "open-url-load", item.latest_ep_url)
+            elseif item.idx then
+                mp.commandv("script-message", "archive-select-item", tostring(item.idx))
+            elseif item.f2m_url and item.f2m_url ~= "" then
+                set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
+                mp.commandv("script-message", "archive-open-f2m-url", item.subtype or "movie", item.f2m_url, item.title or "")
+            elseif item.url and item.url ~= "" then
+                local clean_u = tostring(item.url):lower():gsub("[?#].*$", "")
+                if clean_u:match("%.mkv$") or clean_u:match("%.mp4$") or clean_u:match("%.webm$") then
+                    mp.commandv("script-message", "open-url-load", item.url)
+                else
+                    set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
+                    mp.commandv("script-message", "archive-open-f2m-url", item.subtype or "movie", item.url, item.title or "")
+                end
+            elseif item.imdb and item.imdb ~= "" then
+                set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
+                mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
+            elseif item.local_path and item.local_path ~= "" then
+                open_local_file_from_wl(item.local_path)
+            end
+        end
+
+        local function dismiss_continue_item(cw_it)
+            if not cw_it or not cw_it.gid then return end
+            continue_dismissed[cw_it.gid] = os.time()
+            write_json(continue_dismissed_file, continue_dismissed)
+            load_state()
+            render()
+        end
+
+        -- Build lookup of watch progress per normalized title so Saved Watchlist cards show live status
+        local prog_map = {}
+        for _, cw_it in ipairs(continue_items) do
+            local nt = wl_norm_title(cw_it.title)
+            if nt ~= "" then prog_map[nt] = cw_it end
+        end
+
+        -- Header row
+        draw_text(out, cx, cy + 15 * s, "★  Watchlist", 20 * s, C.text, 4, true)
+        local btn_w_chk = 122 * s
+        local btn_x_chk = cx + cw - btn_w_chk
+        draw_button(out, s, "wl_check_btn", btn_x_chk, cy + 1 * s, btn_w_chk, 28 * s, "↻ Check Updates", false, function()
+            trigger_watchlist_check(true)
+        end, 11.0)
+        if upd_count > 0 then
+            local btn_w_seen = 96 * s
+            local btn_x_seen = btn_x_chk - btn_w_seen - 8 * s
+            draw_button(out, s, "wl_seen_btn", btn_x_seen, cy + 1 * s, btn_w_seen, 28 * s, "✓ Mark Seen", true, function()
+                for _, w in ipairs(watchlist_items) do clear_wl_update_fields(w) end
+                write_json(watchlist_file, watchlist_items)
+                set_notice("info", "All watchlist updates marked as seen", 2.0)
+                render()
+            end, 11.0)
+        end
+        cy = cy + 38 * s
+
+        -- Filter pills with live counts
+        local pill_y, pill_h, pgap = cy, 30 * s, 7 * s
+        local px_bar = cx
+        local plan_count = 0
+        for _, w in ipairs(watchlist_items) do
+            if not prog_map[wl_norm_title(w.title)] then plan_count = plan_count + 1 end
+        end
+        local wl_pills = {
+            { id = "wl_f_all",      lbl = "All",                                   f = "all",      w = 54 * s },
+            { id = "wl_f_continue", lbl = "▶ Continue (" .. #continue_items .. ")", f = "continue", w = 108 * s },
+            { id = "wl_f_updates",  lbl = "🔔 Updates (" .. upd_count .. ")",       f = "updates",  w = 108 * s },
+            { id = "wl_f_plan",     lbl = "Plan (" .. plan_count .. ")",           f = "plan",     w = 82 * s },
+            { id = "wl_f_movies",   lbl = "Movies",                                f = "movies",   w = 72 * s },
+            { id = "wl_f_series",   lbl = "Series",                                f = "series",   w = 70 * s },
+        }
+        for _, p in ipairs(wl_pills) do
+            local is_act = (watchlist_filter == p.f)
+            draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, is_act, function()
+                watchlist_filter = p.f
+                watchlist_page = 0
+                watchlist_scroll = 0
+                continue_page = 0
+                remove_all_poster_overlays()
+                render()
+            end, 11.0)
+            px_bar = px_bar + p.w + pgap
+        end
+        cy = cy + pill_h + 16 * s
+
+        -- Track which overlay slots we use this frame so unused ones are cleared cleanly
+        local used_slots = {}
+
+        -- 1. Continue Watching Section (shown on "all" when non-empty, or full view on "continue")
+        local show_continue = ((watchlist_filter == "all" and #continue_items > 0) or watchlist_filter == "continue")
+        if show_continue then
+            local cw_cols = 4
+            local cw_gap = 12 * s
+            local cw_card_w = (cw - cw_gap * (cw_cols - 1)) / cw_cols
+            local cw_card_h = (watchlist_filter == "continue") and 168 * s or 116 * s
+            local cw_thumb_w = math.floor(cw_card_w * 0.34)
+            local max_cw_page = math.max(0, #continue_items - cw_cols)
+            if continue_page > max_cw_page then continue_page = max_cw_page end
+
+            draw_text(out, cx, cy + 10 * s, "▶  Continue Watching", 13.5 * s, C.text, 4, true)
+            if #continue_items > cw_cols then
+                draw_icon_btn(out, s, "cw_prev", cx + cw - 66 * s, cy - 2 * s, 28 * s, 24 * s, "‹", C.btn_hover, function()
+                    continue_page = math.max(0, continue_page - cw_cols); render()
+                end)
+                draw_icon_btn(out, s, "cw_next", cx + cw - 32 * s, cy - 2 * s, 28 * s, 24 * s, "›", C.btn_hover, function()
+                    continue_page = math.min(max_cw_page, continue_page + cw_cols); render()
+                end)
+            end
+            cy = cy + 28 * s
+
+            if #continue_items == 0 then
+                draw_box(out, cx, cy, cw, 112 * s, C.card, C.border, 6 * s, hair)
+                draw_text(out, cx + cw / 2, cy + 48 * s, "No active movies or series yet", 13.5 * s, C.muted, 5, true)
+                draw_text(out, cx + cw / 2, cy + 72 * s, "Series with 2+ episodes or movies in progress appear here automatically", 11 * s, C.dim, 5, false)
+                cy = cy + 128 * s
+            else
+                local cw_show = (watchlist_filter == "continue") and math.min(8, #continue_items - continue_page) or math.min(cw_cols, #continue_items - continue_page)
+                local idx_in_grid = 0
+                for slot_i = 1, cw_show do
+                    local ci = continue_items[continue_page + slot_i]
+                    if not ci then break end
+                    local col = idx_in_grid % cw_cols
+                    local row = math.floor(idx_in_grid / cw_cols)
+                    local card_x = cx + col * (cw_card_w + cw_gap)
+                    local card_y = cy + row * (cw_card_h + 10 * s)
+                    if card_y + cw_card_h > wh - 12 * s then break end
+                    local cid = "cw_card_" .. slot_i
+                    local is_h = (hover_id == cid)
+                    draw_box(out, card_x, card_y, cw_card_w, cw_card_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 5 * s, hair)
+                    draw_box(out, card_x + 4 * s, card_y + 4 * s, cw_thumb_w, cw_card_h - 8 * s, C.poster, nil, 3 * s)
+                    draw_text(out, card_x + 4 * s + cw_thumb_w / 2, card_y + cw_card_h / 2, ci.is_series and "TV" or "FILM", 13 * s, C.dim, 5, true)
+
+                    local pslot = 5 + slot_i
+                    if pslot <= 9 and ci.poster and ci.poster ~= "" then
+                        used_slots[pslot] = true
+                        request_poster_slot(pslot, ci.poster, card_x + 5 * s, card_y + 5 * s, cw_thumb_w - 2 * s, cw_card_h - 10 * s)
+                    end
+
+                    local tx = card_x + cw_thumb_w + 12 * s
+                    local tw = cw_card_w - cw_thumb_w - 20 * s
+                    local t_disp = tostring(ci.title or "Untitled")
+                    if #t_disp > 18 then t_disp = t_disp:sub(1, 16) .. ".." end
+                    draw_text(out, tx, card_y + 20 * s, t_disp, 12.5 * s, C.text, 4, true)
+
+                    local sub_line
+                    if ci.completed and ci.next_badge then
+                        sub_line = "▶ Next: " .. ci.next_badge
+                    elseif ci.completed then
+                        sub_line = (ci.badge or "") .. " • Finished"
+                    else
+                        local rem_s = fmt_safe_remaining(ci.pos, ci.dur, ci.is_series)
+                        sub_line = (ci.badge and ci.badge ~= "" and (ci.badge .. " • ") or "") .. (rem_s ~= "" and rem_s or fmt_time(ci.pos))
+                    end
+                    draw_text(out, tx, card_y + 42 * s, sub_line, 10.5 * s, ci.completed and C.success or C.accent, 4, ci.completed or false)
+
+                    -- Progress bar
+                    local pct = (ci.dur > 0) and math.min(100, math.floor((ci.pos / ci.dur) * 100)) or 0
+                    if ci.completed then pct = 100 end
+                    local bar_y = card_y + cw_card_h - 40 * s
+                    draw_box(out, tx, bar_y, tw, 4 * s, C.bg, nil, 2 * s)
+                    if pct > 0 then
+                        draw_box(out, tx, bar_y, math.max(6 * s, tw * pct / 100), 4 * s, ci.completed and C.success or C.accent, nil, 2 * s)
+                    end
+
+                    -- Bottom action buttons: Play/Next | ☆/★ | ✕
+                    local in_wl_c = is_item_in_watchlist(ci)
+                    draw_icon_btn(out, s, cid .. "_wl", tx + tw - 54 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, in_wl_c and "★" or "☆", C.btn_hover, function()
+                        toggle_wl_via_archive(ci)
+                    end)
+                    draw_icon_btn(out, s, cid .. "_rm", tx + tw - 26 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, "✕", C.close_hover, function()
+                        dismiss_continue_item(ci)
+                    end)
+                    draw_text(out, tx, card_y + cw_card_h - 19 * s, ci.completed and (ci.next_url and "▶ Next EP" or "↻ Replay") or "▶ Resume", 10.5 * s, C.muted, 4, true)
+                    add_hitbox(cid, card_x, card_y, cw_card_w, cw_card_h - 32 * s, function()
+                        if ci.completed and ci.next_url then
+                            mp.commandv("script-message", "open-url-load", ci.next_url)
+                        else
+                            play_item(ci)
+                        end
+                    end)
+                    add_hitbox(cid .. "_play", tx, card_y + cw_card_h - 32 * s, tw - 58 * s, 28 * s, function()
+                        if ci.completed and ci.next_url then
+                            mp.commandv("script-message", "open-url-load", ci.next_url)
+                        else
+                            play_item(ci)
+                        end
+                    end)
+                    idx_in_grid = idx_in_grid + 1
+                end
+                local rows_used = math.ceil(idx_in_grid / cw_cols)
+                cy = cy + rows_used * (cw_card_h + 10 * s) + 10 * s
+            end
+        end
+
+        -- 2. Saved Watchlist Section (filtered)
+        if watchlist_filter ~= "continue" then
+            local filtered_wl = {}
+            for _, w in ipairs(watchlist_items) do
+                local nt = wl_norm_title(w.title)
+                local has_upd = (w.update_badge and w.update_badge ~= "")
+                local is_ser = (w.subtype == "series")
+                local keep = true
+                if watchlist_filter == "updates" then keep = has_upd
+                elseif watchlist_filter == "plan" then keep = (not prog_map[nt])
+                elseif watchlist_filter == "movies" then keep = (not is_ser)
+                elseif watchlist_filter == "series" then keep = is_ser end
+                if keep then filtered_wl[#filtered_wl + 1] = w end
+            end
+
+            local sec_title = "★  Saved Watchlist (" .. #filtered_wl .. ")"
+            if watchlist_filter == "updates" then sec_title = "🔔  New Updates (" .. #filtered_wl .. ")"
+            elseif watchlist_filter == "plan" then sec_title = "Plan to Watch (" .. #filtered_wl .. ")"
+            elseif watchlist_filter == "movies" then sec_title = "Saved Movies (" .. #filtered_wl .. ")"
+            elseif watchlist_filter == "series" then sec_title = "Saved Series (" .. #filtered_wl .. ")" end
+
+            local card_count = 5
+            local max_wl_page = math.max(0, #filtered_wl - card_count)
+            if watchlist_page > max_wl_page then watchlist_page = max_wl_page end
+
+            draw_text(out, cx, cy + 10 * s, sec_title, 13.5 * s, C.text, 4, true)
+            if #filtered_wl > card_count then
+                draw_icon_btn(out, s, "wl_prev", cx + cw - 66 * s, cy - 2 * s, 28 * s, 24 * s, "‹", C.btn_hover, function()
+                    watchlist_page = math.max(0, watchlist_page - card_count); render()
+                end)
+                draw_icon_btn(out, s, "wl_next", cx + cw - 32 * s, cy - 2 * s, 28 * s, 24 * s, "›", C.btn_hover, function()
+                    watchlist_page = math.min(max_wl_page, watchlist_page + card_count); render()
+                end)
+            end
+            cy = cy + 28 * s
+
+            if #filtered_wl == 0 then
+                draw_box(out, cx, cy, cw, 128 * s, C.card, C.border, 6 * s, hair)
+                local empty_msg = (watchlist_filter == "updates") and "All caught up — no new episodes or quality upgrades"
+                    or "Nothing saved here yet"
+                draw_text(out, cx + cw / 2, cy + 52 * s, empty_msg, 14 * s, C.muted, 5, true)
+                draw_text(out, cx + cw / 2, cy + 80 * s, "Click ☆ in Discover, Search (^F), History, or the Right-Click menu while watching", 11.5 * s, C.dim, 5, false)
+            else
+                local gap = 14 * s
+                local card_w = (cw - gap * (card_count - 1)) / card_count
+                local avail_h = wh - cy - 16 * s
+                local poster_h = math.min(220 * s, math.max(130 * s, avail_h * 0.62), card_w * 4 / 3)
+                local foot_h = 56 * s
+                local card_h = poster_h + foot_h
+
+                for slot = 1, card_count do
+                    local it = filtered_wl[watchlist_page + slot]
+                    if it then
+                        local card_x = cx + (slot - 1) * (card_w + gap)
+                        local cid = "wl_card_" .. slot
+                        local is_h = (hover_id == cid)
+                        draw_box(out, card_x, cy, card_w, card_h, C.card, is_h and C.accent or C.border, 6 * s, is_h and (1.5 * s) or hair)
+                        draw_box(out, card_x + 1 * s, cy + 1 * s, card_w - 2 * s, poster_h - 1 * s, C.poster, nil, 4 * s)
+
+                        local fb_txt = (it.rating and tonumber(it.rating) and tonumber(it.rating) > 0) and string.format("★ %.1f", tonumber(it.rating))
+                            or ((it.year and tonumber(it.year) and tonumber(it.year) > 0) and tostring(it.year) or (it.subtype == "series" and "TV" or "FILM"))
+                        draw_text(out, card_x + card_w / 2, cy + poster_h / 2, fb_txt, 14 * s, C.dim, 5, true)
+
+                        local p_url = it.poster
+                        if (not p_url or p_url == "") and it.imdb and it.imdb ~= "" then
+                            p_url = "https://live.metahub.space/poster/small/" .. tostring(it.imdb) .. "/img"
+                        end
+                        if p_url and p_url ~= "" then
+                            used_slots[slot] = true
+                            request_poster_slot(slot, p_url, card_x + 2 * s, cy + 2 * s, card_w - 4 * s, poster_h - 4 * s)
+                        end
+
+                        -- Update pill overlay in footer if new episode/season/quality found
+                        local short_t = tostring(it.title or "Untitled")
+                        if #short_t > 19 then short_t = short_t:sub(1, 17) .. ".." end
+                        draw_text(out, card_x + 8 * s, cy + poster_h + 17 * s, short_t, 12 * s, C.text, 4, true)
+
+                        local sub_p = {}
+                        if it.update_badge and it.update_badge ~= "" then
+                            sub_p[#sub_p + 1] = tostring(it.update_badge)
+                        elseif prog_map[wl_norm_title(it.title)] then
+                            local p_it = prog_map[wl_norm_title(it.title)]
+                            sub_p[#sub_p + 1] = p_it.completed and "✓ Done" or (p_it.badge or "Watching")
+                        else
+                            if it.year and tonumber(it.year) and tonumber(it.year) > 0 then sub_p[#sub_p + 1] = tostring(it.year) end
+                            if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then sub_p[#sub_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
+                        end
+                        local sub_col = (it.update_badge and it.update_badge ~= "") and ((it.update_kind == "quality") and C.badge_q_fg or C.badge_ep_fg)
+                            or (prog_map[wl_norm_title(it.title)] and C.accent or C.muted)
+                        draw_text(out, card_x + 8 * s, cy + poster_h + 38 * s, table.concat(sub_p, " • "), 10 * s, sub_col, 4, (it.update_badge ~= nil and it.update_badge ~= ""))
+
+                        draw_icon_btn(out, s, cid .. "_rm", card_x + card_w - 28 * s, cy + poster_h + 26 * s, 22 * s, 22 * s, "✕", C.close_hover, function()
+                            wl_remove(it)
+                        end)
+                        add_hitbox(cid, card_x, cy, card_w, card_h - 28 * s, function() open_wl_item(it) end)
+                        add_hitbox(cid .. "_open", card_x, cy + poster_h, card_w - 30 * s, foot_h, function() open_wl_item(it) end)
                     end
                 end
-                local hint_p = {}
-                if it.year and tonumber(it.year) and tonumber(it.year) > 0 then hint_p[#hint_p + 1] = tostring(it.year) end
-                if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then hint_p[#hint_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
-                draw_text(out, cx + cw - 102 * s, cy + 27 * s, table.concat(hint_p, " • "), 11.5 * s, C.muted, 6, false)
-                draw_icon_btn(out, s, rid .. "_rm", cx + cw - 86 * s, cy + 10 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
-                    wl_remove(it)
-                end)
-                local function open_wl_item(item)
-                    if item.update_badge and item.update_badge ~= "" then
-                        clear_wl_update_fields(item)
-                        write_json(watchlist_file, watchlist_items)
+
+                cy = cy + card_h + 16 * s
+
+                -- Remaining items as compact sleek rows
+                local row_h = 46 * s
+                local rgap = 8 * s
+                local list_start = watchlist_page + card_count + 1
+                local max_rows = math.max(0, math.min(#filtered_wl - list_start + 1, math.floor((wh - cy - 14 * s) / (row_h + rgap))))
+                for r = 1, max_rows do
+                    local it = filtered_wl[list_start + r - 1]
+                    if not it then break end
+                    local rid = "wl_row_" .. r
+                    local is_h = (hover_id == rid)
+                    draw_box(out, cx, cy, cw, row_h, is_h and C.btn or C.card, is_h and C.accent or C.border, 4 * s, hair)
+                    local tag = (it.subtype == "series") and "TV" or (it.local_path and "FILE" or "FILM")
+                    draw_box(out, cx + 12 * s, cy + 11 * s, 42 * s, 24 * s, it.subtype == "series" and C.accent_dim or C.btn, nil, 3 * s)
+                    draw_text(out, cx + 33 * s, cy + 23 * s, tag, 10 * s, it.subtype == "series" and C.accent or C.muted, 5, true)
+                    draw_text(out, cx + 64 * s, cy + 23 * s, it.title or "Untitled", 13 * s, C.text, 4, true)
+                    if it.update_badge and it.update_badge ~= "" then
+                        local is_qual = (it.update_kind == "quality")
+                        local b_txt = tostring(it.update_badge)
+                        local b_w = math.max(58 * s, (#b_txt * 7.2 + 16) * s)
+                        local b_x = cx + cw - 210 * s - b_w
+                        draw_box(out, b_x, cy + 12 * s, b_w, 22 * s, is_qual and C.badge_q_bg or C.badge_ep_bg, is_qual and C.badge_q_fg or C.badge_ep_fg, 3 * s, hair)
+                        draw_text(out, b_x + b_w / 2, cy + 23 * s, b_txt, 9.5 * s, is_qual and C.badge_q_fg or C.badge_ep_fg, 5, true)
                     end
-                    if item.idx then
-                        mp.commandv("script-message", "archive-select-item", tostring(item.idx))
-                    elseif item.url then
-                        set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
-                        mp.commandv("script-message", "archive-open-f2m-url", item.subtype or "movie", item.url, item.title or "")
-                    elseif item.imdb then
-                        set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
-                        mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
-                    end
+                    local hint_p = {}
+                    if it.year and tonumber(it.year) and tonumber(it.year) > 0 then hint_p[#hint_p + 1] = tostring(it.year) end
+                    if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then hint_p[#hint_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
+                    draw_text(out, cx + cw - 102 * s, cy + 23 * s, table.concat(hint_p, " • "), 11 * s, C.muted, 6, false)
+                    draw_icon_btn(out, s, rid .. "_rm", cx + cw - 86 * s, cy + 8 * s, 32 * s, 30 * s, "✕", C.close_hover, function()
+                        wl_remove(it)
+                    end)
+                    draw_button(out, s, rid .. "_play", cx + cw - 46 * s, cy + 8 * s, 36 * s, 30 * s, "▶", false, function()
+                        open_wl_item(it)
+                    end, 12)
+                    add_hitbox(rid, cx, cy, cw - 96 * s, row_h, function() open_wl_item(it) end)
+                    cy = cy + row_h + rgap
                 end
-                draw_button(out, s, rid .. "_play", cx + cw - 46 * s, cy + 10 * s, 36 * s, 34 * s, "▶", false, function()
-                    open_wl_item(it)
-                end, 12.5)
-                add_hitbox(rid, cx, cy, cw - 96 * s, row_h, function()
-                    open_wl_item(it)
-                end)
-                cy = cy + row_h + rgap
+            end
+        end
+
+        -- Remove any unused poster overlay slots cleanly
+        for slot_i = 1, 9 do
+            if not used_slots[slot_i] then
+                poster_slots[slot_i] = nil
+                remove_poster_slot(slot_i)
             end
         end
 
@@ -2304,9 +2762,14 @@ render = function(menu_type_override)
 
     if hero then
         local pct = (hero.dur > 0) and math.min(100, math.floor((hero.pos / hero.dur) * 100)) or 0
-        if hero.completed then pct = 100 end
+        local hero_is_series = (hero.season ~= nil or hero.episode ~= nil)
+        if hero.completed or (has_rmn_common and rmn_common.is_media_completed and rmn_common.is_media_completed(hero.pos, hero.dur, hero_is_series)) then
+            hero.completed = true
+            pct = 100
+        end
+        local hero_rem = fmt_safe_remaining(hero.pos, hero.dur, hero_is_series)
         local time_label = hero.completed and "✓"
-            or (hero.dur > 0 and string.format("%s / %s", fmt_time(hero.pos), fmt_time(hero.dur)) or fmt_time(hero.pos))
+            or (hero.dur > 0 and string.format("%s / %s  (%s)", fmt_time(hero.pos), fmt_time(hero.dur), hero_rem) or fmt_time(hero.pos))
 
         -- Left 16:9 poster/thumbnail block
         local pw = math.min(312 * s, cw * 0.36)
@@ -2366,6 +2829,10 @@ render = function(menu_type_override)
             draw_button(out, s, "hero_archive", rx + 158 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
                 mp.commandv("script-message", "archive-search")
             end, 13)
+            local hero_in_wl = is_item_in_watchlist(hero)
+            draw_icon_btn(out, s, "hero_wl", rx + 294 * s, cy + 138 * s, 40 * s, 40 * s, hero_in_wl and "★" or "☆", C.btn_hover, function()
+                toggle_wl_via_archive(hero)
+            end)
         end
     else
         remove_thumb_overlay()
@@ -2421,20 +2888,27 @@ render = function(menu_type_override)
             draw_box(out, cx + 14 * s, cy + 14 * s, 30 * s, 28 * s, pill_bg, nil, 3 * s)
             draw_text(out, cx + 29 * s, cy + 28 * s, it.tag, 13 * s, pill_fg, 5, false)
 
-            local t_str = it.completed and "✓"
-                or (it.dur > 0 and string.format("%s / %s", fmt_time(it.pos), fmt_time(it.dur)) or fmt_time(it.pos))
+            local r_is_ser = (it.season ~= nil or it.episode ~= nil)
+            local r_comp = it.completed or (has_rmn_common and rmn_common.is_media_completed and rmn_common.is_media_completed(it.pos, it.dur, r_is_ser))
+            local r_rem = fmt_safe_remaining(it.pos, it.dur, r_is_ser)
+            local t_str = r_comp and "✓"
+                or (it.dur > 0 and string.format("%s (%s)", fmt_time(it.pos), r_rem) or fmt_time(it.pos))
 
             draw_text(out, cx + 58 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
             draw_text(out, cx + 58 * s, cy + 39 * s, it.has_new_ep and (it.badge .. "  •  NEW EP") or it.badge, 11 * s, it.has_new_ep and C.accent or C.muted, 4, it.has_new_ep == true)
-            draw_text(out, cx + list_w - 114 * s, cy + 28 * s, t_str, 12 * s, it.completed and C.success or C.muted, 6, false)
+            draw_text(out, cx + list_w - 152 * s, cy + 28 * s, t_str, 12 * s, r_comp and C.success or C.muted, 6, false)
+            local r_in_wl = is_item_in_watchlist(it)
+            draw_icon_btn(out, s, rid .. "_wl", cx + list_w - 138 * s, cy + 11 * s, 34 * s, 34 * s, r_in_wl and "★" or "☆", C.btn_hover, function()
+                toggle_wl_via_archive(it)
+            end)
             draw_icon_btn(out, s, rid .. "_rm", cx + list_w - 96 * s, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
                 remove_history_item(it)
             end)
             draw_button(out, s, rid .. "_btn", cx + list_w - 54 * s, cy + 11 * s, 40 * s, 34 * s,
-                it.completed and "↻" or "▶", false, function()
+                r_comp and "↻" or "▶", false, function()
                     play_item(it)
                 end, 12.5)
-            add_hitbox(rid, cx, cy, list_w - 102 * s, row_h, function() play_item(it) end)
+            add_hitbox(rid, cx, cy, list_w - 144 * s, row_h, function() play_item(it) end)
 
             cy = cy + row_h + gap
         end
@@ -2579,7 +3053,7 @@ local function disable_uosc_player_ui(should_hide)
     end
 end
 
-local function set_active(on)
+set_active = function(on)
     if on then
         active = true
         hover_id = nil
@@ -2747,14 +3221,14 @@ mp.register_script_message("rmn-watchlist-updated", function()
     if active then render() end
 end)
 
-mp.add_timeout(2.0, function()
-    prune_poster_cache(true)
+mp.register_script_message("rmn-watchlist-changed", function()
+    local wl = read_json(watchlist_file)
+    if type(wl) == "table" then watchlist_items = wl end
+    if active then render() end
 end)
 
-mp.add_timeout(4.5, function()
-    if #watchlist_items > 0 then
-        trigger_watchlist_check(false)
-    end
+mp.add_timeout(2.0, function()
+    prune_poster_cache(true)
 end)
 
 local function apply_ui_theme(theme_name, persist)

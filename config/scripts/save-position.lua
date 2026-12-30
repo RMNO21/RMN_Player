@@ -334,12 +334,13 @@ local function track_position()
         db.paths[normalize_path(path)] = fp
     end
 
-    -- Completion threshold: 5% from end, capped at max 10 seconds
+    -- Media-aware completion threshold (movies: up to 5 min credits, series: 30s credits)
     local is_completed
     if has_rmn_common and rmn_common.is_media_completed then
-        is_completed = rmn_common.is_media_completed(pos, dur)
+        local is_series = rmn_common.is_series_hint and rmn_common.is_series_hint(path) or nil
+        is_completed = rmn_common.is_media_completed(pos, dur, is_series)
     else
-        local tail_margin = (dur > 0) and math.min(10, dur * 0.05) or 0
+        local tail_margin = (dur > 0) and math.min(30, dur * 0.05) or 0
         is_completed = (dur > 0 and pos >= (dur - tail_margin))
     end
     local save_pos = is_completed and 0 or pos

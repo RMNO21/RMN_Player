@@ -28,15 +28,6 @@ function M.is_windows(mp_mod)
     return package.config:sub(1, 1) == "\\"
 end
 
--- Completion rule: 5% from end, capped at max 10 seconds
-function M.is_media_completed(pos, dur)
-    pos = tonumber(pos) or 0
-    dur = tonumber(dur) or 0
-    if dur <= 0 then return false end
-    local tail_margin = math.min(10, dur * 0.05)
-    return pos >= (dur - tail_margin)
-end
-
 -- Extracts (season, episode) numbers from S01E02, 1x02, or Season 1 Episode 2 patterns
 function M.extract_ep_nums(str)
     if not str or str == "" then return nil, nil end
@@ -48,6 +39,60 @@ function M.extract_ep_nums(str)
     sn, en = s:match("[sS]eason%s+(%d+)%s+[eE]pisode%s+(%d+)")
     if sn and en then return tonumber(sn), tonumber(en) end
     return nil, nil
+end
+
+function M.is_series_hint(str)
+    local sn, en = M.extract_ep_nums(str)
+    return (sn ~= nil and en ~= nil)
+end
+
+-- Media-aware completion rule (no -00:00 stuck in credits):
+--   Series: last 30s (capped at 5% of duration) when dur > 300s
+--   Movies: last 5 min / 300s (capped at 8% of duration) when dur >= 2700s;
+--           last 60s (capped at 6%) for medium non-series videos (300s..2700s)
+--   Short clips (<= 300s): last 10s (capped at 5%)
+function M.is_media_completed(pos, dur, is_series)
+    pos = tonumber(pos) or 0
+    dur = tonumber(dur) or 0
+    if dur <= 0 then return false end
+    local tail_margin
+    if dur <= 300 then
+        tail_margin = math.min(10, dur * 0.05)
+    elseif is_series == true then
+        tail_margin = math.min(30, dur * 0.05)
+    elseif is_series == false then
+        if dur >= 2700 then
+            tail_margin = math.min(300, dur * 0.08)
+        else
+            tail_margin = math.min(60, dur * 0.06)
+        end
+    else
+        -- Fallback when caller didn't specify is_series: >= 65 min treated as movie
+        if dur >= 3900 then
+            tail_margin = math.min(300, dur * 0.08)
+        else
+            tail_margin = math.min(30, dur * 0.05)
+        end
+    end
+    return pos >= (dur - tail_margin)
+end
+
+-- Format remaining time safely (NEVER returns "-00:00")
+function M.format_remaining(pos, dur, is_series)
+    pos = tonumber(pos) or 0
+    dur = tonumber(dur) or 0
+    if dur <= 0 then return "" end
+    if M.is_media_completed(pos, dur, is_series) then return "✓" end
+    local rem = math.floor(dur - pos)
+    if dur > 120 and rem < 15 then return "✓" end
+    if rem <= 0 then return "✓" end
+    local h = math.floor(rem / 3600)
+    local m = math.floor((rem % 3600) / 60)
+    local s = rem % 60
+    if h > 0 then
+        return string.format("-%d:%02d:%02d", h, m, s)
+    end
+    return string.format("-%02d:%02d", m, s)
 end
 
 -- Strict weak ordering comparator for series watch history entries.

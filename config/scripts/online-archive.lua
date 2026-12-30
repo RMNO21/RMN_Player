@@ -1064,6 +1064,318 @@ end
 -- uosc Menu UI Flow
 -- ============================================================================
 local open_search_menu
+local wl_file_path = archive_dir .. "/watchlist.json"
+local wl_poster_inflight = {}
+local wl_poster_active = 0
+local wl_poster_queue = {}
+
+local function wl_norm_url(u)
+	if type(u) ~= "string" or u == "" then return nil end
+	return (u:gsub("[?#].*$", ""):gsub("/+$", ""):lower())
+end
+
+local function wl_clean_title(t)
+	local s = tostring(t or ""):gsub("%s*%(%d%d%d%d%)%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+local function read_watchlist()
+	local f = io.open(wl_file_path, "r")
+	if not f then return {} end
+	local raw = f:read("*a")
+	f:close()
+	local ok, data = pcall(utils.parse_json, raw or "")
+	if ok and type(data) == "table" then return data end
+	return {}
+end
+
+local function write_watchlist(list)
+	ensure_archive_dir()
+	local ok, json = pcall(utils.format_json, list or {})
+	if not ok or not json then return false end
+	local tmp = wl_file_path .. ".tmp"
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	f:write(json)
+	f:flush()
+	f:close()
+	return safe_replace_file(tmp, wl_file_path)
+end
+
+local function wl_items_match(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	if a.imdb and b.imdb and a.imdb ~= "" and b.imdb ~= "" and tostring(a.imdb):lower() == tostring(b.imdb):lower() then
+		return true
+	end
+	local ua, ub = wl_norm_url(a.url), wl_norm_url(b.url)
+	if ua and ub and ua == ub then return true end
+	local fa, fb = wl_norm_url(a.f2m_url), wl_norm_url(b.f2m_url)
+	if fa and fb and fa == fb then return true end
+	if a.local_path and b.local_path and a.local_path ~= "" and b.local_path ~= ""
+		and tostring(a.local_path):gsub("\\", "/"):lower() == tostring(b.local_path):gsub("\\", "/"):lower() then
+		return true
+	end
+	local ta = normalize_text(wl_clean_title(a.title))
+	local tb = normalize_text(wl_clean_title(b.title))
+	if ta ~= "" and tb ~= "" and ta == tb then
+		local sa = (a.subtype == "series") and "series" or "movie"
+		local sb = (b.subtype == "series") and "series" or "movie"
+		if sa == sb then return true end
+	end
+	return false
+end
+
+local function is_in_watchlist(candidate, cached_wl)
+	local wl = cached_wl or read_watchlist()
+	for _, w in ipairs(wl) do
+		if wl_items_match(w, candidate) then return true end
+	end
+	return false
+end
+
+local function wl_metahub_poster(imdb_id)
+	if type(imdb_id) == "string" and imdb_id:match("^tt%d+$") then
+		return "https://live.metahub.space/poster/small/" .. imdb_id .. "/img"
+	end
+	return nil
+end
+
+local function pump_wl_poster_queue()
+	while wl_poster_active < 2 and #wl_poster_queue > 0 do
+		local job = table.remove(wl_poster_queue, 1)
+		local qkey = job.key
+		local clean_t = wl_clean_title(job.title)
+		if clean_t == "" then
+			wl_poster_inflight[qkey] = nil
+		else
+			wl_poster_active = wl_poster_active + 1
+			local curl_bin = is_windows() and "curl.exe" or "curl"
+			local q_str = url_encode(clean_t)
+			local api_url = "https://v3.sg.media-imdb.com/suggestion/x/" .. q_str .. ".json"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = false,
+				args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", "Mozilla/5.0", api_url },
+			}, function(ok, res)
+				wl_poster_active = math.max(0, wl_poster_active - 1)
+				wl_poster_inflight[qkey] = nil
+				if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+					local pok, data = pcall(utils.parse_json, res.stdout)
+					if pok and type(data) == "table" and type(data.d) == "table" then
+						local want_series = (job.subtype == "series")
+						local want_norm = normalize_text(clean_t)
+						local want_yr = tonumber(job.year) or 0
+						local best, best_sc = nil, -999
+						for _, d in ipairs(data.d) do
+							if type(d) == "table" and type(d.id) == "string" and d.id:match("^tt%d+$") then
+								local q_lbl = tostring(d.q or ""):lower()
+								local is_tv = (q_lbl:find("tv") ~= nil) or (tostring(d.qid or ""):lower():find("tv") ~= nil)
+								local is_mov = (q_lbl:find("feature") ~= nil) or (tostring(d.qid or ""):lower() == "movie")
+								local sc = 0
+								local d_norm = normalize_text(d.l or "")
+								if d_norm == want_norm then sc = sc + 100
+								elseif d_norm:find(want_norm, 1, true) or want_norm:find(d_norm, 1, true) then sc = sc + 40 end
+								if want_series and is_tv then sc = sc + 35
+								elseif (not want_series) and is_mov then sc = sc + 35
+								elseif (want_series and is_mov) or ((not want_series) and is_tv) then sc = sc - 30 end
+								local dy = tonumber(d.y) or 0
+								if want_yr > 0 and dy > 0 then
+									local diff = math.abs(want_yr - dy)
+									if diff == 0 then sc = sc + 25 elseif diff <= 1 then sc = sc + 10 else sc = sc - 10 end
+								end
+								if type(d.i) == "table" and d.i.imageUrl then sc = sc + 10 end
+								if sc > best_sc then best_sc = sc; best = d end
+							end
+						end
+						if best and best_sc >= 25 then
+							local found_imdb = best.id
+							local raw_img = (type(best.i) == "table" and type(best.i.imageUrl) == "string") and best.i.imageUrl or nil
+							local found_poster = raw_img and raw_img:gsub("%._V1_%.", "._V1_UX300_.") or wl_metahub_poster(found_imdb)
+							if found_poster and found_poster ~= "" then
+								local wl = read_watchlist()
+								local updated = false
+								for _, w in ipairs(wl) do
+									if wl_items_match(w, job) then
+										if (not w.imdb or w.imdb == "") then w.imdb = found_imdb end
+										if (not w.poster or w.poster == "") then w.poster = found_poster end
+										if (not w.year or tonumber(w.year) == 0) and tonumber(best.y) then w.year = tonumber(best.y) end
+										updated = true
+									end
+								end
+								if updated then
+									write_watchlist(wl)
+									mp.commandv("script-message", "rmn-watchlist-changed")
+								end
+							end
+						end
+					end
+				end
+				pump_wl_poster_queue()
+			end)
+		end
+	end
+end
+
+local function resolve_watchlist_poster_async(item)
+	if type(item) ~= "table" then return end
+	if item.poster and item.poster ~= "" then return end
+	local quick_p = wl_metahub_poster(item.imdb)
+	if quick_p then
+		item.poster = quick_p
+		return
+	end
+	local want_norm = normalize_text(wl_clean_title(item.title))
+	local want_sub = (item.subtype == "series") and "series" or "movie"
+	if want_norm ~= "" then
+		for _, src_tbl in ipairs({ discover_data.featured, discover_data.imdb_movies, discover_data.imdb_series, discover_data.movies, discover_data.series }) do
+			if type(src_tbl) == "table" then
+				for _, d in ipairs(src_tbl) do
+					if type(d) == "table" and d.title and normalize_text(wl_clean_title(d.title)) == want_norm then
+						local d_sub = (d.subtype == "series") and "series" or "movie"
+						if d_sub == want_sub then
+							if d.imdb and d.imdb ~= "" and (not item.imdb or item.imdb == "") then item.imdb = d.imdb end
+							if d.poster and d.poster ~= "" then item.poster = d.poster; return end
+							if item.imdb and item.imdb ~= "" then item.poster = wl_metahub_poster(item.imdb); return end
+						end
+					end
+				end
+			end
+		end
+		if #catalog > 0 then
+			for _, e in ipairs(catalog) do
+				if e and e.type == want_sub and e.norm_title == want_norm and e.imdb and e.imdb ~= "" then
+					item.imdb = e.imdb
+					item.poster = wl_metahub_poster(e.imdb)
+					return
+				end
+			end
+		end
+	end
+	local qkey = want_sub .. ":" .. want_norm
+	if want_norm == "" or wl_poster_inflight[qkey] then return end
+	wl_poster_inflight[qkey] = true
+	wl_poster_queue[#wl_poster_queue + 1] = {
+		key = qkey,
+		title = wl_clean_title(item.title),
+		subtype = want_sub,
+		year = tonumber(item.year) or 0,
+		url = item.url,
+		f2m_url = item.f2m_url,
+		local_path = item.local_path,
+	}
+	pump_wl_poster_queue()
+end
+
+local function build_current_media_wl_payload()
+	local path = mp.get_property("path") or ""
+	if path == "" then return nil end
+	local is_web = path:match("^https?://") ~= nil
+	local raw_title = mp.get_property("media-title") or ""
+	local fallback_name = path:match("([^/\\]+)$") or path
+	local src_str = (raw_title ~= "" and raw_title or fallback_name):gsub("%.[a-zA-Z0-9]+$", "")
+	local sn, en = nil, nil
+	if f2m_active_is_series then sn = 1; en = 1 end
+	local ep_src = (src_str .. " " .. fallback_name):gsub("[%._]+", " ")
+	local s1, e1 = ep_src:match("[sS](%d+)[%s%-]*[eE][pP]?(%d+)")
+	if not (s1 and e1) then s1, e1 = ep_src:match("(%d+)[xX](%d+)") end
+	if s1 and e1 then sn, en = tonumber(s1), tonumber(e1) end
+	local is_series = (sn ~= nil and en ~= nil) or (f2m_active_is_series == true)
+	local clean_t = src_str
+	if f2m_active_title and f2m_active_title ~= "" then
+		clean_t = f2m_active_title
+	else
+		clean_t = clean_t:gsub("[%._]+", " ")
+		if is_series then
+			clean_t = clean_t:gsub("%s*[sS]%d+%s*[eE][pP]?%d+.*$", ""):gsub("%s*%d+[xX]%d+.*$", "")
+		end
+		clean_t = clean_t:gsub("%s*%b()", ""):gsub("%s*%(?%d%d%d%d%)?%s*$", ""):gsub("%s*%-?%s*(1080p|720p|2160p|480p|4K|WEB%-?DL|WEBRip|BluRay|x264|x265|HEVC).*$", "")
+		clean_t = clean_t:gsub("^%s+", ""):gsub("%s+$", "")
+	end
+	local yr = tonumber(src_str:match("%((%d%d%d%d)%)") or src_str:match("%.(%d%d%d%d)%.")) or 0
+	if yr < 1900 or yr > 2035 then yr = 0 end
+	local payload = {
+		title = wl_clean_title(clean_t ~= "" and clean_t or fallback_name),
+		subtype = is_series and "series" or "movie",
+		year = yr,
+	}
+	if is_web then
+		payload.url = (f2m_active_url and f2m_active_url ~= "") and f2m_active_url or path
+		if f2m_active_url and f2m_active_url ~= "" then payload.f2m_url = f2m_active_url end
+	else
+		payload.local_path = path
+	end
+	if current_entry_idx and catalog[current_entry_idx] then
+		local e = catalog[current_entry_idx]
+		if e and wl_clean_title(e.title):lower() == payload.title:lower() then
+			payload.idx = current_entry_idx
+			payload.imdb = e.imdb
+			payload.year = e.year or payload.year
+			payload.rating = e.rating or 0
+			payload.subtype = (e.type == "series") and "series" or "movie"
+		end
+	end
+	return payload
+end
+
+local function sync_current_in_watchlist()
+	local payload = build_current_media_wl_payload()
+	if not payload then
+		mp.set_property("user-data/rmn/current-in-watchlist", "no")
+		return
+	end
+	mp.set_property("user-data/rmn/current-in-watchlist", is_in_watchlist(payload) and "yes" or "no")
+end
+
+local function toggle_watchlist_item(item, silent_osd)
+	if type(item) ~= "table" or not item.title or item.title == "" then return false end
+	item.title = wl_clean_title(item.title)
+	item.subtype = (item.subtype == "series") and "series" or "movie"
+	local wl = read_watchlist()
+	local kept = {}
+	local removed = false
+	for _, w in ipairs(wl) do
+		if wl_items_match(w, item) then
+			removed = true
+		else
+			kept[#kept + 1] = w
+		end
+	end
+	if not removed then
+		local entry = {
+			title = item.title,
+			year = tonumber(item.year) or 0,
+			rating = tonumber(item.rating) or 0,
+			subtype = item.subtype,
+			url = item.url,
+			f2m_url = item.f2m_url,
+			local_path = item.local_path,
+			idx = item.idx,
+			imdb = item.imdb,
+			poster = item.poster,
+			added_at = os.time(),
+		}
+		if (not entry.poster or entry.poster == "") and entry.imdb and entry.imdb ~= "" then
+			entry.poster = wl_metahub_poster(entry.imdb)
+		end
+		table.insert(kept, 1, entry)
+		write_watchlist(kept)
+		if not entry.poster or entry.poster == "" then
+			resolve_watchlist_poster_async(entry)
+			if entry.poster and entry.poster ~= "" then
+				write_watchlist(kept)
+			end
+		end
+		if not silent_osd then mp.osd_message("★ Added to Watchlist: " .. entry.title, 2.2) end
+	else
+		write_watchlist(kept)
+		if not silent_osd then mp.osd_message("Removed from Watchlist: " .. item.title, 2.0) end
+	end
+	sync_current_in_watchlist()
+	mp.commandv("script-message", "rmn-watchlist-changed")
+	return not removed
+end
 
 local function load_search_prefs()
 	local f = io.open(search_prefs_file, "r")
@@ -1201,6 +1513,7 @@ local function build_search_items(query, extra_online)
 
 	local ranked = {}
 	local seen = {}
+	local wl_snapshot = read_watchlist()
 
 	-- 1) Local Archive candidates (0ms)
 	if use_archive and #catalog > 0 then
@@ -1221,6 +1534,7 @@ local function build_search_items(query, extra_online)
 				end
 				local nk = entry.type .. "|" .. normalize_text(entry.title) .. "|" .. tostring(entry.year or 0)
 				seen[nk] = true
+				local in_wl = is_in_watchlist({ title = entry.title, subtype = entry.type, imdb = entry.imdb }, wl_snapshot)
 				-- Compute comparable relevance score (preserves local search ranking order)
 				local base_score = score_online_title(trimmed, entry.title)
 				if entry.rating and entry.rating > 0 then base_score = base_score + math.min(20, entry.rating * 2) end
@@ -1231,6 +1545,13 @@ local function build_search_items(query, extra_online)
 						hint = table.concat(hint_parts, " • "),
 						icon = (entry.type == "series") and "tv" or "movie",
 						value = string.format("script-message archive-select-item %d", idx),
+						actions = {
+							{
+								name = "wl_toggle",
+								icon = in_wl and "star" or "star_border",
+								label = in_wl and "Remove from Watchlist" or "Add to Watchlist",
+							},
+						},
 					},
 				}
 			end
@@ -1252,6 +1573,7 @@ local function build_search_items(query, extra_online)
 					local title_str = (yr > 0) and string.format("%s (%d)", clean_t, yr) or clean_t
 					local h_parts = { (r_type == "series") and "Series" or "Movie" }
 					if search_source == "auto" then h_parts[#h_parts + 1] = "Online" end
+					local in_wl = is_in_watchlist({ title = clean_t, subtype = r_type, url = r.url }, wl_snapshot)
 					ranked[#ranked + 1] = {
 						score = score_online_title(trimmed, clean_t),
 						item = {
@@ -1259,6 +1581,13 @@ local function build_search_items(query, extra_online)
 							hint = table.concat(h_parts, " • "),
 							icon = (r_type == "series") and "tv" or "movie",
 							value = string.format("script-message archive-open-f2m-url %s %s %s", r_type, r.url or "", title_str),
+							actions = {
+								{
+									name = "wl_toggle",
+									icon = in_wl and "star" or "star_border",
+									label = in_wl and "Remove from Watchlist" or "Add to Watchlist",
+								},
+							},
 						},
 					}
 				end
@@ -1313,6 +1642,7 @@ open_search_menu = function(initial_query)
 		search_debounce = 200,
 		search_suggestion = q ~= "" and q or nil,
 		on_search = {"script-message", "archive-search-query"},
+		callback = { mp.get_script_name(), "archive-search-cb" },
 		items = items,
 		keep_open = false,
 	}
@@ -1364,6 +1694,7 @@ local function update_search_menu(query)
 			search_style = "palette",
 			search_debounce = 200,
 			on_search = {"script-message", "archive-search-query"},
+			callback = { mp.get_script_name(), "archive-search-cb" },
 			items = items,
 			keep_open = false,
 		}
@@ -1490,13 +1821,19 @@ local function open_movie_versions(entry_idx)
 	local slice = read_detail_slice(entry.detail_pos)
 	local links = slice and parse_movie_links(slice) or {}
 
+	local in_wl = is_in_watchlist({ title = entry.title, subtype = "movie", imdb = entry.imdb })
 	local items = {
 		{
 			title = "← Back to Search",
 			icon = "arrow_back",
 			value = "script-message archive-search",
+		},
+		{
+			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
+			icon = in_wl and "star" or "star_border",
+			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
 			separator = true,
-		}
+		},
 	}
 
 	if #links == 0 then
@@ -1553,13 +1890,19 @@ local function open_series_seasons(entry_idx)
 	end
 	table.sort(season_nums)
 
+	local in_wl = is_in_watchlist({ title = entry.title, subtype = "series", imdb = entry.imdb })
 	local items = {
 		{
 			title = "← Back to Search",
 			icon = "arrow_back",
 			value = "script-message archive-search",
+		},
+		{
+			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
+			icon = in_wl and "star" or "star_border",
+			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
 			separator = true,
-		}
+		},
 	}
 
 	if #season_nums == 0 then
@@ -2163,8 +2506,15 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 				if qa ~= qb then return qa > qb end
 				return (a.codec or "") < (b.codec or "")
 			end)
+			local in_wl_m = is_in_watchlist({ title = item.display_title, subtype = "movie", url = item.url })
 			local items = {
-				{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
+				{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search" },
+				{
+					title = in_wl_m and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
+					icon = in_wl_m and "star" or "star_border",
+					value = string.format("script-message archive-wl-toggle-f2m movie %s %s", item.url or "", item.display_title or ""),
+					separator = true,
+				},
 			}
 			for _, l in ipairs(links) do
 				local parts = { l.quality }
@@ -2219,8 +2569,15 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 		for _, g in ipairs(groups) do sort_episodes_naturally(g.eps) end
 		f2m_series_groups = groups
 
+		local in_wl_s = is_in_watchlist({ title = item.display_title, subtype = "series", url = item.url })
 		local items = {
-			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
+			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search" },
+			{
+				title = in_wl_s and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
+				icon = in_wl_s and "star" or "star_border",
+				value = string.format("script-message archive-wl-toggle-f2m series %s %s", item.url or "", item.display_title or ""),
+				separator = true,
+			},
 		}
 		for gi, g in ipairs(groups) do
 			items[#items + 1] = {
@@ -4938,92 +5295,32 @@ local function snapshot_catalog_entry(cidx, subtype)
 end
 
 local function check_watchlist_updates(show_osd)
-	local wl_path = archive_dir .. "/watchlist.json"
-	local f = io.open(wl_path, "r")
-	if not f then
-		if show_osd then mp.osd_message("Watchlist is empty", 1.8) end
-		return
-	end
-	local raw = f:read("*a")
-	f:close()
-	local ok, wl = pcall(utils.parse_json, raw or "")
-	if not ok or type(wl) ~= "table" or #wl == 0 then
+	local wl = read_watchlist()
+	if #wl == 0 then
 		if show_osd then mp.osd_message("Watchlist is empty", 1.8) end
 		return
 	end
 
-	local function run_diff()
-		local changed = false
+	local now = os.time()
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	local ttl_sec = 1800 -- 30 min per-item online check TTL unless manually forced
+	local max_conc = 3
+	local pending = {}
+	local active = 0
+	local idx_ptr = 1
+	local any_changed = false
+
+	local function finish_all()
 		local update_count = 0
 		for _, it in ipairs(wl) do
-			local cidx = find_catalog_index_for_watchlist(it)
-			if cidx then
-				if not it.idx then
-					it.idx = cidx
-					changed = true
-				end
-				local snap = snapshot_catalog_entry(cidx, it.subtype or "movie")
-				if snap then
-					if it.subtype == "series" then
-						local prev_s = tonumber(it.last_season)
-						local prev_tot = tonumber(it.last_total_eps)
-						local prev_ep = tonumber(it.last_ep_count)
-						if not prev_s then
-							-- First-time baseline (no false NEW badge)
-							it.last_season = snap.max_season
-							it.last_ep_count = snap.max_ep_count
-							it.last_total_eps = snap.total_eps
-							changed = true
-						elseif snap.max_season > prev_s then
-							it.update_kind = "season"
-							it.update_badge = string.format("NEW S%02d", snap.max_season)
-							it.pending_season = snap.max_season
-							it.pending_ep_count = snap.max_ep_count
-							it.pending_total_eps = snap.total_eps
-							changed = true
-						elseif (prev_tot and snap.total_eps > prev_tot) or (prev_ep and snap.max_season == prev_s and snap.max_ep_count > prev_ep) then
-							local diff = (prev_tot and snap.total_eps > prev_tot) and (snap.total_eps - prev_tot) or (snap.max_ep_count - (prev_ep or 0))
-							it.update_kind = "episode"
-							it.update_badge = string.format("+%d EP", math.max(1, diff))
-							it.pending_season = snap.max_season
-							it.pending_ep_count = snap.max_ep_count
-							it.pending_total_eps = snap.total_eps
-							changed = true
-						end
-					else
-						local prev_r = tonumber(it.best_quality_rank)
-						if not prev_r then
-							it.best_quality_rank = snap.quality_rank
-							it.best_quality_label = snap.quality_label
-							changed = true
-						elseif snap.quality_rank > prev_r then
-							it.update_kind = "quality"
-							it.update_badge = "▲ " .. snap.quality_label
-							it.pending_quality_rank = snap.quality_rank
-							it.pending_quality_label = snap.quality_label
-							changed = true
-						end
-					end
-				end
-			end
 			if it.update_badge and it.update_badge ~= "" then
 				update_count = update_count + 1
 			end
 		end
-
-		if changed then
-			local wok, json_str = pcall(utils.format_json, wl)
-			if wok and json_str then
-				local tmp = wl_path .. ".tmp"
-				local wf = io.open(tmp, "w")
-				if wf then
-					wf:write(json_str)
-					wf:close()
-					os.rename(tmp, wl_path)
-				end
-			end
+		if any_changed then
+			write_watchlist(wl)
+			mp.commandv("script-message", "rmn-watchlist-changed")
 		end
-
 		mp.set_property_number("user-data/rmn/watchlist-update-count", update_count)
 		mp.commandv("script-message", "rmn-watchlist-updated", tostring(update_count))
 		if show_osd then
@@ -5035,14 +5332,375 @@ local function check_watchlist_updates(show_osd)
 		end
 	end
 
-	if #catalog == 0 then
-		ensure_archive_ready(function(ready)
-			if ready then run_diff() end
-		end, false)
-	else
-		run_diff()
+	local function apply_local_fallback(it)
+		if #catalog == 0 then return end
+		local cidx = find_catalog_index_for_watchlist(it)
+		if not cidx then return end
+		if not it.idx then it.idx = cidx; any_changed = true end
+		local snap = snapshot_catalog_entry(cidx, it.subtype or "movie")
+		if not snap then return end
+		if it.subtype == "series" then
+			local prev_s = tonumber(it.last_season)
+			local prev_tot = tonumber(it.last_total_eps)
+			local prev_ep = tonumber(it.last_ep_count)
+			if not prev_s then
+				it.last_season = snap.max_season
+				it.last_ep_count = snap.max_ep_count
+				it.last_total_eps = snap.total_eps
+				any_changed = true
+			elseif snap.max_season > prev_s then
+				it.update_kind = "season"
+				it.update_badge = string.format("NEW S%02d", snap.max_season)
+				it.pending_season = snap.max_season
+				it.pending_ep_count = snap.max_ep_count
+				it.pending_total_eps = snap.total_eps
+				it.update_source = "archive"
+				any_changed = true
+			elseif (prev_tot and snap.total_eps > prev_tot) or (prev_ep and snap.max_season == prev_s and snap.max_ep_count > prev_ep) then
+				local diff = (prev_tot and snap.total_eps > prev_tot) and (snap.total_eps - prev_tot) or (snap.max_ep_count - (prev_ep or 0))
+				it.update_kind = "episode"
+				it.update_badge = string.format("+%d EP", math.max(1, diff))
+				it.pending_season = snap.max_season
+				it.pending_ep_count = snap.max_ep_count
+				it.pending_total_eps = snap.total_eps
+				it.update_source = "archive"
+				any_changed = true
+			end
+		else
+			local prev_r = tonumber(it.best_quality_rank)
+			if not prev_r then
+				it.best_quality_rank = snap.quality_rank
+				it.best_quality_label = snap.quality_label
+				any_changed = true
+			elseif snap.quality_rank > prev_r then
+				it.update_kind = "quality"
+				it.update_badge = "▲ " .. snap.quality_label
+				it.pending_quality_rank = snap.quality_rank
+				it.pending_quality_label = snap.quality_label
+				it.update_source = "archive"
+				any_changed = true
+			end
+		end
 	end
+
+	local function is_f2m_page_url(u)
+		if type(u) ~= "string" or not u:match("^https?://") then return false end
+		local lo = u:lower():gsub("[?#].*$", "")
+		if lo:match("%.mkv$") or lo:match("%.mp4$") or lo:match("%.webm$") then return false end
+		return true
+	end
+
+	local function apply_f2m_html(it, html)
+		local links = parse_f2m_media_links(html)
+		if not links or #links == 0 then return false end
+		it.last_online_check = os.time()
+		any_changed = true
+		if it.subtype == "series" then
+			local max_s, max_e = 0, 0
+			local latest_url = nil
+			for _, l in ipairs(links) do
+				local sn, en = tonumber(l.season) or 0, tonumber(l.episode) or 0
+				if sn > max_s or (sn == max_s and en > max_e) then
+					max_s = sn; max_e = en; latest_url = l.url
+				end
+			end
+			if max_s <= 0 then return false end
+			local prev_s = tonumber(it.last_season)
+			local prev_e = tonumber(it.last_episode)
+			it.latest_ep_label = string.format("S%02dE%02d", max_s, max_e)
+			if latest_url then it.latest_ep_url = latest_url end
+			if not prev_s or not prev_e then
+				it.last_season = max_s
+				it.last_episode = max_e
+			elseif max_s > prev_s then
+				it.update_kind = "season"
+				it.update_badge = string.format("NEW S%02d", max_s)
+				it.pending_season = max_s
+				it.pending_episode = max_e
+				it.update_source = "online"
+			elseif max_s == prev_s and max_e > prev_e then
+				it.update_kind = "episode"
+				it.update_badge = string.format("+%d EP (E%02d)", max_e - prev_e, max_e)
+				it.pending_season = max_s
+				it.pending_episode = max_e
+				it.update_source = "online"
+			end
+			return true
+		else
+			local best_r, best_lbl = 0, ""
+			for _, l in ipairs(links) do
+				local r, lbl = rank_movie_quality(tostring(l.filename or "") .. " " .. tostring(l.quality or ""))
+				if r > best_r then best_r = r; best_lbl = lbl end
+			end
+			if best_r <= 0 then return false end
+			local prev_r = tonumber(it.best_quality_rank)
+			if not prev_r then
+				it.best_quality_rank = best_r
+				it.best_quality_label = best_lbl
+			elseif best_r > prev_r then
+				it.update_kind = "quality"
+				it.update_badge = "▲ " .. best_lbl
+				it.pending_quality_rank = best_r
+				it.pending_quality_label = best_lbl
+				it.update_source = "online"
+			end
+			return true
+		end
+	end
+
+	local function check_one_online(it, done)
+		local page_url = (is_f2m_page_url(it.f2m_url) and it.f2m_url) or (is_f2m_page_url(it.url) and it.url) or nil
+		local function fetch_page(target_url, mirror_idx)
+			local path_part = target_url:match("^https?://[^/]+(.*)$") or ""
+			local candidates = { target_url }
+			if path_part ~= "" then
+				for _, m in ipairs(f2m_mirrors) do
+					local alt = m .. path_part
+					if alt ~= target_url then candidates[#candidates + 1] = alt end
+				end
+			end
+			local u = candidates[mirror_idx]
+			if not u then
+				apply_local_fallback(it)
+				done()
+				return
+			end
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = false,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, u },
+			}, function(ok, res)
+				if ok and res and res.status == 0 and res.stdout and res.stdout ~= "" and apply_f2m_html(it, res.stdout) then
+					done()
+					return
+				end
+				fetch_page(target_url, mirror_idx + 1)
+			end)
+		end
+
+		if page_url then
+			fetch_page(page_url, 1)
+			return
+		end
+		if #f2m_mirrors == 0 then
+			apply_local_fallback(it)
+			done()
+			return
+		end
+		local clean_t = wl_clean_title(it.title)
+		if clean_t == "" then done(); return end
+		local want_sub = (it.subtype == "series") and "series" or "post"
+		local want_norm = normalize_text(clean_t)
+		local function resolve_f2m(mi)
+			if mi > #f2m_mirrors then
+				apply_local_fallback(it)
+				done()
+				return
+			end
+			local api_url = f2m_mirrors[mi] .. "/wp-json/wp/v2/search?search=" .. url_encode(clean_t) .. "&per_page=8"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = false,
+				args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "9", "-A", USER_AGENT, api_url },
+			}, function(ok, res)
+				if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+					local pok, rows = pcall(utils.parse_json, res.stdout)
+					if pok and type(rows) == "table" then
+						for _, row in ipairs(rows) do
+							if type(row) == "table" and row.url and row.title then
+								local rsub = (row.subtype == "series") and "series" or "post"
+								local ct, ry = extract_display_title(row.title)
+								if rsub == want_sub and normalize_text(ct) == want_norm then
+									if (tonumber(it.year) or 0) == 0 or (tonumber(ry) or 0) == 0 or math.abs((tonumber(it.year) or 0) - (tonumber(ry) or 0)) <= 1 then
+										it.f2m_url = row.url
+										any_changed = true
+										fetch_page(row.url, 1)
+										return
+									end
+								end
+							end
+						end
+						apply_local_fallback(it)
+						done()
+						return
+					end
+				end
+				resolve_f2m(mi + 1)
+			end)
+		end
+		resolve_f2m(1)
+	end
+
+	-- Stage 1: Quick cross-check against already-cached live F2M discover feeds
+	for _, it in ipairs(wl) do
+		local want_norm = normalize_text(wl_clean_title(it.title))
+		local want_sub = (it.subtype == "series") and "series" or "movie"
+		if want_norm ~= "" then
+			for _, feed in ipairs({ discover_data.series, discover_data.featured, discover_data.movies }) do
+				if type(feed) == "table" then
+					for _, d in ipairs(feed) do
+						if type(d) == "table" and d.title and normalize_text(wl_clean_title(d.title)) == want_norm then
+							local dsub = (d.subtype == "series") and "series" or "movie"
+							if dsub == want_sub then
+								if (not it.f2m_url or it.f2m_url == "") and is_f2m_page_url(d.url) then
+									it.f2m_url = d.url; any_changed = true
+								end
+								if (not it.poster or it.poster == "") and d.poster and d.poster ~= "" then
+									it.poster = d.poster; any_changed = true
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		local need_online = show_osd or (now - (tonumber(it.last_online_check) or 0)) >= ttl_sec
+		if need_online then
+			pending[#pending + 1] = it
+		end
+	end
+
+	if #pending == 0 then
+		finish_all()
+		return
+	end
+
+	if show_osd then
+		mp.osd_message(string.format("Checking %d title(s) online for updates...", #pending), 2.5)
+	end
+
+	local function pump()
+		while active < max_conc and idx_ptr <= #pending do
+			local it = pending[idx_ptr]
+			idx_ptr = idx_ptr + 1
+			active = active + 1
+			check_one_online(it, function()
+				active = math.max(0, active - 1)
+				if active == 0 and idx_ptr > #pending then
+					finish_all()
+				else
+					pump()
+				end
+			end)
+		end
+	end
+	pump()
 end
+
+-- Search menu callback (handles inline ☆/★ Watchlist toggle without closing search!)
+mp.register_script_message("archive-search-cb", function(event_json)
+	local ok, ev = pcall(utils.parse_json, event_json or "")
+	if not ok or type(ev) ~= "table" or ev.type ~= "activate" then return end
+	local val = tostring(ev.value or "")
+	if ev.action == "wl_toggle" then
+		local cat_idx = val:match("^script%-message archive%-select%-item (%d+)$")
+		if cat_idx then
+			local e = catalog[tonumber(cat_idx)]
+			if e then
+				toggle_watchlist_item({
+					title = e.title,
+					year = e.year or 0,
+					rating = e.rating or 0,
+					subtype = (e.type == "series") and "series" or "movie",
+					idx = tonumber(cat_idx),
+					imdb = e.imdb,
+					poster = wl_metahub_poster(e.imdb),
+				})
+				update_search_menu(last_query)
+			end
+			return
+		end
+		local fsub, furl, ftitle = val:match("^script%-message archive%-open%-f2m%-url (%S+) (%S+) (.+)$")
+		if fsub and furl and ftitle then
+			local yr = tonumber(ftitle:match("%((%d%d%d%d)%)%s*$")) or 0
+			toggle_watchlist_item({
+				title = wl_clean_title(ftitle),
+				year = yr,
+				subtype = (fsub == "series") and "series" or "movie",
+				url = furl,
+				f2m_url = furl,
+			})
+			update_search_menu(last_query)
+			return
+		end
+		return
+	end
+	if val ~= "" then
+		mp.commandv("script-message-to", "uosc", "close-menu", "online-archive-search")
+		mp.command(val)
+	end
+end)
+
+mp.register_script_message("archive-wl-toggle-idx", function(idx_s)
+	ensure_index_loaded()
+	local idx = tonumber(idx_s)
+	local e = idx and catalog[idx]
+	if not e then return end
+	toggle_watchlist_item({
+		title = e.title,
+		year = e.year or 0,
+		rating = e.rating or 0,
+		subtype = (e.type == "series") and "series" or "movie",
+		idx = idx,
+		imdb = e.imdb,
+		poster = wl_metahub_poster(e.imdb),
+	})
+	if e.type == "series" then
+		open_series_seasons(idx)
+	else
+		open_movie_versions(idx)
+	end
+end)
+
+mp.register_script_message("archive-wl-toggle-f2m", function(sub, url, ...)
+	local title = table.concat({ ... }, " ")
+	local yr = tonumber(title:match("%((%d%d%d%d)%)%s*$")) or 0
+	toggle_watchlist_item({
+		title = wl_clean_title(title),
+		year = yr,
+		subtype = (sub == "series") and "series" or "movie",
+		url = url,
+		f2m_url = url,
+	})
+end)
+
+mp.register_script_message("rmn-watchlist-toggle", function(json_str)
+	local ok, payload = pcall(utils.parse_json, json_str or "")
+	if ok and type(payload) == "table" then
+		toggle_watchlist_item(payload, false)
+	end
+end)
+
+mp.register_script_message("rmn-watchlist-toggle-current", function()
+	local payload = build_current_media_wl_payload()
+	if not payload then
+		mp.osd_message("Play a video first to add it to Watchlist", 2.0)
+		return
+	end
+	toggle_watchlist_item(payload, false)
+end)
+
+mp.register_script_message("rmn-watchlist-backfill-posters", function()
+	local wl = read_watchlist()
+	local changed = false
+	for _, it in ipairs(wl) do
+		if not it.poster or it.poster == "" then
+			resolve_watchlist_poster_async(it)
+			if it.poster and it.poster ~= "" then changed = true end
+		end
+	end
+	if changed then
+		write_watchlist(wl)
+		mp.commandv("script-message", "rmn-watchlist-changed")
+	end
+end)
+
+mp.register_event("file-loaded", sync_current_in_watchlist)
+mp.register_event("end-file", sync_current_in_watchlist)
 
 mp.register_script_message("archive-check-watchlist", function(mode)
 	check_watchlist_updates(mode == "osd")
