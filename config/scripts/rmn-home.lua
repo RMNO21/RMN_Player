@@ -136,8 +136,32 @@ local WL = {
     cw_items = {},
     dismissed_file = thumb_dir .. "/continue-dismissed.json",
     dismissed = {},
+    cw_posters = {},
+    cw_requested = {},
     last_check_ts = 0,
 }
+
+function WL.request_missing_cw_posters(start_idx, count)
+    local missing = {}
+    local last_i = math.min(#WL.cw_items, (start_idx or 1) + (count or 8) - 1)
+    for i = math.max(1, start_idx or 1), last_i do
+        local ci = WL.cw_items[i]
+        if ci and (not ci.poster or ci.poster == "") and ci.title and tostring(ci.title):find("[a-zA-Z]") and not tostring(ci.title):match("^%d+[%d%s_%-]*$") then
+            local sub = ci.is_series and "series" or "movie"
+            local ckey = sub .. ":" .. WL.norm_title(ci.title)
+            if not WL.cw_requested[ckey] then
+                WL.cw_requested[ckey] = true
+                missing[#missing + 1] = { title = ci.title, subtype = sub }
+            end
+        end
+    end
+    if #missing > 0 then
+        local ok_cw, j_cw = pcall(utils.format_json, missing)
+        if ok_cw and j_cw then
+            mp.commandv("script-message", "rmn-resolve-cw-posters", j_cw)
+        end
+    end
+end
 
 function WL.norm_title(t)
     local s = tostring(t or ""):gsub("%s*%(%d%d%d%d%)%s*$", "")
@@ -283,7 +307,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.3"
+local app_version = "3.26.4"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1818,19 +1842,6 @@ render = function(menu_type_override)
             remove_all_poster_overlays()
             load_state()
             mp.commandv("script-message", "rmn-watchlist-backfill-posters")
-            local missing_cw = {}
-            for i = 1, math.min(8, #WL.cw_items) do
-                local ci = WL.cw_items[i]
-                if ci and (not ci.poster or ci.poster == "") and ci.title and tostring(ci.title):find("[a-zA-Z]") and not tostring(ci.title):match("^%d+[%d%s_%-]*$") then
-                    missing_cw[#missing_cw + 1] = { title = ci.title, subtype = ci.is_series and "series" or "movie" }
-                end
-            end
-            if #missing_cw > 0 then
-                local ok_cw, j_cw = pcall(utils.format_json, missing_cw)
-                if ok_cw and j_cw then
-                    mp.commandv("script-message", "rmn-resolve-cw-posters", j_cw)
-                end
-            end
             WL.trigger_check(false)
             render()
         end },
@@ -2336,6 +2347,7 @@ render = function(menu_type_override)
                 cy = cy + 128 * s
             else
                 local cw_show = (WL.filter == "continue") and math.min(8, #WL.cw_items - WL.cw_page) or math.min(cw_cols, #WL.cw_items - WL.cw_page)
+                WL.request_missing_cw_posters(WL.cw_page + 1, cw_show + 4)
                 local idx_in_grid = 0
                 for slot_i = 1, cw_show do
                     local ci = WL.cw_items[WL.cw_page + slot_i]
