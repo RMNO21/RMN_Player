@@ -390,7 +390,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.30.1"
+local app_version = "3.30.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -3066,14 +3066,14 @@ render = function(menu_type_override)
                     local in_wl = is_in_watchlist(item)
                     if is_fy then
                         local aby = cy + poster_h + 49 * s
-                        draw_icon_btn(out, s, cid .. "_watched", card_x + 8 * s, aby, 28 * s, 22 * s,
-                            "✓", C.badge_ep_bg, function()
+                        draw_button(out, s, cid .. "_watched", card_x + 8 * s, aby, 58 * s, 22 * s,
+                            "Watched", false, function()
                                 mp.commandv("script-message", "archive-foryou-feedback", "watched", tostring(item.imdb or ""), tostring(item.subtype or "movie"), tostring(item.title or ""))
-                            end)
-                        draw_icon_btn(out, s, cid .. "_pass", card_x + 40 * s, aby, 28 * s, 22 * s,
-                            "✕", C.close_hover, function()
+                            end, 9.5)
+                        draw_button(out, s, cid .. "_pass", card_x + 70 * s, aby, 42 * s, 22 * s,
+                            "Pass", false, function()
                                 mp.commandv("script-message", "archive-foryou-feedback", "pass", tostring(item.imdb or ""), tostring(item.subtype or "movie"), tostring(item.title or ""))
-                            end)
+                            end, 9.5)
                         draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 56 * s, aby, 22 * s, 22 * s,
                             "i", C.btn_hover, function()
                                 mp.commandv("script-message", "archive-fetch-info-card", item.subtype or "movie", tostring(item.imdb or ""), tostring(item.year or 0), tostring(item.title or ""))
@@ -3129,19 +3129,19 @@ render = function(menu_type_override)
                 end
                 local in_wl_r = is_in_watchlist(it)
                 if is_fy then
-                    draw_text(out, cx + cw - 150 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
-                    draw_icon_btn(out, s, rid .. "_watched", cx + cw - 138 * s, cy + 10 * s, 28 * s, 26 * s,
-                        "✓", C.badge_ep_bg, function()
+                    draw_text(out, cx + cw - 200 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
+                    draw_button(out, s, rid .. "_watched", cx + cw - 190 * s, cy + 10 * s, 60 * s, 26 * s,
+                        "Watched", false, function()
                             mp.commandv("script-message", "archive-foryou-feedback", "watched", tostring(it.imdb or ""), tostring(it.subtype or "movie"), tostring(it.title or ""))
-                        end)
-                    draw_icon_btn(out, s, rid .. "_pass", cx + cw - 106 * s, cy + 10 * s, 28 * s, 26 * s,
-                        "✕", C.close_hover, function()
+                        end, 10.0)
+                    draw_button(out, s, rid .. "_pass", cx + cw - 124 * s, cy + 10 * s, 46 * s, 26 * s,
+                        "Pass", false, function()
                             mp.commandv("script-message", "archive-foryou-feedback", "pass", tostring(it.imdb or ""), tostring(it.subtype or "movie"), tostring(it.title or ""))
-                        end)
+                        end, 10.0)
                     draw_icon_btn(out, s, rid .. "_wl", cx + cw - 72 * s, cy + 10 * s, 28 * s, 26 * s,
                         in_wl_r and "★" or "☆", C.btn_hover, function() toggle_watchlist(it) end)
                     draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
-                    add_hitbox(rid, cx, cy, cw - 144 * s, row_h, function() open_disc_item(it) end)
+                    add_hitbox(rid, cx, cy, cw - 196 * s, row_h, function() open_disc_item(it) end)
                 else
                     draw_text(out, cx + cw - 86 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
                     draw_icon_btn(out, s, rid .. "_wl", cx + cw - 72 * s, cy + 10 * s, 28 * s, 26 * s,
