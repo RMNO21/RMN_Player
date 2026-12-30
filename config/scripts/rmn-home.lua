@@ -310,25 +310,37 @@ function WL.norm_title(t)
     return s
 end
 
+function WL.items_match(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    local ia = (type(a.imdb) == "string" and a.imdb:match("^tt%d+$")) and a.imdb:lower() or nil
+    local ib = (type(b.imdb) == "string" and b.imdb:match("^tt%d+$")) and b.imdb:lower() or nil
+    -- Distinct IMDb IDs are ALWAYS different titles (e.g. live-action vs anime adaptation)
+    if ia and ib then return ia == ib end
+    if a.url and b.url and a.url ~= "" and b.url ~= "" and a.url:gsub("[?#].*$", ""):lower() == b.url:gsub("[?#].*$", ""):lower() then
+        return true
+    end
+    if a.local_path and b.local_path and a.local_path ~= "" and b.local_path ~= ""
+        and tostring(a.local_path):gsub("\\", "/"):lower() == tostring(b.local_path):gsub("\\", "/"):lower() then
+        return true
+    end
+    local ta = WL.norm_title(a.title)
+    local tb = WL.norm_title(b.title)
+    if ta ~= "" and tb ~= "" and ta == tb then
+        local sa = (a.subtype == "series" or a.season or a.episode) and "series" or "movie"
+        local sb = (b.subtype == "series" or b.season or b.episode) and "series" or "movie"
+        if sa == sb then
+            local ya, yb = tonumber(a.year) or 0, tonumber(b.year) or 0
+            if ya > 0 and yb > 0 and math.abs(ya - yb) >= 2 then return false end
+            return true
+        end
+    end
+    return false
+end
+
 function WL.is_in(it)
     if not it then return false end
-    local want_t = WL.norm_title(it.title)
-    local want_sub = (it.subtype == "series" or it.season or it.episode) and "series" or "movie"
     for _, w in ipairs(WL.items) do
-        if it.imdb and w.imdb and it.imdb ~= "" and w.imdb ~= "" and tostring(it.imdb):lower() == tostring(w.imdb):lower() then
-            return true
-        end
-        if it.url and w.url and it.url ~= "" and w.url ~= "" and it.url:gsub("[?#].*$", ""):lower() == w.url:gsub("[?#].*$", ""):lower() then
-            return true
-        end
-        if it.local_path and w.local_path and it.local_path ~= "" and w.local_path ~= ""
-            and tostring(it.local_path):gsub("\\", "/"):lower() == tostring(w.local_path):gsub("\\", "/"):lower() then
-            return true
-        end
-        if want_t ~= "" and WL.norm_title(w.title) == want_t then
-            local ws = (w.subtype == "series") and "series" or "movie"
-            if ws == want_sub then return true end
-        end
+        if WL.items_match(it, w) then return true end
     end
     return false
 end
@@ -449,7 +461,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.31.1"
+local app_version = "3.31.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2551,6 +2563,10 @@ render = function(menu_type_override)
             if item.latest_ep_url and item.update_kind == "episode" then
                 set_notice("info", "⟳ Playing " .. tostring(item.title or "") .. " " .. tostring(item.latest_ep_label or ""), 10)
                 mp.commandv("script-message", "open-url-load", item.latest_ep_url)
+            elseif item.imdb and tostring(item.imdb):match("^tt%d+$") then
+                -- Always resolve by authoritative IMDb ID first so remakes/adaptations never collide
+                set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
+                mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
             elseif item.idx then
                 set_notice("info", "⟳ Loading " .. tostring(item.title or "item") .. "...", 6)
                 mp.commandv("script-message", "archive-select-item", tostring(item.idx))
@@ -2565,9 +2581,6 @@ render = function(menu_type_override)
                     set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
                     mp.commandv("script-message", "archive-open-f2m-url", item.subtype or "movie", item.url, item.title or "")
                 end
-            elseif item.imdb and item.imdb ~= "" then
-                set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
-                mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
             elseif item.local_path and item.local_path ~= "" then
                 WL.open_local(item.local_path)
             end
@@ -3037,13 +3050,7 @@ render = function(menu_type_override)
         end
 
         local function is_in_watchlist(it)
-            if not it then return false end
-            for _, w in ipairs(WL.items) do
-                if (it.url and w.url == it.url) or (it.title and w.title == it.title and (w.subtype or "") == (it.subtype or "")) then
-                    return true
-                end
-            end
-            return false
+            return WL.is_in(it)
         end
 
         local function toggle_watchlist(it)
@@ -3051,7 +3058,7 @@ render = function(menu_type_override)
             local kept = {}
             local removed = false
             for _, w in ipairs(WL.items) do
-                if (it.url and w.url == it.url) or (it.title and w.title == it.title and (w.subtype or "") == (it.subtype or "")) then
+                if WL.items_match(it, w) then
                     removed = true
                 else
                     kept[#kept + 1] = w
@@ -3064,8 +3071,9 @@ render = function(menu_type_override)
                     rating = it.rating or 0,
                     subtype = it.subtype or "movie",
                     url = it.url,
-                    idx = it.idx,
+                    idx = (not (it.imdb and tostring(it.imdb):match("^tt%d+$"))) and it.idx or nil,
                     imdb = it.imdb,
+                    poster = it.poster,
                     added_at = os.time(),
                 })
                 set_notice("info", "★ Added to Watchlist: " .. tostring(it.title or ""), 2.5)

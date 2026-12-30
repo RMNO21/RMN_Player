@@ -1115,9 +1115,10 @@ end
 
 local function wl_items_match(a, b)
 	if type(a) ~= "table" or type(b) ~= "table" then return false end
-	if a.imdb and b.imdb and a.imdb ~= "" and b.imdb ~= "" and tostring(a.imdb):lower() == tostring(b.imdb):lower() then
-		return true
-	end
+	local ia = (type(a.imdb) == "string" and a.imdb:match("^tt%d+$")) and a.imdb:lower() or nil
+	local ib = (type(b.imdb) == "string" and b.imdb:match("^tt%d+$")) and b.imdb:lower() or nil
+	-- Two valid IMDb IDs are authoritative: never collapse different works with the same title
+	if ia and ib then return ia == ib end
 	local ua, ub = wl_norm_url(a.url), wl_norm_url(b.url)
 	if ua and ub and ua == ub then return true end
 	local fa, fb = wl_norm_url(a.f2m_url), wl_norm_url(b.f2m_url)
@@ -1131,7 +1132,13 @@ local function wl_items_match(a, b)
 	if ta ~= "" and tb ~= "" and ta == tb then
 		local sa = (a.subtype == "series") and "series" or "movie"
 		local sb = (b.subtype == "series") and "series" or "movie"
-		if sa == sb then return true end
+		if sa == sb then
+			local ya, yb = tonumber(a.year) or 0, tonumber(b.year) or 0
+			if ya > 0 and yb > 0 and math.abs(ya - yb) >= 2 then
+				return false
+			end
+			return true
+		end
 	end
 	return false
 end
@@ -1255,12 +1262,25 @@ local function resolve_watchlist_poster_async(item)
 			end
 		end
 		if #catalog > 0 then
+			local want_yr = tonumber(item.year) or 0
+			local best_e, best_diff = nil, 999
 			for _, e in ipairs(catalog) do
 				if e and e.type == want_sub and e.norm_title == want_norm and e.imdb and e.imdb ~= "" then
-					item.imdb = e.imdb
-					item.poster = wl_metahub_poster(e.imdb)
-					return
+					local ey = tonumber(e.year) or 0
+					if want_yr > 0 and ey > 0 then
+						local diff = math.abs(want_yr - ey)
+						if diff <= 1 and diff < best_diff then
+							best_e = e; best_diff = diff
+						end
+					elseif not best_e then
+						best_e = e
+					end
 				end
+			end
+			if best_e then
+				item.imdb = best_e.imdb
+				item.poster = wl_metahub_poster(best_e.imdb)
+				return
 			end
 		end
 	end
@@ -4371,13 +4391,15 @@ mp.register_script_message("archive-open-imdb-item", function(imdb_id, subtype, 
 		end
 	end
 
-	-- 2) Exact normalized title match in already-cached f2m Discover feeds
+	-- 2) Exact normalized title + year match in already-cached f2m Discover feeds
 	if want_norm ~= "" then
 		for _, src_tbl in ipairs({ discover_data.featured, discover_data.movies, discover_data.series }) do
 			for _, it in ipairs(src_tbl or {}) do
 				if type(it) == "table" and it.url and it.title then
 					local it_sub = (it.subtype == "series") and "series" or "movie"
-					if it_sub == want_sub and normalize_text(it.title) == want_norm then
+					local it_yr = tonumber(it.year) or 0
+					local yr_ok = (want_yr == 0 or it_yr == 0 or math.abs(want_yr - it_yr) <= 1)
+					if it_sub == want_sub and yr_ok and normalize_text(it.title) == want_norm then
 						fetch_and_open_f2m_direct(it_sub, it.url, it.title)
 						return
 					end

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.31.1",
-  "version_code": 3321,
+  "version": "3.31.2",
+  "version_code": 3322,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Smart 5-tier priority sorting for Watchlist (new episodes/updates first, then currently watching, soonest upcoming airdate, running series, and plan/ended) and bubbling new episodes to the top of Continue Watching.",
+  "changelog": "Fixed identity collision for same-title adaptations/remakes (e.g., live-action vs anime): strict IMDb ID and release-year matching in Watchlist/Discover/Archive, and always resolving Watchlist opens by authoritative IMDb ID before stale catalog idx.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
