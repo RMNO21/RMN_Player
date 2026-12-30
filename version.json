@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.25.1",
-  "version_code": 3251,
+  "version": "3.25.2",
+  "version_code": 3252,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fast URL-increment Next Season episode list menu (opens Season N+1 episodes from Playlist without interrupting playback; still auto-plays on end of last episode) and hide empty Chapters entry in right-click menu.",
+  "changelog": "Ultra-fast Next Season (~250ms progressive episode menu + parallel directory/range race + O(log N) binary search + in-memory cache) and zero-manifest Git blob SHA-1 delta hashing in updater.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

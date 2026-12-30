@@ -108,6 +108,21 @@ try {
             } catch {}
         }
 
+        function Get-GitBlobSha1([string]$filePath) {
+            $bytes = [System.IO.File]::ReadAllBytes($filePath)
+            $hdr = [System.Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)`0")
+            $all = New-Object byte[] ($hdr.Length + $bytes.Length)
+            [System.Buffer]::BlockCopy($hdr, 0, $all, 0, $hdr.Length)
+            [System.Buffer]::BlockCopy($bytes, 0, $all, $hdr.Length, $bytes.Length)
+            $sha1 = [System.Security.Cryptography.SHA1]::Create()
+            try {
+                $hash = $sha1.ComputeHash($all)
+                return ([System.BitConverter]::ToString($hash)).Replace("-", "").ToLower()
+            } finally {
+                $sha1.Dispose()
+            }
+        }
+
         $newManifest = @{}
         $toDownload = New-Object System.Collections.Generic.List[object]
         $totalBytes = 0L
@@ -119,6 +134,11 @@ try {
             $newManifest[$p] = $sha
             $dst = Get-DestPath $p
             if ($manifest[$p] -ne $sha -or -not (Test-Path $dst)) {
+                if (Test-Path $dst) {
+                    try {
+                        if ((Get-GitBlobSha1 $dst) -eq $sha) { continue }
+                    } catch {}
+                }
                 $sz = [int64]($entry.size)
                 $totalBytes += $sz
                 $toDownload.Add(@{ path = $p; dst = $dst })

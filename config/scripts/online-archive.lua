@@ -3918,6 +3918,7 @@ local next_season_want_menu = false
 local next_season_target_s = nil
 local next_season_gen = 0
 local next_season_watchdog = nil
+local next_season_cache = {} -- [cache_key] = { urls = { ... }, provider = "..." }
 
 local function recover_url_from_cache_path(p)
 	if type(p) ~= "string" or p == "" then return p end
@@ -4021,9 +4022,11 @@ local function load_next_season_impl(cur_url, next_s, mode)
 		return
 	end
 
-	local function open_next_season_menu(urls, provider_name)
+	local function open_next_season_menu(urls, provider_name, is_loading_more, use_update)
 		if not urls or #urls == 0 then
-			mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.0)
+			if not use_update then
+				mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.0)
+			end
 			return
 		end
 		local ep_entries = {}
@@ -4055,23 +4058,55 @@ local function load_next_season_impl(cur_url, next_s, mode)
 				value = string.format("script-message archive-play-episode %d", ep_idx),
 			}
 		end
-		items[#items + 1] = {
-			title = "Next Season",
-			hint = string.format("S%02d  ▸", next_s + 1),
-			icon = "skip_next",
-			separator = true,
-			bold = true,
-			value = string.format("script-message archive-load-next-season %s %d menu", urls[1], next_s + 1),
-		}
+		if is_loading_more then
+			items[#items + 1] = {
+				title = "Checking more episodes...",
+				icon = "hourglass_empty",
+				muted = true,
+				selectable = false,
+			}
+		else
+			items[#items + 1] = {
+				title = "Next Season",
+				hint = string.format("S%02d  ▸", next_s + 1),
+				icon = "skip_next",
+				separator = true,
+				bold = true,
+				value = string.format("script-message archive-load-next-season %s %d menu", urls[1], next_s + 1),
+			}
+		end
+		local title_s = is_loading_more
+			and string.format("%s — Season %02d (loading...)", ctx.title, next_s)
+			or string.format("%s — Season %02d (%d episode%s)", ctx.title, next_s, #ep_entries, #ep_entries == 1 and "" or "s")
 		local ok, json = pcall(utils.format_json, {
 			type = "online-archive-next-season",
-			title = string.format("%s — Season %02d (%d episode%s)", ctx.title, next_s, #ep_entries, #ep_entries == 1 and "" or "s"),
+			title = title_s,
 			footnote = "Click an episode to play with full season playlist",
 			items = items,
 			keep_open = false,
 		})
 		if ok and json then
-			mp.commandv("script-message-to", "uosc", "open-menu", json)
+			mp.commandv("script-message-to", "uosc", use_update and "update-menu" or "open-menu", json)
+		end
+	end
+
+	-- 0ms Instant cache path: reuse already-discovered Season next_s!
+	local cache_key = ((cur_url:match("^(https?://.*/)") or ctx.title:lower()) .. "|S" .. tostring(next_s))
+	local cached = next_season_cache[cache_key]
+	if cached and cached.urls and #cached.urls > 0 then
+		if want_menu then
+			open_next_season_menu(cached.urls, cached.provider, false, false)
+			return
+		elseif want_play then
+			record_play_ctx(cached.provider or ctx.provider, ctx.title, ctx.year, true, next_s, 1, cached.urls[1], "")
+			local ok_j, json = pcall(utils.format_json, { urls = cached.urls, index = 1 })
+			if ok_j and json then
+				mp.commandv("script-message", "open-url-load-playlist", json)
+			else
+				mp.commandv("script-message", "open-url-load", cached.urls[1])
+			end
+			mp.osd_message(string.format("%s — Season %02d (%d ep%s)", ctx.title, next_s, #cached.urls, #cached.urls == 1 and "" or "s"), 2.8)
+			return
 		end
 	end
 
@@ -4091,7 +4126,7 @@ local function load_next_season_impl(cur_url, next_s, mode)
 	end
 	if #already_urls > 0 then
 		if want_menu then
-			open_next_season_menu(already_urls, ctx.provider)
+			open_next_season_menu(already_urls, ctx.provider, false, false)
 			return
 		elseif want_play and first_pl_idx then
 			mp.set_property_number("playlist-pos", first_pl_idx - 1)
@@ -4174,8 +4209,9 @@ local function load_next_season_impl(cur_url, next_s, mode)
 			end
 			return
 		end
+		next_season_cache[cache_key] = { urls = urls, provider = provider_name or ctx.provider }
 		if wm and (not wp) then
-			open_next_season_menu(urls, provider_name)
+			open_next_season_menu(urls, provider_name, false, false)
 		elseif wp then
 			record_play_ctx(provider_name or ctx.provider, ctx.title, ctx.year, true, next_s, 1, urls[1], "")
 			local ok_j, json = pcall(utils.format_json, { urls = urls, index = 1 })
@@ -4258,52 +4294,56 @@ local function load_next_season_impl(cur_url, next_s, mode)
 		end)
 	end
 
-	-- Parallel range probe for E(start_ep)..E(end_ep) on non-indexed CDNs (e.g. abrtech.top)
-	local function discover_direct_episodes(ep1_ok_url, on_done)
-		local found = { [1] = ep1_ok_url }
-		local function probe_batch(start_e, end_e, after_batch)
-			local total = end_e - start_e + 1
-			local pending = total
-			for ep_n = start_e, end_e do
-				local u = build_next_season_ep_url(cur_url, cur_s, next_s, ep_n)
-				if not u then
-					pending = pending - 1
-					if pending == 0 then after_batch() end
-				else
-					local en = ep_n
-					probe_range_url(u, 2, 4, function(ok)
-						if is_stale() then return end
-						if ok then found[en] = u end
-						pending = pending - 1
-						if pending == 0 then after_batch() end
-					end)
-				end
+	-- O(log N) Binary Search for exact last episode count (4-5 probes instead of 24!)
+	local function find_last_episode_binary_search(on_done)
+		local function build_range(max_ep)
+			local out = {}
+			for i = 1, max_ep do
+				local u = build_next_season_ep_url(cur_url, cur_s, next_s, i)
+				if u then out[#out + 1] = u end
 			end
+			return out
 		end
 
-		probe_batch(2, 12, function()
+		local function bsearch(lo, hi)
 			if is_stale() then return end
-			local function collect()
-				local urls = {}
-				local misses = 0
-				for i = 1, 24 do
-					if found[i] then
-						urls[#urls + 1] = found[i]
-						misses = 0
-					else
-						misses = misses + 1
-						if misses >= 2 then break end
-					end
-				end
-				return urls
+			if lo >= hi then
+				on_done(build_range(lo))
+				return
 			end
-			if found[12] then
-				probe_batch(13, 24, function()
-					if is_stale() then return end
-					on_done(collect())
-				end)
+			local mid = math.floor((lo + hi + 1) / 2)
+			local u = build_next_season_ep_url(cur_url, cur_s, next_s, mid)
+			if not u then
+				on_done(build_range(lo))
+				return
+			end
+			probe_range_url(u, 2, 3, function(ok)
+				if is_stale() then return end
+				if ok then
+					bsearch(mid, hi)
+				else
+					bsearch(lo, mid - 1)
+				end
+			end)
+		end
+
+		local u12 = build_next_season_ep_url(cur_url, cur_s, next_s, 12)
+		if not u12 then on_done(build_range(1)); return end
+		probe_range_url(u12, 2, 3, function(ok12)
+			if is_stale() then return end
+			if not ok12 then
+				bsearch(1, 11)
 			else
-				on_done(collect())
+				local u24 = build_next_season_ep_url(cur_url, cur_s, next_s, 24)
+				if not u24 then bsearch(12, 23); return end
+				probe_range_url(u24, 2, 3, function(ok24)
+					if is_stale() then return end
+					if ok24 then
+						bsearch(24, 30)
+					else
+						bsearch(12, 23)
+					end
+				end)
 			end
 		end)
 	end
@@ -4510,39 +4550,36 @@ local function load_next_season_impl(cur_url, next_s, mode)
 		end
 	end
 
-	-- INSTANT FAST PATH (Zero site search!):
-	--   A) Direct next-season directory listing (e.g. /S01/ -> /S02/)
-	--   B) Direct S(next_s)E01 1KB Range probe + parallel E02..E24 discovery (works on non-indexed CDNs too!)
-	--   C) Only fall back to provider/catalog search if direct URL increment fails.
+	-- INSTANT PARALLEL RACE at t = 0ms:
+	--   Launch directory listing (cand_dir) AND direct S(next_s)E01 Range probe simultaneously!
+	--   - Whichever finishes first wins (~250ms first paint!).
+	--   - On non-indexed CDNs, menu opens IMMEDIATELY with E01 ("Checking more episodes...")
+	--     and O(log N) binary search fills E01..E(M) seamlessly via update-menu (~500ms later!).
+	--   - In "play" mode (EOF auto-advance), E01 starts playing IMMEDIATELY and E02..E(M) append silently!
 	if direct_ep1 then
 		local cand_dir = direct_ep1:match("^(https?://.*/)")
-		local function try_direct_ep1()
-			if is_stale() then return end
-			probe_range_url(direct_ep1, 2, 4, function(ok)
-				if is_stale() then return end
-				if not ok then
-					run_provider_fallbacks()
-					return
-				end
-				discover_direct_episodes(direct_ep1, function(urls)
-					if #urls > 0 then
-						commit_season_urls(urls, ctx.provider)
-					else
-						commit_season_urls({ direct_ep1 }, ctx.provider)
-					end
-				end)
-			end)
+		local resolved = false
+		local dir_done = (cand_dir == nil)
+		local ep1_done = false
+
+		local function maybe_fallback()
+			if not resolved and dir_done and ep1_done and not is_stale() then
+				resolved = true
+				run_provider_fallbacks()
+			end
 		end
 
+		-- Branch A: Direct next-season directory listing (parallel!)
 		if cand_dir then
 			mp.command_native_async({
 				name = "subprocess",
 				playback_only = false,
 				capture_stdout = true,
 				capture_stderr = true,
-				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "2", "--max-time", "4", "-A", USER_AGENT, cand_dir },
+				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "2", "--max-time", "3", "-A", USER_AGENT, cand_dir },
 			}, function(okd, resd)
-				if is_stale() then return end
+				dir_done = true
+				if resolved or is_stale() then return end
 				if okd and resd and resd.status == 0 and resd.stdout then
 					local eps = parse_episode_list_from_html(resd.stdout, cand_dir)
 					local ep_list = {}
@@ -4556,15 +4593,60 @@ local function load_next_season_impl(cur_url, next_s, mode)
 					local urls = {}
 					for _, v in ipairs(ep_list) do urls[#urls + 1] = v.url end
 					if #urls > 0 then
+						resolved = true
 						commit_season_urls(urls, ctx.provider)
 						return
 					end
 				end
-				try_direct_ep1()
+				maybe_fallback()
 			end)
-		else
-			try_direct_ep1()
 		end
+
+		-- Branch B: Direct S(next_s)E01 1KB Range probe (parallel!) -> instant menu/play + O(log N) binary search
+		probe_range_url(direct_ep1, 2, 3, function(ok)
+			ep1_done = true
+			if resolved or is_stale() then return end
+			if not ok then
+				maybe_fallback()
+				return
+			end
+			resolved = true
+			local wp_now = next_season_want_play
+			local wm_now = next_season_want_menu
+
+			if wm_now and (not wp_now) then
+				-- INSTANT (~250ms): open menu right now with E01, then fill E02..E(M) via update-menu!
+				open_next_season_menu({ direct_ep1 }, ctx.provider, true, false)
+				find_last_episode_binary_search(function(urls)
+					if is_stale() then return end
+					finish_busy()
+					local final_urls = (#urls > 0) and urls or { direct_ep1 }
+					next_season_cache[cache_key] = { urls = final_urls, provider = ctx.provider }
+					open_next_season_menu(final_urls, ctx.provider, false, true)
+					msg.info(string.format("Next season binary search done (menu): %s S%02d (%d eps)", tostring(ctx.title), next_s, #final_urls))
+				end)
+			elseif wp_now then
+				-- INSTANT (~250ms): play E01 immediately, then append E02..E(M) in background!
+				record_play_ctx(ctx.provider, ctx.title, ctx.year, true, next_s, 1, direct_ep1, "")
+				mp.commandv("script-message", "open-url-load", direct_ep1)
+				mp.osd_message(string.format("%s — Season %02d Episode 01", ctx.title, next_s), 2.5)
+				find_last_episode_binary_search(function(urls)
+					if is_stale() then return end
+					finish_busy()
+					local final_urls = (#urls > 0) and urls or { direct_ep1 }
+					next_season_cache[cache_key] = { urls = final_urls, provider = ctx.provider }
+					for i = 2, #final_urls do
+						mp.commandv("loadfile", final_urls[i], "append")
+					end
+					msg.info(string.format("Next season binary search done (play): %s S%02d (%d eps)", tostring(ctx.title), next_s, #final_urls))
+				end)
+			else
+				find_last_episode_binary_search(function(urls)
+					if is_stale() then return end
+					commit_season_urls((#urls > 0) and urls or { direct_ep1 }, ctx.provider)
+				end)
+			end
+		end)
 	else
 		run_provider_fallbacks()
 	end

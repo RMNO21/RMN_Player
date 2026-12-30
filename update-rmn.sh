@@ -65,6 +65,7 @@ if command -v python3 >/dev/null 2>&1; then
     if python3 - "$REPO" "$CONFIG_DIR" "$MANIFEST_FILE" "$STATUS_FILE" "$REMOTE_VERSION" <<'PYEOF'
 import concurrent.futures
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -136,6 +137,15 @@ if os.path.isfile(manifest_path):
     except Exception:
         manifest = {}
 
+def git_blob_sha1(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        hdr = f"blob {len(data)}\0".encode("ascii")
+        return hashlib.sha1(hdr + data).hexdigest()
+    except Exception:
+        return ""
+
 new_manifest = {}
 to_download = []
 for entry in tree_data["tree"]:
@@ -148,6 +158,8 @@ for entry in tree_data["tree"]:
     new_manifest[path] = sha
     dst = dest_for(path)
     if manifest.get(path) != sha or not os.path.isfile(dst):
+        if os.path.isfile(dst) and git_blob_sha1(dst) == sha:
+            continue
         to_download.append((path, dst, sha, int(entry.get("size") or 0)))
 
 if not to_download:
