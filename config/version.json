@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.7",
-  "version_code": 3267,
+  "version": "3.26.8",
+  "version_code": 3268,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Double the thickness of the Minimal Bottom Timeline bar (progress_size: 2 -> 4) for better visibility.",
+  "changelog": "Keep watched series in Watchlist Continue Watching even when the latest episode reaches 99%/completed (since more episodes or another season may exist) until explicitly dismissed.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

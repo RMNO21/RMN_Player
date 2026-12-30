@@ -338,7 +338,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.7"
+local app_version = "3.26.8"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1428,7 +1428,9 @@ local function load_state()
                             end
                         end
                     end
-                    if ep_count >= 2 or ((not is_comp) and pos > 120) then
+                    -- Keep ANY watched/started series in Continue Watching (may have next episode or next season!)
+                    -- User can always click ✕ to dismiss it explicitly.
+                    if ep_count >= 1 or is_comp or pos > 120 then
                         include = true
                         if is_comp and rep.source == "stream" and rep.url and sp_cache and type(sp_cache._map) == "table" and type(sp_cache._groups) == "table" then
                             local tk = rep.url:gsub("[?#].*$", ""):lower()
@@ -2412,6 +2414,8 @@ render = function(menu_type_override)
                     local sub_line
                     if ci.completed and ci.next_badge then
                         sub_line = "▶ Next: " .. ci.next_badge
+                    elseif ci.completed and ci.is_series then
+                        sub_line = (ci.badge or "") .. " • Ep Finished"
                     elseif ci.completed then
                         sub_line = (ci.badge or "") .. " • Finished"
                     else
