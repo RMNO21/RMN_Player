@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.9",
-  "version_code": 3269,
+  "version": "3.26.10",
+  "version_code": 3270,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Increase Minimal Bottom Timeline thickness to 6px (progress_size: 4 -> 6).",
+  "changelog": "Critical Watch Together fix: strip uosc menu.id ('root') appended by on_search/on_paste in Join Room, Display Name, Save Friend, and Chat modals (fixes corrupted room codes like ...ROOT and '(root)' display names).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

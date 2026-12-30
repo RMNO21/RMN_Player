@@ -197,7 +197,8 @@ local function load_settings()
                 safe_typing_mode = d.safe_typing
             end
             if type(d.display_name) == "string" and d.display_name ~= "" then
-                display_name = sanitize_name(d.display_name, display_name)
+                local cleaned_dn = d.display_name:gsub("%s+%(?root%)?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                display_name = sanitize_name(cleaned_dn, display_name)
             end
             if type(d.my_room_code) == "string" then
                 my_room_code = normalize_code(d.my_room_code)
@@ -208,7 +209,8 @@ local function load_settings()
                     if type(fr) == "table" and type(fr.name) == "string" and fr.name ~= "" and type(fr.code) == "string" then
                         local clean = normalize_code(fr.code)
                         if clean then
-                            saved_friends[#saved_friends + 1] = { name = sanitize_name(fr.name, "Friend"), code = clean }
+                            local cleaned_fn = fr.name:gsub("%s+%(?root%)?$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                            saved_friends[#saved_friends + 1] = { name = sanitize_name(cleaned_fn, "Friend"), code = clean }
                         end
                     end
                 end
@@ -2230,8 +2232,17 @@ end)
 
 mp.register_script_message("wt-edit-name", prompt_edit_name)
 
+-- uosc passes menu.id ("root") as the final argument to on_search / on_paste handlers
+local function extract_palette_arg(...)
+    local args = { ... }
+    if #args >= 2 and (args[#args] == "root" or args[#args] == "{root}") then
+        table.remove(args, #args)
+    end
+    return table.concat(args, " ")
+end
+
 mp.register_script_message("wt-set-name", function(...)
-    local raw = table.concat({ ... }, " ")
+    local raw = extract_palette_arg(...)
     local new_name = sanitize_name(raw, "")
     close_uosc_menu("rmn-wt-name")
     if new_name == "" then
@@ -2252,7 +2263,7 @@ mp.register_script_message("wt-set-name", function(...)
 end)
 
 mp.register_script_message("wt-save-friend-named", function(...)
-    local raw = table.concat({ ... }, " ")
+    local raw = extract_palette_arg(...)
     local name = sanitize_name(raw, "")
     close_uosc_menu("rmn-wt-save-friend")
     if name == "" then return end
@@ -2265,7 +2276,7 @@ mp.register_script_message("wt-save-friend-named", function(...)
 end)
 
 mp.register_script_message("wt-send-chat-from-menu", function(...)
-    local raw = table.concat({ ... }, " ")
+    local raw = extract_palette_arg(...)
     close_uosc_menu("rmn-wt-chat")
     send_chat_message(raw)
 end)
@@ -2349,8 +2360,11 @@ mp.register_script_message("wt-open-join-menu", open_join_menu)
 mp.register_script_message("wt-join-prompt", prompt_join_code)
 
 mp.register_script_message("wt-join-code", function(...)
-    local raw = table.concat({ ... }, " ")
+    local raw = extract_palette_arg(...)
     local clean = normalize_code(raw)
+    if clean and #clean > 12 and clean:sub(-4) == "ROOT" then
+        clean = clean:sub(1, -5)
+    end
     if clean then
         close_uosc_menu("rmn-wt-join")
         local fname = nil
