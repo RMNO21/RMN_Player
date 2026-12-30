@@ -287,19 +287,24 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
             if pok and type(d) == "table" then
                 if type(d.intro) == "table" then
                     for _, seg in ipairs(d.intro) do
-                        local st_ms = type(seg) == "table" and tonumber(seg.start_ms) or nil
-                        local et_ms = type(seg) == "table" and tonumber(seg.end_ms) or nil
-                        if st_ms and et_ms and et_ms > st_ms + 5000 then
-                            wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = "Skip Intro" }
+                        if type(seg) == "table" then
+                            -- TheIntroDB v2 uses start_ms: null to mean 0 (intro starts at the very beginning)
+                            local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
+                            local et_ms = tonumber(seg.end_ms)
+                            if st_ms and et_ms and et_ms > st_ms + 5000 then
+                                wins[#wins + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, label = "Skip Intro" }
+                            end
                         end
                     end
                 end
                 if type(d.recap) == "table" then
                     for _, seg in ipairs(d.recap) do
-                        local st_ms = type(seg) == "table" and tonumber(seg.start_ms) or nil
-                        local et_ms = type(seg) == "table" and tonumber(seg.end_ms) or nil
-                        if st_ms and et_ms and et_ms > st_ms + 5000 then
-                            wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = "Skip Recap" }
+                        if type(seg) == "table" then
+                            local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
+                            local et_ms = tonumber(seg.end_ms)
+                            if st_ms and et_ms and et_ms > st_ms + 5000 then
+                                wins[#wins + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, label = "Skip Recap" }
+                            end
                         end
                     end
                 end

@@ -41,34 +41,6 @@ local SEASON_ORDINALS = { "first", "second", "third", "fourth", "fifth", "sixth"
 local last_results = {}
 local auto_gen = 0
 local auto_timer = nil
-local pool_sub_candidates = {}
-local tried_sub_links = {}
-local next_sub_busy = false
-local alt_sub_roll_seq = 0
-local last_rolled_sid = nil
-
-local function sub_cand_key(c)
-    if type(c) ~= "table" then return "" end
-    return tostring(c.SubDownloadLink or "") .. "|" .. tostring(c.IDSubtitleFile or c.SubFileName or "")
-end
-
-local function add_to_sub_pool(list)
-    if type(list) ~= "table" then return end
-    local seen = {}
-    for _, c in ipairs(pool_sub_candidates) do
-        local k = sub_cand_key(c)
-        if k ~= "|" then seen[k] = true end
-    end
-    for _, r in ipairs(list) do
-        if type(r) == "table" and type(r.SubDownloadLink) == "string" and r.SubDownloadLink ~= "" then
-            local k = sub_cand_key(r)
-            if not seen[k] then
-                seen[k] = true
-                pool_sub_candidates[#pool_sub_candidates + 1] = r
-            end
-        end
-    end
-end
 
 local function ensure_dir(dir_path)
     local info = utils.file_info(dir_path)
@@ -799,7 +771,7 @@ local function search_subtitles(custom_query)
                 end
                 if #top > 0 then
                     last_results = top
-                    add_to_sub_pool(top)
+                    -- Subtitle rolling removed
                     open_results_menu(title, season, episode, top, note)
                     return true
                 end
@@ -888,7 +860,6 @@ local function download_and_load(idx)
                 if (item.ISO639 or ""):lower() == "fa" or (item.LanguageName or ""):lower():find("persian", 1, true) or (item.LanguageName or ""):lower():find("farsi", 1, true) then
                     normalize_persian_srt_file(out_path)
                 end
-                tried_sub_links[sub_cand_key(item)] = true
                 mp.commandv("sub-add", out_path, "select")
                 mp.osd_message("Subtitle loaded: " .. safe, 2.5)
             else
@@ -1029,7 +1000,7 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
             sort_subtitles_smart(all_data)
 
             if #all_data > 0 then
-                add_to_sub_pool(all_data)
+                -- Subtitle rolling removed
             end
             local picks = {}
             local seen_links, seen_ids, seen_hashes = {}, {}, {}
@@ -1092,7 +1063,6 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
                         if gen ~= auto_gen then return end
                         local oinfo = utils.file_info(cache_path)
                         if ok3 and res3 and res3.status == 0 and oinfo and (oinfo.size or 0) > 50 then
-                            tried_sub_links[sub_cand_key(best)] = true
                             if iso_lang == "fa" then
                                 normalize_persian_srt_file(cache_path)
                             end
@@ -1153,11 +1123,6 @@ end
 
 mp.register_event("file-loaded", function()
     auto_gen = auto_gen + 1
-    pool_sub_candidates = {}
-    tried_sub_links = {}
-    next_sub_busy = false
-    alt_sub_roll_seq = 0
-    last_rolled_sid = nil
     if auto_timer then
         pcall(function() auto_timer:kill() end)
         auto_timer = nil
@@ -1171,9 +1136,6 @@ end)
 
 mp.register_event("end-file", function()
     auto_gen = auto_gen + 1
-    next_sub_busy = false
-    alt_sub_roll_seq = 0
-    last_rolled_sid = nil
     if auto_timer then
         pcall(function() auto_timer:kill() end)
         auto_timer = nil
@@ -1224,152 +1186,5 @@ local function toggle_dual_subtitles()
 end
 
 mp.register_script_message("toggle-dual-subtitles", toggle_dual_subtitles)
-
-local function try_next_online_subtitle(depth, did_search, wrapped)
-    depth = tonumber(depth) or 0
-    if next_sub_busy then return end
-    if depth >= 6 then
-        mp.osd_message("Failed to download alternative subtitles", 2.8)
-        return
-    end
-    if mp.get_property_bool("idle-active", true) then
-        mp.osd_message("Play a video first to switch subtitles", 2.0)
-        return
-    end
-    local my_gen = auto_gen
-    local function pick_from_pool()
-        local chosen, chosen_idx = nil, 0
-        for i, c in ipairs(pool_sub_candidates) do
-            local k = sub_cand_key(c)
-            if c.SubDownloadLink and c.SubDownloadLink ~= "" and not tried_sub_links[k] then
-                chosen = c; chosen_idx = i; break
-            end
-        end
-        if not chosen then return false end
-        tried_sub_links[sub_cand_key(chosen)] = true
-        next_sub_busy = true
-        ensure_subs_dir()
-        alt_sub_roll_seq = alt_sub_roll_seq + 1
-        local safe = (chosen.SubFileName or ("alt_sub_" .. tostring(chosen_idx))):gsub("[^%w%-%._]+", "_")
-        if not safe:lower():match("%.srt$") and not safe:lower():match("%.ass$") then safe = safe .. ".srt" end
-        local out_name = string.format("alt_%d_%s", alt_sub_roll_seq, safe)
-        local out_path = subs_dir .. "/" .. out_name
-        local gz_path = out_path .. (chosen.is_zip and ".zip" or ".gz")
-        local ua = chosen.is_zip and SUBF2M_UA or OS_UA
-        local curl_bin = is_windows() and "curl.exe" or "curl"
-        local prefix = wrapped and "↻ Cycling subtitles" or "⟳ Loading alternative subtitle"
-        mp.osd_message(string.format("%s #%d/%d...", prefix, chosen_idx, #pool_sub_candidates), 4.0)
-        mp.command_native_async({
-            name = "subprocess", playback_only = false, capture_stderr = true,
-            args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "8", "--max-time", "20", "-A", ua, "-o", gz_path, chosen.SubDownloadLink },
-        }, function(ok, res)
-            if my_gen ~= auto_gen then
-                pcall(os.remove, gz_path)
-                next_sub_busy = false
-                return
-            end
-            local info = utils.file_info(gz_path)
-            if not ok or not res or res.status ~= 0 or not info or (info.size or 0) < 20 then
-                pcall(os.remove, gz_path)
-                next_sub_busy = false
-                try_next_online_subtitle(depth + 1, did_search, wrapped)
-                return
-            end
-            local decomp_args = extract_sub_archive_args(gz_path, out_path, chosen.is_zip == true, tonumber(chosen.SeriesSeason), tonumber(chosen.SeriesEpisode))
-            mp.command_native_async({
-                name = "subprocess", playback_only = false, capture_stderr = true,
-                args = decomp_args,
-            }, function(ok2, res2)
-                pcall(os.remove, gz_path)
-                next_sub_busy = false
-                if my_gen ~= auto_gen then
-                    pcall(os.remove, out_path)
-                    return
-                end
-                local oinfo = utils.file_info(out_path)
-                if ok2 and res2 and res2.status == 0 and oinfo and (oinfo.size or 0) > 10 then
-                    if (chosen.ISO639 or ""):lower() == "fa" or (chosen.LanguageName or ""):lower():find("persian", 1, true) or (chosen.LanguageName or ""):lower():find("farsi", 1, true) then
-                        normalize_persian_srt_file(out_path)
-                    end
-                    if last_rolled_sid then
-                        pcall(mp.commandv, "sub-remove", last_rolled_sid)
-                        last_rolled_sid = nil
-                    end
-                    mp.commandv("sub-add", out_path, "select")
-                    last_rolled_sid = mp.get_property_number("sid")
-                    local done_prefix = wrapped and "↻ Cycled subtitle" or "✓ Subtitle"
-                    mp.osd_message(string.format("%s #%d/%d: %s", done_prefix, chosen_idx, #pool_sub_candidates, safe), 3.0)
-                else
-                    pcall(os.remove, out_path)
-                    try_next_online_subtitle(depth + 1, did_search, wrapped)
-                end
-            end)
-        end)
-        return true
-    end
-
-    if pick_from_pool() then return end
-    if did_search then
-        if #pool_sub_candidates > 1 and not wrapped then
-            tried_sub_links = {}
-            try_next_online_subtitle(depth, true, true)
-            return
-        end
-        mp.osd_message("No other untried online subtitles found", 2.8)
-        return
-    end
-    local title, season, episode = parse_media_query()
-    if not title or #title < 2 then
-        if #pool_sub_candidates > 1 and not wrapped then
-            tried_sub_links = {}
-            try_next_online_subtitle(depth, true, true)
-            return
-        end
-        mp.osd_message("No other online subtitles found", 2.5)
-        return
-    end
-    next_sub_busy = true
-    mp.osd_message("⟳ Searching for another online subtitle...", 3.5)
-    local curl_bin = is_windows() and "curl.exe" or "curl"
-    local api_url = build_os_url(title, season, episode, "per,eng")
-    mp.command_native_async({
-        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "8", "--max-time", "15", "-A", OS_UA, api_url },
-    }, function(ok, res)
-        if my_gen ~= auto_gen then
-            next_sub_busy = false
-            return
-        end
-        local merged = {}
-        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
-            local pok, data = pcall(utils.parse_json, res.stdout)
-            if pok and type(data) == "table" then
-                merged = filter_strict_matches(data, title, season, episode)
-            end
-        end
-        fetch_subf2m_candidates(title, season, episode, "per", function(sf)
-            if my_gen ~= auto_gen then
-                next_sub_busy = false
-                return
-            end
-            for _, r in ipairs(sf or {}) do merged[#merged + 1] = r end
-            sort_subtitles_smart(merged)
-            add_to_sub_pool(merged)
-            next_sub_busy = false
-            if not pick_from_pool() then
-                if #pool_sub_candidates > 1 then
-                    tried_sub_links = {}
-                    try_next_online_subtitle(depth, true, true)
-                else
-                    mp.osd_message("No other untried online subtitles found", 2.8)
-                end
-            end
-        end)
-    end)
-end
-
-mp.register_script_message("next-online-subtitle", function()
-    try_next_online_subtitle(0, false, false)
-end)
 
 msg.info("sub-downloader.lua loaded")

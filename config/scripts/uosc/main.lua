@@ -1243,7 +1243,6 @@ function create_default_menu_items()
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
 				{title = t('Load Subtitle File'), icon = 'folder_open', value = 'script-binding uosc/load-subtitles'},
 				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
-				{title = t('Try Another Online Subtitle'), icon = 'sync', value = 'script-message next-online-subtitle'},
 				{title = t('Dual Subtitle (FA + EN)'), hint = 'Alt+D', icon = 'translate', value = 'script-message toggle-dual-subtitles'},
 				{title = t('Refresh Subtitle'), hint = 'Alt+S', icon = 'refresh', value = 'script-message refresh-active-subtitle', separator = true},
 				{
