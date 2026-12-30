@@ -122,7 +122,7 @@ local wt_chat_scroll = 0
 local discover_cat = "featured" -- "featured" | "imdb_movies" | "imdb_series" | "movies" | "series"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
-local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
+local discover_cache = { updated_at = 0, featured = {}, for_you = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
 local theme_file = config_dir .. "/theme-settings.json"
 local set_active
 -- Single table to keep render() well under LuaJIT's 60-upvalue limit
@@ -338,7 +338,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.13"
+local app_version = "3.27.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1386,6 +1386,10 @@ local function load_state()
         discover_cache.series = (type(dc.series) == "table") and dc.series or {}
         discover_cache.imdb_movies = (type(dc.imdb_movies) == "table") and dc.imdb_movies or {}
         discover_cache.imdb_series = (type(dc.imdb_series) == "table") and dc.imdb_series or {}
+    end
+    local fy = read_json(thumb_dir .. "/foryou_cache.json")
+    if fy and type(fy.items) == "table" then
+        discover_cache.for_you = fy.items
     end
     local wl = read_json(WL.file)
     WL.items = (type(wl) == "table") and wl or {}
@@ -2546,6 +2550,8 @@ render = function(menu_type_override)
                         elseif prog_map[WL.norm_title(it.title)] then
                             local p_it = prog_map[WL.norm_title(it.title)]
                             sub_p[#sub_p + 1] = p_it.completed and "✓ Done" or (p_it.badge or "Watching")
+                        elseif it.next_air_label and it.next_air_label ~= "" then
+                            sub_p[#sub_p + 1] = tostring(it.next_air_label)
                         else
                             if it.year and tonumber(it.year) and tonumber(it.year) > 0 then sub_p[#sub_p + 1] = tostring(it.year) end
                             if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then sub_p[#sub_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
@@ -2588,6 +2594,7 @@ render = function(menu_type_override)
                         draw_text(out, b_x + b_w / 2, cy + 23 * s, b_txt, 9.5 * s, is_qual and C.badge_q_fg or C.badge_ep_fg, 5, true)
                     end
                     local hint_p = {}
+                    if it.next_air_label and it.next_air_label ~= "" then hint_p[#hint_p + 1] = tostring(it.next_air_label) end
                     if it.year and tonumber(it.year) and tonumber(it.year) > 0 then hint_p[#hint_p + 1] = tostring(it.year) end
                     if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then hint_p[#hint_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
                     draw_text(out, cx + cw - 102 * s, cy + 23 * s, table.concat(hint_p, " • "), 11 * s, C.muted, 6, false)
@@ -2628,33 +2635,39 @@ render = function(menu_type_override)
         local px_bar = cx
         local pgap = 8 * s
         local pills = {
-            { id = "disc_cat_featured",    w = 100 * s, lbl = "✦ Featured",  cat = "featured" },
-            { id = "disc_cat_imdb_movies", w = 108 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
-            { id = "disc_cat_imdb_series", w = 104 * s, lbl = "IMDb Series", cat = "imdb_series" },
-            { id = "disc_cat_movies",      w = 102 * s, lbl = "New Movies",  cat = "movies" },
-            { id = "disc_cat_series",      w = 100 * s, lbl = "New Series",  cat = "series" },
+            { id = "disc_cat_featured",    w = 90 * s,  lbl = "✦ Featured",  cat = "featured" },
+            { id = "disc_cat_for_you",     w = 88 * s,  lbl = "✨ For You",   cat = "for_you" },
+            { id = "disc_cat_imdb_movies", w = 100 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
+            { id = "disc_cat_imdb_series", w = 96 * s,  lbl = "IMDb Series", cat = "imdb_series" },
+            { id = "disc_cat_movies",      w = 94 * s,  lbl = "New Movies",  cat = "movies" },
+            { id = "disc_cat_series",      w = 92 * s,  lbl = "New Series",  cat = "series" },
         }
         for _, p in ipairs(pills) do
             draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, discover_cat == p.cat, function()
-                discover_cat = p.cat; discover_page = 0; render()
-            end, 11.5)
+                discover_cat = p.cat; discover_page = 0
+                if p.cat == "for_you" then
+                    mp.commandv("script-message", "archive-build-foryou")
+                end
+                render()
+            end, 11.0)
             px_bar = px_bar + p.w + pgap
         end
         local yr_label = (discover_year == "all") and "Year: All" or ("Year: " .. discover_year)
-        draw_button(out, s, "disc_year", px_bar, pill_y, 86 * s, pill_h, yr_label, discover_year ~= "all", function()
+        draw_button(out, s, "disc_year", px_bar, pill_y, 78 * s, pill_h, yr_label, discover_year ~= "all", function()
             if discover_year == "all" then discover_year = "2026"
             elseif discover_year == "2026" then discover_year = "2025"
             elseif discover_year == "2025" then discover_year = "2024"
             else discover_year = "all" end
             discover_page = 0
             render()
-        end, 11.5)
+        end, 11.0)
 
         -- Build filtered discover list
         local src_list = (discover_cat == "featured") and discover_cache.featured
+            or ((discover_cat == "for_you") and discover_cache.for_you
             or ((discover_cat == "imdb_movies") and discover_cache.imdb_movies
             or ((discover_cat == "imdb_series") and discover_cache.imdb_series
-            or ((discover_cat == "series") and discover_cache.series or discover_cache.movies)))
+            or ((discover_cat == "series") and discover_cache.series or discover_cache.movies))))
         local filtered = {}
         local yr_num = tonumber(discover_year)
         for _, it in ipairs(src_list or {}) do
@@ -2678,8 +2691,13 @@ render = function(menu_type_override)
             discover_page = math.min(max_page, discover_page + card_count); render()
         end)
         draw_icon_btn(out, s, "disc_refresh", cx + cw - 36 * s, pill_y, 34 * s, pill_h, "↻", C.btn_hover, function()
-            set_notice("info", "⟳ Refreshing latest releases...", 15)
-            mp.commandv("script-message", "archive-discover-refresh")
+            if discover_cat == "for_you" then
+                set_notice("info", "⟳ Updating personalized recommendations...", 12)
+                mp.commandv("script-message", "archive-build-foryou", "force")
+            else
+                set_notice("info", "⟳ Refreshing latest releases...", 15)
+                mp.commandv("script-message", "archive-discover-refresh")
+            end
         end)
 
         cy = cy + pill_h + 20 * s
@@ -2729,7 +2747,7 @@ render = function(menu_type_override)
             if not it then return end
             if discover_cat == "top" and it.idx then
                 mp.commandv("script-message", "archive-select-item", tostring(it.idx))
-            elseif (discover_cat == "imdb_movies" or discover_cat == "imdb_series") and it.imdb then
+            elseif (discover_cat == "imdb_movies" or discover_cat == "imdb_series" or discover_cat == "for_you") and it.imdb then
                 set_notice("info", "⟳ Finding stream for " .. tostring(it.title or "") .. "...", 15)
                 mp.commandv("script-message", "archive-open-imdb-item", it.imdb, it.subtype or "movie", tostring(it.year or 0), it.title or "")
             elseif it.url then
@@ -3312,6 +3330,15 @@ mp.register_script_message("rmn-go-home", function()
     end
     mp.commandv("stop")
     set_active(true)
+end)
+
+mp.register_script_message("rmn-foryou-updated", function()
+    local fy = read_json(thumb_dir .. "/foryou_cache.json")
+    if fy and type(fy.items) == "table" then
+        discover_cache.for_you = fy.items
+    end
+    set_notice(nil, nil)
+    if active then render() end
 end)
 
 mp.register_script_message("rmn-watchlist-updated", function()

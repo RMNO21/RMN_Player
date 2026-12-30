@@ -1080,12 +1080,21 @@ local function wl_clean_title(t)
 end
 
 local function read_watchlist()
-	local f = io.open(wl_file_path, "r")
-	if not f then return {} end
-	local raw = f:read("*a")
-	f:close()
-	local ok, data = pcall(utils.parse_json, raw or "")
-	if ok and type(data) == "table" then return data end
+	local function parse_file(p)
+		local f = io.open(p, "r")
+		if not f then return nil end
+		local raw = f:read("*a")
+		f:close()
+		if not raw or raw == "" then return nil end
+		local ok, data = pcall(utils.parse_json, raw)
+		if ok and type(data) == "table" then return data end
+		return nil
+	end
+	local data = parse_file(wl_file_path)
+	if data then return data end
+	-- Auto-recover from .bak if primary was truncated (e.g. disk full / crash)
+	local bak = parse_file(wl_file_path .. ".bak")
+	if bak then return bak end
 	return {}
 end
 
@@ -1832,9 +1841,24 @@ local function open_movie_versions(entry_idx)
 			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
 			icon = in_wl and "star" or "star_border",
 			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
-			separator = true,
+			separator = (not entry.imdb or entry.imdb == ""),
 		},
 	}
+	if entry.imdb and entry.imdb ~= "" then
+		items[#items + 1] = {
+			title = "ℹ Info & Plot",
+			hint = "Rating, cast, awards & synopsis",
+			icon = "info",
+			value = string.format("script-message archive-show-info movie %s %s", entry.imdb, entry.title or ""),
+		}
+		items[#items + 1] = {
+			title = "✨ Similar Movies",
+			hint = "Recommendations",
+			icon = "auto_awesome",
+			value = string.format("script-message archive-show-similar movie %s %s", entry.imdb, entry.title or ""),
+			separator = true,
+		}
+	end
 
 	if #links == 0 then
 		notify_warn("No playable links available for " .. (entry.title or "this movie"))
@@ -1902,9 +1926,24 @@ local function open_series_seasons(entry_idx)
 			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
 			icon = in_wl and "star" or "star_border",
 			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
-			separator = true,
+			separator = (not entry.imdb or entry.imdb == ""),
 		},
 	}
+	if entry.imdb and entry.imdb ~= "" then
+		items[#items + 1] = {
+			title = "ℹ Info & Plot",
+			hint = "Rating, cast, awards & synopsis",
+			icon = "info",
+			value = string.format("script-message archive-show-info series %s %s", entry.imdb, entry.title or ""),
+		}
+		items[#items + 1] = {
+			title = "✨ Similar Series",
+			hint = "Recommendations",
+			icon = "auto_awesome",
+			value = string.format("script-message archive-show-similar series %s %s", entry.imdb, entry.title or ""),
+			separator = true,
+		}
+	end
 
 	if #season_nums == 0 then
 		notify_warn("No seasons or links available for " .. (entry.title or "this series"))
@@ -5572,8 +5611,94 @@ local function check_watchlist_updates(show_osd)
 		end
 	end
 
+	local function run_tvmaze_refresh()
+		local tv_jobs = {}
+		local now_ts = os.time()
+		for _, it in ipairs(wl) do
+			if it.subtype == "series" and it.imdb and tostring(it.imdb):match("^tt%d+$") then
+				if show_osd or (now_ts - (tonumber(it.last_tvmaze_check) or 0)) >= 43200 then
+					tv_jobs[#tv_jobs + 1] = it
+				end
+			end
+		end
+		if #tv_jobs == 0 then return end
+		local tv_idx, tv_active, tv_dirty = 1, 0, false
+		local function parse_air_days(airdate)
+			local y, m, d = tostring(airdate or ""):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+			if not y then return nil end
+			local air_ts = os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+			local dt = os.date("*t", os.time())
+			local today_ts = os.time({ year = dt.year, month = dt.month, day = dt.day, hour = 12 })
+			return math.floor((air_ts - today_ts) / 86400 + 0.5)
+		end
+		local function tv_pump()
+			while tv_active < 2 and tv_idx <= #tv_jobs do
+				local it = tv_jobs[tv_idx]; tv_idx = tv_idx + 1; tv_active = tv_active + 1
+				local lookup_url = "https://api.tvmaze.com/lookup/shows?imdb=" .. tostring(it.imdb)
+				mp.command_native_async({
+					name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+					args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", USER_AGENT, lookup_url },
+				}, function(ok, res)
+					local handled = false
+					if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+						local pok, show = pcall(utils.parse_json, res.stdout)
+						if pok and type(show) == "table" and show.id then
+							it.last_tvmaze_check = os.time()
+							it.tv_status = tostring(show.status or "")
+							tv_dirty = true
+							if it.tv_status == "Running" then
+								handled = true
+								local next_url = "https://api.tvmaze.com/shows/" .. tostring(show.id) .. "?embed=nextepisode"
+								mp.command_native_async({
+									name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+									args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", USER_AGENT, next_url },
+								}, function(ok2, res2)
+									if ok2 and res2 and res2.status == 0 and res2.stdout and res2.stdout:sub(1, 1) == "{" then
+										local p2, s2 = pcall(utils.parse_json, res2.stdout)
+										local ne = p2 and type(s2) == "table" and type(s2._embedded) == "table" and s2._embedded.nextepisode or nil
+										if type(ne) == "table" and ne.season and ne.number then
+											local ep_tag = string.format("S%02dE%02d", tonumber(ne.season) or 0, tonumber(ne.number) or 0)
+											local days = parse_air_days(ne.airdate)
+											if days == 0 then it.next_air_label = ep_tag .. " • Today"
+											elseif days == 1 then it.next_air_label = ep_tag .. " • Tomorrow"
+											elseif days and days > 1 then it.next_air_label = string.format("%s in %dd", ep_tag, days)
+											else it.next_air_label = ep_tag end
+										else
+											it.next_air_label = "Running"
+										end
+										tv_dirty = true
+									end
+									tv_active = math.max(0, tv_active - 1)
+									if tv_active == 0 and tv_idx > #tv_jobs then
+										if tv_dirty then write_watchlist(wl); mp.commandv("script-message", "rmn-watchlist-changed") end
+									else
+										tv_pump()
+									end
+								end)
+							elseif it.tv_status == "Ended" then
+								it.next_air_label = "Ended"
+							elseif it.tv_status ~= "" then
+								it.next_air_label = it.tv_status
+							end
+						end
+					end
+					if not handled then
+						tv_active = math.max(0, tv_active - 1)
+						if tv_active == 0 and tv_idx > #tv_jobs then
+							if tv_dirty then write_watchlist(wl); mp.commandv("script-message", "rmn-watchlist-changed") end
+						else
+							tv_pump()
+						end
+					end
+				end)
+			end
+		end
+		tv_pump()
+	end
+
 	if #pending == 0 then
 		finish_all()
+		run_tvmaze_refresh()
 		return
 	end
 
@@ -5590,6 +5715,7 @@ local function check_watchlist_updates(show_osd)
 				active = math.max(0, active - 1)
 				if active == 0 and idx_ptr > #pending then
 					finish_all()
+					run_tvmaze_refresh()
 				else
 					pump()
 				end
@@ -5799,6 +5925,325 @@ mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
 				end
 			end)
 		end
+	end
+end)
+
+-- ============================================================================
+-- Cinemeta Metadata, Similar Titles & Personalized "For You" Engine (0 API Key)
+-- ============================================================================
+local foryou_cache_file = archive_dir .. "/foryou_cache.json"
+local foryou_busy = false
+
+local function wrap_text_lines(txt, max_chars)
+	local lines = {}
+	local cur = ""
+	for word in tostring(txt or ""):gmatch("%S+") do
+		if cur == "" then
+			cur = word
+		elseif (#cur + 1 + #word) <= max_chars then
+			cur = cur .. " " .. word
+		else
+			lines[#lines + 1] = cur
+			cur = word
+		end
+	end
+	if cur ~= "" then lines[#lines + 1] = cur end
+	return lines
+end
+
+local function fetch_cinemeta_json(url, cb)
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	mp.command_native_async({
+		name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+		args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "6", "--max-time", "12", "-A", USER_AGENT, url },
+	}, function(ok, res)
+		if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+			local pok, data = pcall(utils.parse_json, res.stdout)
+			if pok and type(data) == "table" then cb(data); return end
+		end
+		cb(nil)
+	end)
+end
+
+local function parse_year_num(s)
+	local y = tostring(s or ""):match("(%d%d%d%d)")
+	return tonumber(y) or 0
+end
+
+mp.register_script_message("archive-show-info", function(subtype, imdb_id, ...)
+	local fallback_t = table.concat({ ... }, " ")
+	local sub = (subtype == "series") and "series" or "movie"
+	if not imdb_id or not tostring(imdb_id):match("^tt%d+$") then
+		mp.osd_message("No IMDb ID available for info", 2.0)
+		return
+	end
+	notify_info("⟳ Loading info for " .. (fallback_t ~= "" and fallback_t or imdb_id) .. "...")
+	fetch_cinemeta_json("https://v3-cinemeta.strem.io/meta/" .. sub .. "/" .. imdb_id .. ".json", function(data)
+		notify_clear()
+		local m = data and data.meta
+		if type(m) ~= "table" then
+			notify_warn("Info unavailable right now")
+			return
+		end
+		local items = {}
+		local r_parts = {}
+		if m.imdbRating and tostring(m.imdbRating) ~= "" then r_parts[#r_parts + 1] = "★ " .. tostring(m.imdbRating) end
+		if m.runtime and tostring(m.runtime) ~= "" then r_parts[#r_parts + 1] = tostring(m.runtime) end
+		if m.releaseInfo and tostring(m.releaseInfo) ~= "" then r_parts[#r_parts + 1] = tostring(m.releaseInfo) end
+		if #r_parts > 0 then
+			items[#items + 1] = { title = table.concat(r_parts, "  •  "), icon = "star", selectable = false }
+		end
+		if type(m.genres) == "table" and #m.genres > 0 then
+			items[#items + 1] = { title = "Genres: " .. table.concat(m.genres, ", "), icon = "category", selectable = false }
+		end
+		if type(m.director) == "table" and #m.director > 0 then
+			items[#items + 1] = { title = "Director: " .. table.concat(m.director, ", "), icon = "movie_filter", selectable = false }
+		end
+		if type(m.cast) == "table" and #m.cast > 0 then
+			local c_list = {}
+			for i = 1, math.min(5, #m.cast) do c_list[#c_list + 1] = m.cast[i] end
+			items[#items + 1] = { title = "Cast: " .. table.concat(c_list, ", "), icon = "groups", selectable = false }
+		end
+		if m.awards and tostring(m.awards) ~= "" then
+			items[#items + 1] = { title = tostring(m.awards), icon = "emoji_events", selectable = false, muted = true }
+		end
+		if m.description and tostring(m.description) ~= "" then
+			local lines = wrap_text_lines(m.description, 56)
+			for i, ln in ipairs(lines) do
+				if i > 6 then break end
+				items[#items + 1] = { title = ln, selectable = false, muted = true, separator = (i == 1) }
+			end
+		end
+		items[#items + 1] = {
+			title = "✨ Similar " .. (sub == "series" and "Series" or "Movies"),
+			hint = "Recommendations",
+			icon = "auto_awesome",
+			value = string.format("script-message archive-show-similar %s %s %s", sub, imdb_id, tostring(m.name or fallback_t)),
+			separator = true,
+		}
+		local ok, json = pcall(utils.format_json, {
+			type = "online-archive-info",
+			title = tostring(m.name or fallback_t),
+			footnote = "IMDb / Cinemeta",
+			items = items,
+			keep_open = false,
+		})
+		if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+	end)
+end)
+
+mp.register_script_message("archive-show-similar", function(subtype, imdb_id, ...)
+	local fallback_t = table.concat({ ... }, " ")
+	local sub = (subtype == "series") and "series" or "movie"
+	if not imdb_id or not tostring(imdb_id):match("^tt%d+$") then
+		mp.osd_message("No IMDb ID available for recommendations", 2.0)
+		return
+	end
+	notify_info("⟳ Finding titles similar to " .. (fallback_t ~= "" and fallback_t or imdb_id) .. "...")
+	fetch_cinemeta_json("https://v3-cinemeta.strem.io/meta/" .. sub .. "/" .. imdb_id .. ".json", function(data)
+		local m = data and data.meta
+		local genres = (type(m) == "table" and type(m.genres) == "table") and m.genres or {}
+		local target_g = {}
+		for _, g in ipairs(genres) do target_g[tostring(g):lower()] = true end
+		local primary_genre = genres[1] or "Drama"
+		local cat_url = "https://v3-cinemeta.strem.io/catalog/" .. sub .. "/top/genre=" .. url_encode(primary_genre) .. ".json"
+		fetch_cinemeta_json(cat_url, function(cdata)
+			notify_clear()
+			local metas = (cdata and type(cdata.metas) == "table") and cdata.metas or {}
+			local scored = {}
+			for _, c in ipairs(metas) do
+				if type(c) == "table" and type(c.id) == "string" and c.id:match("^tt%d+$") and c.id ~= imdb_id then
+					local ov = 0
+					if type(c.genres) == "table" then
+						for _, g in ipairs(c.genres) do
+							if target_g[tostring(g):lower()] then ov = ov + 1 end
+						end
+					end
+					local rt = tonumber(c.imdbRating) or 0
+					scored[#scored + 1] = {
+						score = ov * 10 + rt,
+						id = c.id,
+						name = tostring(c.name or ""),
+						year = parse_year_num(c.releaseInfo),
+						rating = rt,
+						genres = c.genres or {},
+					}
+				end
+			end
+			table.sort(scored, function(a, b) return a.score > b.score end)
+			local items = {}
+			for i = 1, math.min(18, #scored) do
+				local sc = scored[i]
+				local hp = {}
+				if sc.rating > 0 then hp[#hp + 1] = string.format("★ %.1f", sc.rating) end
+				if type(sc.genres) == "table" and #sc.genres > 0 then hp[#hp + 1] = table.concat(sc.genres, ", ") end
+				items[#items + 1] = {
+					title = (sc.year > 0) and string.format("%s (%d)", sc.name, sc.year) or sc.name,
+					hint = table.concat(hp, " • "),
+					icon = (sub == "series") and "tv" or "movie",
+					value = string.format("script-message archive-open-imdb-item %s %s %d %s", sc.id, sub, sc.year, sc.name),
+				}
+			end
+			if #items == 0 then
+				notify_warn("No similar titles found")
+				return
+			end
+			local ok, json = pcall(utils.format_json, {
+				type = "online-archive-similar",
+				title = "Similar to " .. tostring((m and m.name) or fallback_t),
+				footnote = "Genre overlap + IMDb rating",
+				items = items,
+				keep_open = false,
+			})
+			if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+		end)
+	end)
+end)
+
+mp.register_script_message("archive-build-foryou", function(mode)
+	if foryou_busy then return end
+	local force = (mode == "force")
+	if not force then
+		local cf = io.open(foryou_cache_file, "r")
+		if cf then
+			local raw = cf:read("*a"); cf:close()
+			local pok, d = pcall(utils.parse_json, raw or "")
+			if pok and type(d) == "table" and type(d.items) == "table" and #d.items > 0
+				and (os.time() - (tonumber(d.updated_at) or 0)) < 43200 then
+				mp.commandv("script-message", "rmn-foryou-updated")
+				return
+			end
+		end
+	end
+
+	foryou_busy = true
+	local excluded_imdb = {}
+	local excluded_titles = {}
+	local seeds = {}
+	local seen_seed = {}
+	local function add_seed(imdb_id, sub)
+		if type(imdb_id) == "string" and imdb_id:match("^tt%d+$") and not seen_seed[imdb_id] and #seeds < 5 then
+			seen_seed[imdb_id] = true
+			seeds[#seeds + 1] = { imdb = imdb_id, subtype = (sub == "series") and "series" or "movie" }
+		end
+	end
+
+	local wl = read_watchlist()
+	for _, w in ipairs(wl) do
+		if w.imdb and tostring(w.imdb):match("^tt%d+$") then
+			excluded_imdb[w.imdb] = true
+			add_seed(w.imdb, w.subtype)
+		end
+		if w.title then excluded_titles[normalize_text(wl_clean_title(w.title))] = true end
+	end
+	local hf = io.open(config_dir .. "/stream-watch-history.json", "r")
+	if hf then
+		local hraw = hf:read("*a"); hf:close()
+		local hok, hdata = pcall(utils.parse_json, hraw or "")
+		if hok and type(hdata) == "table" then
+			for _, v in pairs(hdata) do
+				if type(v) == "table" and v.title then
+					excluded_titles[normalize_text(wl_clean_title(v.title))] = true
+				end
+			end
+		end
+	end
+
+	local genre_scores = {} -- ["movie:Sci-Fi"] = weight
+	local seed_done = 0
+
+	local function fetch_recommendations()
+		local buckets = {}
+		for k, w in pairs(genre_scores) do
+			local sub, g = k:match("^([^:]+):(.+)$")
+			if sub and g then buckets[#buckets + 1] = { sub = sub, genre = g, weight = w } end
+		end
+		table.sort(buckets, function(a, b) return a.weight > b.weight end)
+		if #buckets == 0 then
+			buckets = {
+				{ sub = "movie", genre = "Sci-Fi", weight = 2 },
+				{ sub = "series", genre = "Thriller", weight = 2 },
+				{ sub = "movie", genre = "Drama", weight = 1 },
+			}
+		end
+		local chosen = {}
+		for i = 1, math.min(3, #buckets) do chosen[#chosen + 1] = buckets[i] end
+
+		local cands = {}
+		local seen_c = {}
+		local cat_done = 0
+		for _, b in ipairs(chosen) do
+			local url = "https://v3-cinemeta.strem.io/catalog/" .. b.sub .. "/top/genre=" .. url_encode(b.genre) .. ".json"
+			fetch_cinemeta_json(url, function(cdata)
+				cat_done = cat_done + 1
+				local metas = (cdata and type(cdata.metas) == "table") and cdata.metas or {}
+				for _, m in ipairs(metas) do
+					if type(m) == "table" and type(m.id) == "string" and m.id:match("^tt%d+$") then
+						local nt = normalize_text(wl_clean_title(m.name or ""))
+						if not excluded_imdb[m.id] and not excluded_titles[nt] and not seen_c[m.id] then
+							seen_c[m.id] = true
+							local match_w = 0
+							if type(m.genres) == "table" then
+								for _, g in ipairs(m.genres) do
+									match_w = match_w + (genre_scores[b.sub .. ":" .. tostring(g)] or 0)
+								end
+							end
+							local rt = tonumber(m.imdbRating) or 0
+							cands[#cands + 1] = {
+								title = tostring(m.name or ""),
+								imdb = m.id,
+								subtype = b.sub,
+								year = parse_year_num(m.releaseInfo),
+								rating = rt,
+								poster = (type(m.poster) == "string" and m.poster ~= "") and m.poster or wl_metahub_poster(m.id),
+								reason = b.genre,
+								_score = match_w * 5 + rt,
+							}
+						end
+					end
+				end
+				if cat_done >= #chosen then
+					table.sort(cands, function(a, b2) return a._score > b2._score end)
+					local out = {}
+					for i = 1, math.min(30, #cands) do
+						local x = cands[i]; x._score = nil
+						out[#out + 1] = x
+					end
+					local payload = { updated_at = os.time(), items = out }
+					local ok, j = pcall(utils.format_json, payload)
+					if ok and j then
+						ensure_archive_dir()
+						local tmp = foryou_cache_file .. ".tmp"
+						local wf = io.open(tmp, "w")
+						if wf then wf:write(j); wf:flush(); wf:close(); safe_replace_file(tmp, foryou_cache_file) end
+					end
+					foryou_busy = false
+					mp.commandv("script-message", "rmn-foryou-updated")
+				end
+			end)
+		end
+	end
+
+	if #seeds == 0 then
+		fetch_recommendations()
+		return
+	end
+	for _, sd in ipairs(seeds) do
+		fetch_cinemeta_json("https://v3-cinemeta.strem.io/meta/" .. sd.subtype .. "/" .. sd.imdb .. ".json", function(data)
+			seed_done = seed_done + 1
+			local m = data and data.meta
+			if type(m) == "table" and type(m.genres) == "table" then
+				for gi, g in ipairs(m.genres) do
+					if gi <= 3 then
+						local key = sd.subtype .. ":" .. tostring(g)
+						genre_scores[key] = (genre_scores[key] or 0) + (4 - gi)
+					end
+				end
+			end
+			if seed_done >= #seeds then
+				fetch_recommendations()
+			end
+		end)
 	end
 end)
 

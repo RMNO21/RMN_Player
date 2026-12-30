@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.13",
-  "version_code": 3273,
+  "version": "3.27.0",
+  "version_code": 3280,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Watch Together Safe Typing: automatically close the inline chat textbox and hide the chat overlay when the textbox is cleared (empty).",
+  "changelog": "Add personalized 'For You' tab in Discover (Cinemeta taste engine based on Watchlist & history), 'Info & Plot' + 'Similar Titles' inside Movie/Series menus, and live TVMaze series status & next episode air countdown in Watchlist.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
