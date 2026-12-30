@@ -1,5 +1,7 @@
--- skip-intro.lua — 6-tier Netflix-style Skip Intro / Recap button
--- Sources: MKV Chapters -> TheIntroDB v2 -> SkipDB (duration-aware) -> IntroHater -> IntroDB.app -> AniList/AniSkip
+-- skip-intro.lua — Consensus Ensemble Skip Intro / Recap button
+-- Queries TheIntroDB v2, SkipDB (duration-aware), IntroHater & IntroDB.app in parallel,
+-- rejects outliers via proximity clustering, and fuses agreeing timestamps by weighted mean
+-- or conservative safe intersection. Falls back to AniList/AniSkip for anime.
 -- Zero overhead when idle, paused, disabled, or past the intro window.
 
 local mp = require("mp")
@@ -273,26 +275,124 @@ local function query_aniskip(mal_id, ep, gen)
     end)
 end
 
-local function query_introdb_app(imdb_id, season, ep, gen, on_miss)
-    local curl_bin = is_windows() and "curl.exe" or "curl"
-    local url = string.format("https://api.introdb.app/intro?imdb_id=%s&season=%d&episode=%d",
-        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
-    mp.command_native_async({
-        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
-    }, function(ok, res)
-        if gen ~= load_gen then return end
-        local wins = {}
-        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
-            local pok, d = pcall(utils.parse_json, res.stdout)
-            if pok and type(d) == "table" then
-                local st = tonumber(d.start_sec) or (tonumber(d.start_ms) and (tonumber(d.start_ms) / 1000.0)) or 0
-                local et = tonumber(d.end_sec) or (tonumber(d.end_ms) and (tonumber(d.end_ms) / 1000.0)) or nil
-                if et and et > st + 5 then
-                    wins[#wins + 1] = { start_t = math.max(0, st), end_t = et, label = "Skip Intro" }
-                end
+local function round_half(x)
+    return math.floor(x * 2 + 0.5) / 2.0
+end
+
+local function interval_iou(a, b)
+    local inter = math.max(0, math.min(a.end_t, b.end_t) - math.max(a.start_t, b.start_t))
+    local uni = math.max(a.end_t, b.end_t) - math.min(a.start_t, b.start_t)
+    if uni <= 0 then return 0 end
+    return inter / uni
+end
+
+local function fuse_label_candidates(cands, label)
+    -- Filter obviously invalid segments (length must be 8s..240s)
+    local valid = {}
+    for _, c in ipairs(cands or {}) do
+        local st = tonumber(c.start_t)
+        local et = tonumber(c.end_t)
+        local w = tonumber(c.weight) or 0.7
+        if st and et and st >= 0 and (et - st) >= 8 and (et - st) <= 240 and w > 0 then
+            valid[#valid + 1] = { start_t = st, end_t = et, weight = w, src = c.src or "?" }
+        end
+    end
+    if #valid == 0 then return nil end
+    if #valid == 1 then
+        return { start_t = round_half(valid[1].start_t), end_t = round_half(valid[1].end_t), label = label }
+    end
+
+    -- Proximity clustering: build for each candidate the cluster of peers agreeing within 12s or IoU >= 0.5
+    local best_cluster, best_w = nil, -1
+    for i, pivot in ipairs(valid) do
+        local cl = {}
+        local tw = 0
+        for j, peer in ipairs(valid) do
+            local close = (math.abs(pivot.start_t - peer.start_t) <= 12 and math.abs(pivot.end_t - peer.end_t) <= 12)
+                or (interval_iou(pivot, peer) >= 0.5)
+            if close then
+                cl[#cl + 1] = peer
+                tw = tw + peer.weight
             end
         end
+        if tw > best_w or (tw == best_w and best_cluster and #cl > #best_cluster) then
+            best_w = tw
+            best_cluster = cl
+        end
+    end
+
+    if not best_cluster or #best_cluster == 0 then return nil end
+    if #best_cluster == 1 then
+        -- All sources strongly disagreed: pick the single highest-trust source
+        table.sort(valid, function(a, b) return a.weight > b.weight end)
+        return { start_t = round_half(valid[1].start_t), end_t = round_half(valid[1].end_t), label = label }
+    end
+
+    -- Inside the winning consensus cluster (outliers dropped):
+    local min_s, max_s = best_cluster[1].start_t, best_cluster[1].start_t
+    local min_e, max_e = best_cluster[1].end_t, best_cluster[1].end_t
+    local w_sum, ws_sum, we_sum = 0, 0, 0
+    for _, c in ipairs(best_cluster) do
+        if c.start_t < min_s then min_s = c.start_t end
+        if c.start_t > max_s then max_s = c.start_t end
+        if c.end_t < min_e then min_e = c.end_t end
+        if c.end_t > max_e then max_e = c.end_t end
+        w_sum = w_sum + c.weight
+        ws_sum = ws_sum + c.weight * c.start_t
+        we_sum = we_sum + c.weight * c.end_t
+    end
+
+    local spread_s = max_s - min_s
+    local spread_e = max_e - min_e
+    if spread_s <= 6 and spread_e <= 6 then
+        -- Tight consensus -> confidence-weighted mean
+        return {
+            start_t = round_half(ws_sum / w_sum),
+            end_t = round_half(we_sum / w_sum),
+            label = label,
+        }
+    end
+
+    -- Moderate spread -> conservative safe intersection (never skip real dialogue!)
+    local inter_s = max_s
+    local inter_e = min_e
+    if (inter_e - inter_s) >= 10 then
+        return {
+            start_t = round_half(inter_s),
+            end_t = round_half(inter_e),
+            label = label,
+        }
+    end
+
+    -- Intersection too small -> fallback to weighted mean
+    return {
+        start_t = round_half(ws_sum / w_sum),
+        end_t = round_half(we_sum / w_sum),
+        label = label,
+    }
+end
+
+local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local sn = tonumber(season) or 1
+    local en = tonumber(ep) or 1
+    local id_enc = url_encode(imdb_id)
+    local dur = math.floor(mp.get_property_number("duration", 0) or 0)
+    local dur_q = (dur > 60) and ("&duration=" .. tostring(dur)) or ""
+
+    local intro_cands = {}
+    local recap_cands = {}
+    local pending = 4
+
+    local function finish_one()
+        if gen ~= load_gen then return end
+        pending = pending - 1
+        if pending > 0 then return end
+        local wins = {}
+        local fused_recap = fuse_label_candidates(recap_cands, "Skip Recap")
+        local fused_intro = fuse_label_candidates(intro_cands, "Skip Intro")
+        if fused_recap then wins[#wins + 1] = fused_recap end
+        if fused_intro then wins[#wins + 1] = fused_intro end
         if #wins > 0 then
             intro_windows = wins
             recompute_max_end()
@@ -300,132 +400,100 @@ local function query_introdb_app(imdb_id, season, ep, gen, on_miss)
         elseif on_miss then
             on_miss()
         end
-    end)
-end
+    end
 
-local function query_introhater(imdb_id, season, ep, gen, on_miss)
-    local curl_bin = is_windows() and "curl.exe" or "curl"
-    local url = string.format("https://introhater.com/api/v1/segments/%s:%d:%d",
-        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
-    mp.command_native_async({
-        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
-    }, function(ok, res)
-        if gen ~= load_gen then return end
-        local wins = {}
-        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
-            local pok, arr = pcall(utils.parse_json, res.stdout)
-            if pok and type(arr) == "table" then
-                for _, seg in ipairs(arr) do
-                    if type(seg) == "table" then
-                        local lbl_raw = tostring(seg.label or ""):lower()
-                        local st = tonumber(seg.start) or 0
-                        local et = tonumber(seg["end"]) or nil
-                        if (lbl_raw == "intro" or lbl_raw == "recap" or lbl_raw == "opening") and st >= 0 and et and et > st + 5 then
-                            local nice = (lbl_raw == "recap") and "Skip Recap" or "Skip Intro"
-                            wins[#wins + 1] = { start_t = st, end_t = et, label = nice }
-                        end
+    local function fetch_url(url, parser)
+        mp.command_native_async({
+            name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+            args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", "RMN-Player", url },
+        }, function(ok, res)
+            if gen ~= load_gen then return end
+            if ok and res and res.status == 0 and res.stdout and #res.stdout > 2 then
+                pcall(parser, res.stdout)
+            end
+            finish_one()
+        end)
+    end
+
+    -- 1. TheIntroDB v2 (weight 1.2)
+    fetch_url(string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d", id_enc, sn, en), function(body)
+        if body:sub(1, 1) ~= "{" then return end
+        local d = utils.parse_json(body)
+        if type(d) ~= "table" then return end
+        for _, seg in ipairs(type(d.intro) == "table" and d.intro or {}) do
+            if type(seg) == "table" then
+                local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
+                local et_ms = tonumber(seg.end_ms)
+                if st_ms and et_ms then
+                    intro_cands[#intro_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.2, src = "theintrodb" }
+                end
+            end
+        end
+        for _, seg in ipairs(type(d.recap) == "table" and d.recap or {}) do
+            if type(seg) == "table" then
+                local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
+                local et_ms = tonumber(seg.end_ms)
+                if st_ms and et_ms then
+                    recap_cands[#recap_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.2, src = "theintrodb" }
+                end
+            end
+        end
+    end)
+
+    -- 2. SkipDB (duration-aware; exact match weight 1.4, non-exact >= 0.7 weight 0.9)
+    fetch_url(string.format("https://api.skipdb.tv/api/segments?imdb_id=%s&season=%d&episode=%d%s", id_enc, sn, en, dur_q), function(body)
+        if body:sub(1, 1) ~= "{" then return end
+        local d = utils.parse_json(body)
+        local segs = type(d) == "table" and type(d.segments) == "table" and d.segments or nil
+        if not segs then return end
+        local function add_s(seg, bucket)
+            if type(seg) ~= "table" then return end
+            local conf = tonumber(seg.confidence) or 0
+            local exact = (seg.match == "exact")
+            if not exact and conf < 0.7 then return end
+            local st_ms = tonumber(seg.start_ms)
+            local et_ms = tonumber(seg.end_ms)
+            if st_ms and st_ms >= 0 and et_ms then
+                bucket[#bucket + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, weight = exact and 1.4 or 0.9, src = "skipdb" }
+            end
+        end
+        add_s(segs.intro, intro_cands)
+        add_s(segs.recap, recap_cands)
+    end)
+
+    -- 3. IntroHater (verified weight up to 1.0, unverified 0.7)
+    fetch_url(string.format("https://introhater.com/api/v1/segments/%s:%d:%d", id_enc, sn, en), function(body)
+        if body:sub(1, 1) ~= "[" then return end
+        local arr = utils.parse_json(body)
+        if type(arr) ~= "table" then return end
+        for _, seg in ipairs(arr) do
+            if type(seg) == "table" then
+                local lbl_raw = tostring(seg.label or ""):lower()
+                local st = tonumber(seg.start) or 0
+                local et = tonumber(seg["end"])
+                if st >= 0 and et then
+                    local conf = math.max(0.5, math.min(1.0, tonumber(seg.confidence) or 0.7))
+                    local w = (seg.verified == true) and conf or (conf * 0.7)
+                    if lbl_raw == "intro" or lbl_raw == "opening" then
+                        intro_cands[#intro_cands + 1] = { start_t = st, end_t = et, weight = w, src = "introhater" }
+                    elseif lbl_raw == "recap" then
+                        recap_cands[#recap_cands + 1] = { start_t = st, end_t = et, weight = w, src = "introhater" }
                     end
                 end
             end
         end
-        if #wins > 0 then
-            intro_windows = wins
-            recompute_max_end()
-            evaluate_position()
-        else
-            -- Tier 5: IntroDB.app
-            query_introdb_app(imdb_id, season, ep, gen, on_miss)
-        end
     end)
-end
 
-local function query_skipdb(imdb_id, season, ep, gen, on_miss)
-    local curl_bin = is_windows() and "curl.exe" or "curl"
-    local dur = math.floor(mp.get_property_number("duration", 0) or 0)
-    local dur_q = (dur > 60) and ("&duration=" .. tostring(dur)) or ""
-    local url = string.format("https://api.skipdb.tv/api/segments?imdb_id=%s&season=%d&episode=%d%s",
-        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1, dur_q)
-    mp.command_native_async({
-        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
-    }, function(ok, res)
-        if gen ~= load_gen then return end
-        local wins = {}
-        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
-            local pok, d = pcall(utils.parse_json, res.stdout)
-            local segs = pok and type(d) == "table" and type(d.segments) == "table" and d.segments or nil
-            if segs then
-                local function add_seg(seg, label)
-                    if type(seg) ~= "table" then return end
-                    local conf = tonumber(seg.confidence) or 0
-                    local match_ok = (seg.match == "exact") or (conf >= 0.7)
-                    local st_ms = tonumber(seg.start_ms)
-                    local et_ms = tonumber(seg.end_ms)
-                    if match_ok and st_ms and st_ms >= 0 and et_ms and et_ms > st_ms + 5000 then
-                        wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = label }
-                    end
-                end
-                add_seg(segs.recap, "Skip Recap")
-                add_seg(segs.intro, "Skip Intro")
-            end
-        end
-        if #wins > 0 then
-            intro_windows = wins
-            recompute_max_end()
-            evaluate_position()
-        else
-            -- Tier 4: IntroHater
-            query_introhater(imdb_id, season, ep, gen, on_miss)
-        end
-    end)
-end
-
-local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
-    local curl_bin = is_windows() and "curl.exe" or "curl"
-    local url = string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d",
-        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
-    mp.command_native_async({
-        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
-    }, function(ok, res)
-        if gen ~= load_gen then return end
-        local wins = {}
-        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
-            local pok, d = pcall(utils.parse_json, res.stdout)
-            if pok and type(d) == "table" then
-                if type(d.intro) == "table" then
-                    for _, seg in ipairs(d.intro) do
-                        if type(seg) == "table" then
-                            -- TheIntroDB v2 uses start_ms: null to mean 0 (intro starts at the very beginning)
-                            local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
-                            local et_ms = tonumber(seg.end_ms)
-                            if st_ms and et_ms and et_ms > st_ms + 5000 then
-                                wins[#wins + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, label = "Skip Intro" }
-                            end
-                        end
-                    end
-                end
-                if type(d.recap) == "table" then
-                    for _, seg in ipairs(d.recap) do
-                        if type(seg) == "table" then
-                            local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
-                            local et_ms = tonumber(seg.end_ms)
-                            if st_ms and et_ms and et_ms > st_ms + 5000 then
-                                wins[#wins + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, label = "Skip Recap" }
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if #wins > 0 then
-            intro_windows = wins
-            recompute_max_end()
-            evaluate_position()
-        else
-            -- Tier 3: SkipDB (stream duration-aware) -> Tier 4: IntroHater -> Tier 5: IntroDB.app -> Tier 6: AniSkip
-            query_skipdb(imdb_id, season, ep, gen, on_miss)
+    -- 4. IntroDB.app (weight 0.85 single vote, 1.1 multi-vote)
+    fetch_url(string.format("https://api.introdb.app/intro?imdb_id=%s&season=%d&episode=%d", id_enc, sn, en), function(body)
+        if body:sub(1, 1) ~= "{" then return end
+        local d = utils.parse_json(body)
+        if type(d) ~= "table" then return end
+        local st = tonumber(d.start_sec) or (tonumber(d.start_ms) and (tonumber(d.start_ms) / 1000.0)) or 0
+        local et = tonumber(d.end_sec) or (tonumber(d.end_ms) and (tonumber(d.end_ms) / 1000.0))
+        if et then
+            local votes = tonumber(d.submission_count) or 1
+            intro_cands[#intro_cands + 1] = { start_t = math.max(0, st), end_t = et, weight = (votes >= 2) and 1.1 or 0.85, src = "introdb" }
         end
     end)
 end
