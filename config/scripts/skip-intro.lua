@@ -286,14 +286,26 @@ local function interval_iou(a, b)
     return inter / uni
 end
 
+local function weighted_median(pairs)
+    table.sort(pairs, function(a, b) return a.v < b.v end)
+    local total = 0
+    for _, p in ipairs(pairs) do total = total + p.w end
+    local acc = 0
+    for _, p in ipairs(pairs) do
+        acc = acc + p.w
+        if acc >= total / 2.0 then return p.v end
+    end
+    return pairs[#pairs].v
+end
+
 local function fuse_label_candidates(cands, label)
-    -- Filter obviously invalid segments (length must be 8s..240s)
+    -- Filter obviously invalid segments (length must be 5s..240s; captures exact 6s title cards like Mr. Robot)
     local valid = {}
     for _, c in ipairs(cands or {}) do
         local st = tonumber(c.start_t)
         local et = tonumber(c.end_t)
         local w = tonumber(c.weight) or 0.7
-        if st and et and st >= 0 and (et - st) >= 8 and (et - st) <= 240 and w > 0 then
+        if st and et and st >= 0 and (et - st) >= 5 and (et - st) <= 240 and w > 0 then
             valid[#valid + 1] = { start_t = st, end_t = et, weight = w, src = c.src or "?" }
         end
     end
@@ -349,6 +361,19 @@ local function fuse_label_candidates(cands, label)
         return {
             start_t = round_half(ws_sum / w_sum),
             end_t = round_half(we_sum / w_sum),
+            label = label,
+        }
+    end
+    if spread_s <= 10 and spread_e <= 10 and #best_cluster >= 3 then
+        -- 3+ sources with one slightly noisy endpoint -> robust weighted median
+        local sp, ep = {}, {}
+        for _, c in ipairs(best_cluster) do
+            sp[#sp + 1] = { v = c.start_t, w = c.weight }
+            ep[#ep + 1] = { v = c.end_t, w = c.weight }
+        end
+        return {
+            start_t = round_half(weighted_median(sp)),
+            end_t = round_half(weighted_median(ep)),
             label = label,
         }
     end
@@ -415,7 +440,7 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
         end)
     end
 
-    -- 1. TheIntroDB v2 (weight 1.2)
+    -- 1. TheIntroDB v2 (weight 1.35 — highest accuracy in 12-show live benchmark)
     fetch_url(string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d", id_enc, sn, en), function(body)
         if body:sub(1, 1) ~= "{" then return end
         local d = utils.parse_json(body)
@@ -425,7 +450,7 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
                 local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
                 local et_ms = tonumber(seg.end_ms)
                 if st_ms and et_ms then
-                    intro_cands[#intro_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.2, src = "theintrodb" }
+                    intro_cands[#intro_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.35, src = "theintrodb" }
                 end
             end
         end
@@ -434,13 +459,13 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
                 local st_ms = (seg.start_ms == nil) and 0 or tonumber(seg.start_ms)
                 local et_ms = tonumber(seg.end_ms)
                 if st_ms and et_ms then
-                    recap_cands[#recap_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.2, src = "theintrodb" }
+                    recap_cands[#recap_cands + 1] = { start_t = math.max(0, st_ms) / 1000.0, end_t = et_ms / 1000.0, weight = 1.35, src = "theintrodb" }
                 end
             end
         end
     end)
 
-    -- 2. SkipDB (duration-aware; exact match weight 1.4, non-exact >= 0.7 weight 0.9)
+    -- 2. SkipDB (duration-aware; exact match weight 1.05, non-exact >= 0.7 weight 0.85)
     fetch_url(string.format("https://api.skipdb.tv/api/segments?imdb_id=%s&season=%d&episode=%d%s", id_enc, sn, en, dur_q), function(body)
         if body:sub(1, 1) ~= "{" then return end
         local d = utils.parse_json(body)
@@ -454,7 +479,7 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
             local st_ms = tonumber(seg.start_ms)
             local et_ms = tonumber(seg.end_ms)
             if st_ms and st_ms >= 0 and et_ms then
-                bucket[#bucket + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, weight = exact and 1.4 or 0.9, src = "skipdb" }
+                bucket[#bucket + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, weight = exact and 1.05 or 0.85, src = "skipdb" }
             end
         end
         add_s(segs.intro, intro_cands)
@@ -493,7 +518,7 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
         local et = tonumber(d.end_sec) or (tonumber(d.end_ms) and (tonumber(d.end_ms) / 1000.0))
         if et then
             local votes = tonumber(d.submission_count) or 1
-            intro_cands[#intro_cands + 1] = { start_t = math.max(0, st), end_t = et, weight = (votes >= 2) and 1.1 or 0.85, src = "introdb" }
+            intro_cands[#intro_cands + 1] = { start_t = math.max(0, st), end_t = et, weight = (votes >= 2) and 1.05 or 0.8, src = "introdb" }
         end
     end)
 end
