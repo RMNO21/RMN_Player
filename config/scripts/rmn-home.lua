@@ -139,8 +139,30 @@ local WL = {
     dismissed = {},
     cw_posters = {},
     cw_requested = {},
+    info_modal = nil,
     last_check_ts = 0,
 }
+
+function WL.wrap_lines(txt, max_chars, max_lines)
+    local lines = {}
+    local cur = ""
+    for word in tostring(txt or ""):gmatch("%S+") do
+        if cur == "" then
+            cur = word
+        elseif (#cur + 1 + #word) <= max_chars then
+            cur = cur .. " " .. word
+        else
+            lines[#lines + 1] = cur
+            if #lines >= (max_lines or 5) then
+                lines[#lines] = lines[#lines]:gsub("%s*$", "") .. "..."
+                return lines
+            end
+            cur = word
+        end
+    end
+    if cur ~= "" and #lines < (max_lines or 5) then lines[#lines + 1] = cur end
+    return lines
+end
 
 function WL.is_personal_filename(title)
     local t = tostring(title or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -338,7 +360,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.27.1"
+local app_version = "3.28.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -409,7 +431,7 @@ local function remove_poster_slot(slot_idx)
 end
 
 local function remove_all_poster_overlays()
-    for slot_idx = 1, 9 do
+    for slot_idx = 1, 10 do
         poster_slots[slot_idx] = nil
         remove_poster_slot(slot_idx)
     end
@@ -455,7 +477,7 @@ local function prune_poster_cache(force)
     if not files then return end
     local now = os.time()
     local pinned = {}
-    for slot_idx = 1, 9 do
+    for slot_idx = 1, 10 do
         local st = poster_slots[slot_idx]
         if st and st.key then pinned[st.key] = true end
     end
@@ -499,11 +521,11 @@ end
 local function apply_poster_overlay(slot_idx)
     local st = poster_slots[slot_idx]
     local oid = POSTER_OVERLAY_BASE + slot_idx - 1
-    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") or not st or not st.bgra then
+    if not active or (slot_idx ~= 10 and active_tab ~= "discover" and active_tab ~= "watchlist") or not st or not st.bgra then
         remove_poster_slot(slot_idx)
         return false
     end
-    if active_tab == "discover" and slot_idx > 5 then
+    if active_tab == "discover" and slot_idx > 5 and slot_idx ~= 10 then
         remove_poster_slot(slot_idx)
         return false
     end
@@ -538,8 +560,8 @@ local pump_poster_queue
 local function on_poster_ready(key)
     poster_last_used[key] = os.time()
     prune_poster_cache(false)
-    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") then return end
-    for slot_idx = 1, 9 do
+    if not active or (not WL.info_modal and active_tab ~= "discover" and active_tab ~= "watchlist") then return end
+    for slot_idx = 1, 10 do
         local st = poster_slots[slot_idx]
         if st and st.key == key then
             apply_poster_overlay(slot_idx)
@@ -701,7 +723,7 @@ $dst.UnlockBits($data); $dst.Dispose()
 end
 
 pump_poster_queue = function()
-    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") then
+    if not active or (not WL.info_modal and active_tab ~= "discover" and active_tab ~= "watchlist") then
         -- Drop queued prefetch/visible jobs when leaving Discover/Watchlist or starting playback
         for i = #poster_queue, 1, -1 do
             local q = poster_queue[i]
@@ -1798,6 +1820,147 @@ render = function(menu_type_override)
     local rail_w = math.min(206 * s, ww * 0.22)
     local hair = math.max(1, 1 * s)
 
+    -- Native Centered Info Modal (when opened via 'i' button or Info & Plot from Dashboard)
+    if WL.info_modal then
+        local m = WL.info_modal
+        remove_thumb_overlay()
+        remove_logo_overlay()
+        for slot_i = 1, 9 do
+            poster_slots[slot_i] = nil
+            remove_poster_slot(slot_i)
+        end
+        draw_box(out, 0, 0, ww, wh, C.bg, nil, 0)
+        add_hitbox("info_scrim", 0, 0, ww, wh, function()
+            WL.info_modal = nil
+            remove_poster_slot(10)
+            render()
+        end)
+
+        local mw = math.min(790 * s, ww - 60 * s)
+        local mh = math.min(450 * s, wh - 60 * s)
+        local mx = math.floor((ww - mw) / 2)
+        local my = math.floor((wh - mh) / 2)
+        draw_box(out, mx, my, mw, mh, C.card, C.accent, 8 * s, 1.5 * s)
+        add_hitbox("info_card_body", mx, my, mw, mh, function() end)
+
+        -- Left Poster (GPU overlay slot 10)
+        local pw = math.floor(math.min(250 * s, mw * 0.34))
+        local ph = mh - 36 * s
+        local px, py = mx + 18 * s, my + 18 * s
+        draw_box(out, px, py, pw, ph, C.poster, C.border, 6 * s, hair)
+        draw_text(out, px + pw / 2, py + ph / 2, (m.subtype == "series") and "TV" or "FILM", 22 * s, C.dim, 5, true)
+        if m.poster and m.poster ~= "" then
+            request_poster_slot(10, m.poster, px + 2 * s, py + 2 * s, pw - 4 * s, ph - 4 * s)
+        end
+
+        -- Right Content
+        local rx = px + pw + 24 * s
+        local rw = mx + mw - rx - 20 * s
+        draw_icon_btn(out, s, "info_close", mx + mw - 42 * s, my + 14 * s, 28 * s, 28 * s, "✕", C.close_hover, function()
+            WL.info_modal = nil
+            remove_poster_slot(10)
+            render()
+        end)
+        local mtitle = tostring(m.title or "Untitled")
+        if #mtitle > 30 then mtitle = mtitle:sub(1, 28) .. ".." end
+        draw_text(out, rx, my + 32 * s, mtitle, 22 * s, C.text, 4, true)
+
+        -- Meta pills: Rating | Year | Runtime | Type | TVMaze Status
+        local my_meta = my + 62 * s
+        local mx_p = rx
+        if m.rating and tonumber(m.rating) and tonumber(m.rating) > 0 then
+            local rtxt = string.format("★ %.1f", tonumber(m.rating))
+            draw_box(out, mx_p, my_meta, 62 * s, 22 * s, C.badge_q_bg, C.badge_q_fg, 4 * s, hair)
+            draw_text(out, mx_p + 31 * s, my_meta + 11 * s, rtxt, 11 * s, C.badge_q_fg, 5, true)
+            mx_p = mx_p + 70 * s
+        end
+        local meta_parts = {}
+        if m.year and tonumber(m.year) and tonumber(m.year) > 0 then meta_parts[#meta_parts + 1] = tostring(m.year) end
+        if m.runtime and tostring(m.runtime) ~= "" then meta_parts[#meta_parts + 1] = tostring(m.runtime) end
+        meta_parts[#meta_parts + 1] = (m.subtype == "series") and "Series" or "Movie"
+        draw_text(out, mx_p, my_meta + 11 * s, table.concat(meta_parts, "  •  "), 11.5 * s, C.muted, 4, false)
+
+        -- Genre pills
+        local gy = my + 96 * s
+        local gx = rx
+        if type(m.genres) == "table" then
+            for gi = 1, math.min(4, #m.genres) do
+                local gtxt = tostring(m.genres[gi] or "")
+                local gw = math.max(54 * s, (#gtxt * 7.2 + 18) * s)
+                if gx + gw <= mx + mw - 18 * s then
+                    draw_box(out, gx, gy, gw, 22 * s, C.btn, C.border, 4 * s, hair)
+                    draw_text(out, gx + gw / 2, gy + 11 * s, gtxt, 10.5 * s, C.text, 5, false)
+                    gx = gx + gw + 7 * s
+                end
+            end
+        end
+
+        -- Wrapped plot summary
+        local py_t = my + 136 * s
+        local plot_lines = WL.wrap_lines(m.description ~= "" and m.description or "No synopsis available.", 62, 5)
+        for li, ln in ipairs(plot_lines) do
+            draw_text(out, rx, py_t + (li - 1) * 20 * s, ln, 12.5 * s, C.text, 4, false)
+        end
+
+        -- Credits
+        local cy_m = my + 252 * s
+        if m.director and m.director ~= "" then
+            draw_text(out, rx, cy_m, "Director: " .. tostring(m.director), 11.5 * s, C.muted, 4, false)
+            cy_m = cy_m + 20 * s
+        end
+        if m.cast and m.cast ~= "" then
+            local c_lines = WL.wrap_lines("Cast: " .. tostring(m.cast), 64, 2)
+            for _, cl in ipairs(c_lines) do
+                draw_text(out, rx, cy_m, cl, 11.5 * s, C.muted, 4, false)
+                cy_m = cy_m + 18 * s
+            end
+        end
+        if m.awards and m.awards ~= "" then
+            local aw = tostring(m.awards)
+            if #aw > 64 then aw = aw:sub(1, 61) .. "..." end
+            draw_text(out, rx, cy_m + 6 * s, "🏆 " .. aw, 11 * s, C.badge_q_fg, 4, false)
+        end
+
+        -- Divider & bottom action row
+        local btn_y = my + mh - 56 * s
+        draw_box(out, rx, btn_y - 14 * s, rw, hair, C.border, nil, 0)
+        local bx = rx
+        draw_button(out, s, "info_play", bx, btn_y, 126 * s, 36 * s, "▶  Streams", true, function()
+            local mm = WL.info_modal
+            WL.info_modal = nil
+            remove_poster_slot(10)
+            render()
+            if mm and mm.imdb then
+                mp.commandv("script-message", "archive-open-imdb-item", mm.imdb, mm.subtype or "movie", tostring(mm.year or 0), mm.title or "")
+            end
+        end, 12)
+        bx = bx + 134 * s
+        if m.trailer_id and m.trailer_id ~= "" then
+            draw_button(out, s, "info_trailer", bx, btn_y, 108 * s, 36 * s, "▶  Trailer", false, function()
+                mp.commandv("script-message", "archive-play-trailer", m.trailer_id, m.title or "")
+            end, 11.5)
+            bx = bx + 116 * s
+        end
+        local in_wl_m = WL.is_in(m)
+        draw_button(out, s, "info_wl", bx, btn_y, 108 * s, 36 * s, in_wl_m and "★  Saved" or "☆  Watchlist", false, function()
+            WL.toggle(m)
+        end, 11.5)
+        bx = bx + 116 * s
+        draw_button(out, s, "info_sim", bx, btn_y, 96 * s, 36 * s, "✨ Similar", false, function()
+            local mm = WL.info_modal
+            WL.info_modal = nil
+            remove_poster_slot(10)
+            render()
+            if mm and mm.imdb then
+                mp.commandv("script-message", "archive-show-similar", mm.subtype or "movie", mm.imdb, mm.title or "")
+            end
+        end, 11.5)
+
+        overlay.data = table.concat(out, "\n")
+        overlay:update()
+        return
+    end
+
     -- Base background & flat surfaces
     draw_box(out, 0, 0, ww, wh, C.bg, nil, 0)
     draw_box(out, 0, 0, ww, top_h, C.rail, nil, 0)
@@ -2069,9 +2232,13 @@ render = function(menu_type_override)
             mp.commandv("script-message", "wt-open-join-menu")
         end, 11.5)
         ax = ax - 130 * s
-        draw_button(out, s, "wt_btn_copy", ax - 112 * s, by_h, 112 * s, bh_a, "⧉ Copy Code", (#peer_list == 0), function()
+        draw_button(out, s, "wt_btn_copy", ax - 108 * s, by_h, 108 * s, bh_a, "⧉ Copy Code", (#peer_list == 0), function()
             mp.commandv("script-message", "wt-copy-code")
         end, 11.5)
+        ax = ax - 116 * s
+        draw_button(out, s, "wt_btn_new", ax - 74 * s, by_h, 74 * s, bh_a, "↻ New", false, function()
+            mp.commandv("script-message", "wt-new-code")
+        end, 11.0)
 
         cy = cy + hdr_h + 16 * s
         local body_h = math.max(240 * s, wh - cy - 18 * s)
@@ -2419,7 +2586,7 @@ render = function(menu_type_override)
                     if ci.completed and ci.next_badge then
                         sub_line = "▶ Next: " .. ci.next_badge
                     elseif ci.completed and ci.is_series then
-                        sub_line = (ci.badge or "") .. " • Ep Finished"
+                        sub_line = (ci.badge or "") .. " • Season Done"
                     elseif ci.completed then
                         sub_line = (ci.badge or "") .. " • Finished"
                     else
@@ -2437,29 +2604,28 @@ render = function(menu_type_override)
                         draw_box(out, tx, bar_y, math.max(6 * s, tw * pct / 100), 4 * s, ci.completed and C.success or C.accent, nil, 2 * s)
                     end
 
-                    -- Bottom action buttons: real interactive Resume/Next button | ☆/★ | ✕
+                    -- Bottom action buttons: real interactive Resume/Next/Season N+1 button | ☆/★ | ✕
                     local in_wl_c = WL.is_in(ci)
-                    local play_lbl = ci.completed and (ci.next_url and "▶ Next EP" or "↻ Replay") or "▶ Resume"
-                    draw_button(out, s, cid .. "_play", tx, card_y + cw_card_h - 32 * s, math.max(58 * s, tw - 58 * s), 24 * s, play_lbl, false, function()
+                    local next_s_num = (ci.completed and ci.is_series and not ci.next_url) and ((tonumber(ci.season) or 1) + 1) or nil
+                    local play_lbl = ci.completed and (ci.next_url and ("▶ " .. (ci.next_badge or "Next EP")) or (next_s_num and ("▶ Season " .. tostring(next_s_num)) or "↻ Replay")) or "▶ Resume"
+                    local function trigger_cw_action()
                         if ci.completed and ci.next_url then
                             mp.commandv("script-message", "open-url-load", ci.next_url)
+                        elseif next_s_num then
+                            set_notice("info", "⟳ Finding Season " .. tostring(next_s_num) .. " of " .. tostring(ci.title or "") .. "...", 12)
+                            mp.commandv("script-message", "online-archive-open-season-for", tostring(ci.url or ""), tostring(next_s_num), tostring(ci.title or ""))
                         else
                             play_item(ci)
                         end
-                    end, 10.5)
+                    end
+                    draw_button(out, s, cid .. "_play", tx, card_y + cw_card_h - 32 * s, math.max(64 * s, tw - 58 * s), 24 * s, play_lbl, (ci.completed and (ci.next_url ~= nil or next_s_num ~= nil)), trigger_cw_action, 10.5)
                     draw_icon_btn(out, s, cid .. "_wl", tx + tw - 52 * s, card_y + cw_card_h - 31 * s, 23 * s, 22 * s, in_wl_c and "★" or "☆", C.btn_hover, function()
                         WL.toggle(ci)
                     end)
                     draw_icon_btn(out, s, cid .. "_rm", tx + tw - 25 * s, card_y + cw_card_h - 31 * s, 23 * s, 22 * s, "✕", C.close_hover, function()
                         dismiss_continue_item(ci)
                     end)
-                    add_hitbox(cid, card_x, card_y, cw_card_w, cw_card_h - 34 * s, function()
-                        if ci.completed and ci.next_url then
-                            mp.commandv("script-message", "open-url-load", ci.next_url)
-                        else
-                            play_item(ci)
-                        end
-                    end)
+                    add_hitbox(cid, card_x, card_y, cw_card_w, cw_card_h - 34 * s, trigger_cw_action)
                     idx_in_grid = idx_in_grid + 1
                 end
                 local rows_used = math.ceil(idx_in_grid / cw_cols)
@@ -2576,11 +2742,14 @@ render = function(menu_type_override)
                         end
                         draw_text(out, card_x + 8 * s, cy + poster_h + 38 * s, table.concat(sub_p, " • "), 10 * s, sub_col, 4, sub_bold)
 
+                        draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 54 * s, cy + poster_h + 26 * s, 22 * s, 22 * s, "i", C.btn_hover, function()
+                            mp.commandv("script-message", "archive-fetch-info-card", it.subtype or "movie", tostring(it.imdb or ""), tostring(it.year or 0), tostring(it.title or ""))
+                        end)
                         draw_icon_btn(out, s, cid .. "_rm", card_x + card_w - 28 * s, cy + poster_h + 26 * s, 22 * s, 22 * s, "✕", C.close_hover, function()
                             wl_remove(it)
                         end)
                         add_hitbox(cid, card_x, cy, card_w, card_h - 28 * s, function() open_wl_item(it) end)
-                        add_hitbox(cid .. "_open", card_x, cy + poster_h, card_w - 30 * s, foot_h, function() open_wl_item(it) end)
+                        add_hitbox(cid .. "_open", card_x, cy + poster_h, card_w - 58 * s, foot_h, function() open_wl_item(it) end)
                     end
                 end
 
@@ -2828,9 +2997,13 @@ render = function(menu_type_override)
                     end
                     draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, C.muted, 4, false)
                     local in_wl = is_in_watchlist(item)
+                    draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 56 * s, cy + poster_h + 24 * s, 22 * s, 24 * s,
+                        "i", C.btn_hover, function()
+                            mp.commandv("script-message", "archive-fetch-info-card", item.subtype or "movie", tostring(item.imdb or ""), tostring(item.year or 0), tostring(item.title or ""))
+                        end)
                     draw_icon_btn(out, s, cid .. "_wl", card_x + card_w - 30 * s, cy + poster_h + 24 * s, 24 * s, 24 * s,
                         in_wl and "★" or "☆", C.btn_hover, function() toggle_watchlist(item) end)
-                    add_hitbox(cid, card_x, cy, card_w - 32 * s, card_h, function() open_disc_item(item) end)
+                    add_hitbox(cid, card_x, cy, card_w - 60 * s, card_h, function() open_disc_item(item) end)
                 else
                     poster_slots[slot] = nil
                     remove_poster_slot(slot)
@@ -3348,6 +3521,18 @@ mp.register_script_message("rmn-go-home", function()
     end
     mp.commandv("stop")
     set_active(true)
+end)
+
+mp.register_script_message("rmn-open-info-card", function()
+    local raw = mp.get_property_native("user-data/rmn/info-card-json")
+    if type(raw) == "string" and raw:sub(1, 1) == '"' and raw:sub(-1) == '"' then
+        raw = raw:sub(2, -2):gsub('\\"', '"')
+    end
+    local ok, d = pcall(utils.parse_json, raw or "")
+    if ok and type(d) == "table" and d.title then
+        WL.info_modal = d
+        if active then render() end
+    end
 end)
 
 mp.register_script_message("rmn-foryou-updated", function()

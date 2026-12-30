@@ -2269,7 +2269,18 @@ end
 local function parse_f2m_media_links(html)
 	local seen = {}
 	local links = {}
-	local function add(u, fallback_s, fallback_e, fallback_q, fallback_spec, fallback_audio)
+	local function normalize_file_size(raw)
+		if raw == nil then return nil end
+		local s = tostring(raw):gsub(",", "."):gsub("گیگابایت", "GB"):gsub("مگابایت", "MB"):gsub("گيگابايت", "GB"):gsub("مگابايت", "MB")
+		local num, unit = s:match("(%d+%.?%d*)%s*([GMK]i?B)")
+		if not num then return nil end
+		local n = tonumber(num)
+		if not n or n <= 0 or n > 2000 then return nil end
+		unit = unit:upper():gsub("IB", "B")
+		return string.format("%s %s", (n >= 10) and string.format("%.0f", n) or string.format("%.1f", n), unit)
+	end
+
+	local function add(u, fallback_s, fallback_e, fallback_q, fallback_spec, fallback_audio, fallback_size)
 		if not u or not u:match("^https?://") then return end
 		local clean = u:gsub("%%20", " "):gsub("%?.*$", "")
 		local ext = (clean:match("%.([a-zA-Z0-9]+)$") or ""):lower()
@@ -2308,6 +2319,7 @@ local function parse_f2m_media_links(html)
 			quality = q,
 			codec = codec,
 			audio = audio,
+			size = normalize_file_size(fallback_size),
 			season = s_num,
 			episode = e_num,
 		}
@@ -2328,13 +2340,15 @@ local function parse_f2m_media_links(html)
 									if type(q_obj) == "table" and type(q_obj.eps) == "table" then
 										local q_str = tostring(q_obj.q or "")
 										local spec_str = tostring(q_obj.spec or "")
+										local q_size = q_obj.size or q_obj.avg_size or spec_str
 										for _, ep in ipairs(q_obj.eps) do
 											if type(ep) == "table" then
 												local srv = tostring(ep[6] or "")
 												local rel = tostring(ep[7] or "")
 												local base_url = d.base[srv]
+												local ep_sz = ep[4] or ep[3] or q_size
 												if type(base_url) == "string" and base_url ~= "" and rel ~= "" then
-													add(base_url .. rel, season_idx, tonumber(ep[1]), q_str, spec_str, audio_tag)
+													add(base_url .. rel, season_idx, tonumber(ep[1]), q_str, spec_str, audio_tag, ep_sz)
 												end
 											end
 										end
@@ -2348,9 +2362,23 @@ local function parse_f2m_media_links(html)
 		end
 	end
 
-	-- 2) Direct href links (movie pages and legacy series pages)
-	for href in html:gmatch('href="([^"]+)"') do add(href) end
-	for href in html:gmatch("href='([^']+)'") do add(href) end
+	-- 2) Direct href links (movie pages and legacy series pages, with nearby size extraction)
+	local pos_h = 1
+	while true do
+		local s_h, e_h, href = html:find('href="([^"]+)"', pos_h)
+		if not s_h then break end
+		local ctx = html:sub(math.max(1, s_h - 220), math.min(#html, e_h + 160))
+		add(href, nil, nil, nil, nil, nil, ctx)
+		pos_h = e_h + 1
+	end
+	local pos_h2 = 1
+	while true do
+		local s_h, e_h, href = html:find("href='([^']+)'", pos_h2)
+		if not s_h then break end
+		local ctx = html:sub(math.max(1, s_h - 220), math.min(#html, e_h + 160))
+		add(href, nil, nil, nil, nil, nil, ctx)
+		pos_h2 = e_h + 1
+	end
 
 	-- 3) Generic URL regex fallback (survives future HTML/CSS/JSON redesigns)
 	if #links == 0 then
@@ -2560,9 +2588,10 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 				local parts = { l.quality }
 				if l.codec ~= "" then parts[#parts + 1] = l.codec end
 				parts[#parts + 1] = l.audio
+				local hint_s = (l.size and l.size ~= "") and (l.size .. " • " .. l.filename) or l.filename
 				items[#items + 1] = {
 					title = table.concat(parts, " • "),
-					hint = l.filename,
+					hint = hint_s,
 					icon = "play_arrow",
 					value = "script-message archive-play-url " .. l.url,
 				}
@@ -5099,8 +5128,9 @@ mp.register_script_message("archive-load-next-season", function(cur_url, next_s_
 	load_next_season_impl(cur_url, tonumber(next_s_str), mode or "play")
 end)
 
-mp.register_script_message("archive-find-next-season", function(cur_url, next_s_str)
-	load_next_season_impl(cur_url, tonumber(next_s_str), "append")
+mp.register_script_message("archive-find-next-season", function(cur_url, next_s_str, mode_str)
+	local mode = (mode_str == "menu") and "menu" or "append"
+	load_next_season_impl(cur_url, tonumber(next_s_str), mode)
 end)
 
 -- Cross-provider lookup for missing next episode SxxE(yy+1) when URL pattern fails
@@ -5970,9 +6000,14 @@ local function parse_year_num(s)
 	return tonumber(y) or 0
 end
 
-mp.register_script_message("archive-show-info", function(subtype, imdb_id, ...)
+mp.register_script_message("archive-show-info", function(subtype, imdb_in, ...)
 	local fallback_t = table.concat({ ... }, " ")
 	local sub = (subtype == "series") and "series" or "movie"
+	if mp.get_property_bool("idle-active", true) then
+		mp.commandv("script-message", "archive-fetch-info-card", sub, tostring(imdb_in or ""), "0", fallback_t)
+		return
+	end
+	local imdb_id = imdb_in
 	if not imdb_id or not tostring(imdb_id):match("^tt%d+$") then
 		mp.osd_message("No IMDb ID available for info", 2.0)
 		return
@@ -6244,6 +6279,202 @@ mp.register_script_message("archive-build-foryou", function(mode)
 				fetch_recommendations()
 			end
 		end)
+	end
+end)
+
+mp.register_script_message("archive-play-trailer", function(yt_id, ...)
+	local title = table.concat({ ... }, " ")
+	local id = tostring(yt_id or ""):match("([%w_%-]+)")
+	if not id or #id < 6 then
+		mp.osd_message("Trailer link unavailable", 2.0)
+		return
+	end
+	local url = "https://www.youtube.com/watch?v=" .. id
+	local is_win = is_windows()
+	local has_ytdlp = false
+	if is_win then
+		local r = os.execute("where yt-dlp >nul 2>nul")
+		has_ytdlp = (r == 0 or r == true)
+	else
+		local r = os.execute("command -v yt-dlp >/dev/null 2>&1")
+		has_ytdlp = (r == 0 or r == true)
+	end
+	if has_ytdlp then
+		mp.commandv("script-message", "rmn-leave-home-for-wt")
+		mp.commandv("loadfile", url, "replace", "force-media-title=Trailer: " .. (title ~= "" and title or id))
+		mp.osd_message("▶ Playing trailer...", 2.5)
+	else
+		mp.osd_message("▶ Opening trailer in browser...", 2.5)
+		if is_win then
+			mp.command_native_async({
+				name = "subprocess", playback_only = false,
+				args = { "cmd.exe", "/c", "start", "", url },
+			}, function() end)
+		else
+			mp.command_native_async({
+				name = "subprocess", playback_only = false,
+				args = { "xdg-open", url },
+			}, function() end)
+		end
+	end
+end)
+
+mp.register_script_message("archive-fetch-info-card", function(subtype, imdb_in, year_s, ...)
+	local title = table.concat({ ... }, " ")
+	local sub = (subtype == "series") and "series" or "movie"
+	local yr = tonumber(year_s) or 0
+	local imdb_id = (type(imdb_in) == "string" and imdb_in:match("^tt%d+$")) and imdb_in or nil
+
+	local function load_meta(id)
+		fetch_cinemeta_json("https://v3-cinemeta.strem.io/meta/" .. sub .. "/" .. id .. ".json", function(data)
+			local m = data and data.meta
+			if type(m) ~= "table" then
+				notify_warn("Info unavailable for " .. (title ~= "" and title or id))
+				return
+			end
+			local tr_id = nil
+			if type(m.trailers) == "table" and m.trailers[1] and type(m.trailers[1].source) == "string" then
+				tr_id = m.trailers[1].source
+			end
+			local c_list = {}
+			if type(m.cast) == "table" then
+				for i = 1, math.min(6, #m.cast) do c_list[#c_list + 1] = m.cast[i] end
+			end
+			local d_list = {}
+			if type(m.director) == "table" then
+				for i = 1, math.min(3, #m.director) do d_list[#d_list + 1] = m.director[i] end
+			end
+			local card = {
+				imdb = id,
+				subtype = sub,
+				title = tostring(m.name or title),
+				year = parse_year_num(m.releaseInfo) > 0 and parse_year_num(m.releaseInfo) or yr,
+				rating = tonumber(m.imdbRating) or 0,
+				runtime = tostring(m.runtime or ""),
+				genres = (type(m.genres) == "table") and m.genres or {},
+				director = table.concat(d_list, ", "),
+				cast = table.concat(c_list, ", "),
+				awards = tostring(m.awards or ""),
+				description = tostring(m.description or ""),
+				poster = (type(m.poster) == "string" and m.poster ~= "") and m.poster or wl_metahub_poster(id),
+				trailer_id = tr_id,
+			}
+			local ok, j = pcall(utils.format_json, card)
+			if ok and j then
+				notify_clear()
+				mp.set_property("user-data/rmn/info-card-json", j)
+				mp.commandv("script-message", "rmn-open-info-card")
+			end
+		end)
+	end
+
+	notify_info("⟳ Loading info for " .. (title ~= "" and title or tostring(imdb_in)) .. "...")
+	if imdb_id then
+		load_meta(imdb_id)
+		return
+	end
+	local clean_t = wl_clean_title(title)
+	if clean_t == "" then
+		notify_warn("No title provided")
+		return
+	end
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	mp.command_native_async({
+		name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+		args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", "Mozilla/5.0",
+		         "https://v3.sg.media-imdb.com/suggestion/x/" .. url_encode(clean_t) .. ".json" },
+	}, function(ok, res)
+		if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+			local pok, d = pcall(utils.parse_json, res.stdout)
+			if pok and type(d) == "table" and type(d.d) == "table" then
+				local want_tv = (sub == "series")
+				local nt = normalize_text(clean_t)
+				local best_id, best_sc = nil, -999
+				for _, r in ipairs(d.d) do
+					if type(r) == "table" and type(r.id) == "string" and r.id:match("^tt%d+$") then
+						local ql = tostring(r.q or ""):lower()
+						local is_tv = (ql:find("tv") ~= nil) or (tostring(r.qid or ""):lower():find("tv") ~= nil)
+						local sc = 0
+						local rn = normalize_text(r.l or "")
+						if rn == nt then sc = sc + 100
+						elseif rn:find(nt, 1, true) or nt:find(rn, 1, true) then sc = sc + 40 end
+						if want_tv and is_tv then sc = sc + 30 elseif (not want_tv) and (not is_tv) then sc = sc + 30 end
+						local ry = tonumber(r.y) or 0
+						if yr > 0 and ry > 0 and math.abs(yr - ry) <= 1 then sc = sc + 20 end
+						if sc > best_sc then best_sc = sc; best_id = r.id end
+					end
+				end
+				if best_id and best_sc >= 30 then
+					load_meta(best_id)
+					return
+				end
+			end
+		end
+		notify_warn("Could not find IMDb info for " .. clean_t)
+	end)
+end)
+
+mp.register_script_message("online-archive-open-season-for", function(cur_url, target_s_str, ...)
+	local title = table.concat({ ... }, " ")
+	local target_s = tonumber(target_s_str)
+	if not target_s or target_s < 1 then return end
+	local clean_u = (type(cur_url) == "string" and cur_url:match("^https?://")) and cur_url or nil
+	local clean_t = wl_clean_title(title)
+
+	if clean_u then
+		-- Direct fast Season N+1 probe using the known episode URL!
+		mp.commandv("script-message", "archive-find-next-season", clean_u, tostring(target_s), "menu")
+		return
+	end
+	if clean_t == "" then
+		notify_warn("Season " .. tostring(target_s) .. " not available")
+		return
+	end
+	-- Fallback: find series page in F2M or catalog by title
+	notify_info("⟳ Finding Season " .. tostring(target_s) .. " of " .. clean_t .. "...")
+	ensure_index_loaded()
+	if #catalog > 0 then
+		local matches = search_catalog(clean_t, 6)
+		for _, cidx in ipairs(matches) do
+			local e = catalog[cidx]
+			if e and e.type == "series" and is_strict_title_match(clean_t, e.title, 0, e.year) then
+				local slice = read_detail_slice(e.detail_pos)
+				local seasons = slice and parse_series_links(slice) or {}
+				if seasons[target_s] then
+					notify_clear()
+					open_series_qualities(cidx, target_s)
+					return
+				end
+			end
+		end
+	end
+	if #f2m_mirrors > 0 then
+		local curl_bin = is_windows() and "curl.exe" or "curl"
+		local api_url = f2m_mirrors[1] .. "/wp-json/wp/v2/search?search=" .. url_encode(clean_t) .. "&per_page=8"
+		mp.command_native_async({
+			name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+			args = { curl_bin, "-sS", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, api_url },
+		}, function(ok, res)
+			if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+				local pok, rows = pcall(utils.parse_json, res.stdout)
+				if pok and type(rows) == "table" then
+					local nt = normalize_text(clean_t)
+					for _, row in ipairs(rows) do
+						if type(row) == "table" and row.subtype == "series" and row.url and row.title then
+							local ct = extract_display_title(row.title)
+							if normalize_text(ct) == nt then
+								notify_clear()
+								fetch_and_open_f2m_direct("series", row.url, ct)
+								return
+							end
+						end
+					end
+				end
+			end
+			notify_warn("Season " .. tostring(target_s) .. " of " .. clean_t .. " is not available yet")
+		end)
+	else
+		notify_warn("Season " .. tostring(target_s) .. " of " .. clean_t .. " is not available yet")
 	end
 end)
 

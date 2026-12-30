@@ -1517,6 +1517,23 @@ local function tail_inbox(my_gen)
                         handle_chat_packet(cmd)
                     elseif cmd.t == "chat_ack" then
                         handle_chat_ack(cmd)
+                    elseif cmd.t == "friend_sync" and type(cmd.code) == "string" then
+                        local sync_code = normalize_code(cmd.code)
+                        local sync_name = sanitize_name(cmd.name, "")
+                        if sync_code and sync_name ~= "" then
+                            local updated = false
+                            for _, fr in ipairs(saved_friends) do
+                                if fr.name:lower() == sync_name:lower() and fr.code ~= sync_code then
+                                    fr.code = sync_code
+                                    updated = true
+                                end
+                            end
+                            if updated then
+                                save_settings()
+                                push_system_message("Synced shared channel with " .. sync_name, false)
+                                export_ui_snapshot(true)
+                            end
+                        end
                     elseif cmd.t == "presence" then
                         handle_presence_packet(cmd)
                     elseif cmd.t == "sync_probe" then
@@ -2210,6 +2227,9 @@ mp.register_script_message("wt-toggle", function()
     if active then
         stop_session(false)
     else
+        -- Ephemeral fresh room code by default so previous casual peers can never rejoin uninvited
+        my_room_code = normalize_code(generate_invite_code())
+        save_settings()
         start_or_open_room(my_room_code, nil)
     end
 end)
@@ -2283,9 +2303,20 @@ mp.register_script_message("wt-save-friend-named", function(...)
     if name == "" then return end
     local target_code = (active and room_code) or my_room_code or normalize_code(generate_invite_code())
     if upsert_friend(name, target_code) then
-        local disp = format_code_display(target_code)
-        set_clipboard(disp)
-        mp.osd_message("★ Saved '" .. name .. "'! Code copied once: " .. disp, 3.5)
+        if active and bridge_connected and peer_count() > 0 then
+            write_encrypted_outbox("chat", {
+                t = "friend_sync",
+                code = target_code,
+                pid = my_pid,
+                name = display_name,
+                ts = os.time(),
+            })
+            mp.osd_message("★ Saved '" .. name .. "' & synced shared channel!", 3.0)
+        else
+            local disp = format_code_display(target_code)
+            set_clipboard(disp)
+            mp.osd_message("★ Saved '" .. name .. "'! Send this code once: " .. disp, 3.5)
+        end
     end
 end)
 
@@ -2351,7 +2382,16 @@ mp.register_script_message("wt-save-peer", function(pid)
     end
     if upsert_friend(p.name, room_code) then
         active_friend_name = p.name
-        mp.osd_message("★ Saved '" .. p.name .. "' (1-click connect ready!)", 3.0)
+        if active and bridge_connected then
+            write_encrypted_outbox("chat", {
+                t = "friend_sync",
+                code = room_code,
+                pid = my_pid,
+                name = display_name,
+                ts = os.time(),
+            })
+        end
+        mp.osd_message("★ Saved '" .. p.name .. "' & synced shared channel!", 3.0)
         export_ui_snapshot(true)
     end
 end)

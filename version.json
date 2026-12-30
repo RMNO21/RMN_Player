@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.27.1",
-  "version_code": 3281,
+  "version": "3.28.0",
+  "version_code": 3290,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Always display TVMaze live series status & next episode countdown (⏱ S04E07 • Tomorrow, etc.) prominently in Watchlist card and row footers with green highlight even when watch progress exists.",
+  "changelog": "Major upgrade: Watch Together ephemeral rooms + symmetric friend channel sync + New Code button; Skip Intro prompt (Chapters + AniList/AniSkip); Watch Trailer (yt-dlp/browser); Try Another Online Subtitle; F2M file size hints; Continue Watching Season N+1 action; and redesigned native Info Modal card with quick 'i' buttons on Discover & Watchlist.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

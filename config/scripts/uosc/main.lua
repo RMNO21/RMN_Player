@@ -1005,6 +1005,7 @@ function create_default_menu_items()
 		adaptive = t('Adaptive'),
 	}
 	local cur_chapter_skip = get_rmn_str('user-data/rmn/chapter-skip', 'no') == 'yes'
+	local cur_skip_intro = get_rmn_str('user-data/rmn/skip-intro', 'yes') == 'yes'
 	local cur_bt_enabled = get_rmn_str('user-data/rmn/bt-delay-enabled', 'no') == 'yes'
 	local cur_bt_value = get_rmn_str('user-data/rmn/bt-delay-value', '-0.18')
 	local deband_labels = {
@@ -1242,6 +1243,7 @@ function create_default_menu_items()
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
 				{title = t('Load Subtitle File'), icon = 'folder_open', value = 'script-binding uosc/load-subtitles'},
 				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
+				{title = t('Try Another Online Subtitle'), icon = 'sync', value = 'script-message next-online-subtitle'},
 				{title = t('Dual Subtitle (FA + EN)'), hint = 'Alt+D', icon = 'translate', value = 'script-message toggle-dual-subtitles'},
 				{title = t('Refresh Subtitle'), hint = 'Alt+S', icon = 'refresh', value = 'script-message refresh-active-subtitle', separator = true},
 				{
@@ -1354,6 +1356,7 @@ function create_default_menu_items()
 				},
 				{title = t('Cycle Loop'), hint = (loop_labels[cur_loop] or t('Off')) .. ' • L', icon = 'repeat', value = 'script-message cycle-loop'},
 				{title = t('A-B Repeat Loop'), hint = ab_hint, icon = 'repeat_on', value = 'ab-loop', active = (ab_a ~= nil)},
+				{title = t('Skip Intro Prompt (Anime/Series)'), hint = cur_skip_intro and 'ON' or 'OFF', icon = 'fast_forward', value = 'script-message toggle-skip-intro', active = cur_skip_intro},
 				{title = t('Auto-Skip Intro / Outro'), hint = cur_chapter_skip and 'ON' or 'OFF', icon = 'skip_next', value = 'script-message toggle-chapter-skip', active = cur_chapter_skip},
 				{title = t('Skip Current Chapter'), icon = 'fast_forward', value = 'script-message skip-current-chapter'},
 				{

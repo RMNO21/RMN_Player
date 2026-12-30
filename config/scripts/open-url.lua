@@ -1693,6 +1693,8 @@ end
 local function record_current_position()
 	if not playback_started_this_load then return end
 	local path = resolve_effective_url(mp.get_property("path") or "")
+	-- Skip YouTube trailer URLs so they never pollute Watch History / Continue Watching
+	if path:lower():find("youtube%.com/watch") or path:lower():find("youtu%.be/") then return end
 	-- If path is empty (e.g. during end-file), fall back to current_stream.url
 	if not is_web_url(path) then
 		if current_stream.url and is_web_url(current_stream.url) then
