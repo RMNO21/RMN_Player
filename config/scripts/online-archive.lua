@@ -6111,9 +6111,9 @@ local KW_STOPWORDS = {
 	from=1, group=1, having=1, into=1, itself=1, later=1, lives=1,
 	makes=1, more=1, most=1, movie=1, must=1, never=1, other=1,
 	people=1, season=1, series=1, several=1, should=1, since=1, some=1,
-	still=1, story=1, takes=1, their=1, them=1, then=1, there=1,
+	still=1, story=1, takes=1, their=1, there=1,
 	these=1, they=1, thing=1, things=1, this=1, those=1, through=1,
-	tries=1, under=1, until=1, when=1, where=1, which=1, while=1,
+	tries=1, under=1, ["until"]=1, ["when"]=1, where=1, which=1, ["while"]=1,
 	whose=1, will=1, with=1, within=1, without=1, woman=1, women=1,
 	world=1, would=1, years=1, young=1,
 }
