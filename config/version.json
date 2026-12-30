@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.30.2",
-  "version_code": 3312,
+  "version": "3.31.0",
+  "version_code": 3320,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Replaced ✓/✕ icons on For You cards and rows with clear 'Watched' and 'Pass' text buttons; upgraded For You engine to extract IMDb IDs directly from stream watch history URLs, weight strictly by real watch engagement (ignoring <120s bounces), balance Movies & Series, and interleave diverse recommendations.",
+  "changelog": "Major ✨ For You overhaul: separate TV Series and Movies sub-tabs; full watch-history IMDb resolution (URL + cache + local catalog); strict anti-junk filtering (zero behind-the-scenes/specials/unrated/unreleased items); cosine-normalized multi-genre + creator + cast + synopsis keyword scoring; and franchise deduplication.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

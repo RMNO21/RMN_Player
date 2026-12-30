@@ -123,7 +123,7 @@ local wt_chat_scroll = 0
 local discover_cat = "featured" -- "featured" | "imdb_movies" | "imdb_series" | "movies" | "series"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
-local discover_cache = { updated_at = 0, featured = {}, for_you = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
+local discover_cache = { updated_at = 0, featured = {}, for_you_series = {}, for_you_movies = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
 local theme_file = config_dir .. "/theme-settings.json"
 local set_active
 -- Single table to keep render() well under LuaJIT's 60-upvalue limit
@@ -142,7 +142,25 @@ local WL = {
     cw_requested = {},
     info_modal = nil,
     last_check_ts = 0,
+    fy_sub = "series", -- "series" | "movie"
 }
+
+function WL.load_foryou_cache(fy)
+    if type(fy) ~= "table" then return end
+    if type(fy.series) == "table" or type(fy.movies) == "table" then
+        discover_cache.for_you_series = (type(fy.series) == "table") and fy.series or {}
+        discover_cache.for_you_movies = (type(fy.movies) == "table") and fy.movies or {}
+    elseif type(fy.items) == "table" then
+        local s_list, m_list = {}, {}
+        for _, it in ipairs(fy.items) do
+            if type(it) == "table" then
+                if it.subtype == "series" then s_list[#s_list + 1] = it else m_list[#m_list + 1] = it end
+            end
+        end
+        discover_cache.for_you_series = s_list
+        discover_cache.for_you_movies = m_list
+    end
+end
 
 function WL.wrap_lines(txt, max_chars, max_lines)
     local lines = {}
@@ -390,7 +408,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.30.2"
+local app_version = "3.31.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1451,9 +1469,7 @@ local function load_state()
         discover_cache.imdb_series = (type(dc.imdb_series) == "table") and dc.imdb_series or {}
     end
     local fy = read_json(thumb_dir .. "/foryou_cache.json")
-    if fy and type(fy.items) == "table" then
-        discover_cache.for_you = fy.items
-    end
+    WL.load_foryou_cache(fy)
     local wl = read_json(WL.file)
     WL.items = (type(wl) == "table") and wl or {}
 
@@ -2910,7 +2926,7 @@ render = function(menu_type_override)
 
         -- Build filtered discover list
         local src_list = (discover_cat == "featured") and discover_cache.featured
-            or ((discover_cat == "for_you") and discover_cache.for_you
+            or ((discover_cat == "for_you") and ((WL.fy_sub == "movie") and discover_cache.for_you_movies or discover_cache.for_you_series)
             or ((discover_cat == "imdb_movies") and discover_cache.imdb_movies
             or ((discover_cat == "imdb_series") and discover_cache.imdb_series
             or ((discover_cat == "series") and discover_cache.series or discover_cache.movies))))
@@ -2946,7 +2962,23 @@ render = function(menu_type_override)
             end
         end)
 
-        cy = cy + pill_h + 20 * s
+        cy = cy + pill_h + 16 * s
+
+        -- Sleek Series / Movies split bar when inside ✨ For You
+        if discover_cat == "for_you" then
+            local fy_ser_n = #discover_cache.for_you_series
+            local fy_mov_n = #discover_cache.for_you_movies
+            draw_button(out, s, "fy_tab_series", cx, cy, 118 * s, 28 * s,
+                "TV Series (" .. fy_ser_n .. ")", WL.fy_sub ~= "movie", function()
+                    WL.fy_sub = "series"; discover_page = 0; remove_all_poster_overlays(); render()
+                end, 11.0)
+            draw_button(out, s, "fy_tab_movies", cx + 126 * s, cy, 108 * s, 28 * s,
+                "Movies (" .. fy_mov_n .. ")", WL.fy_sub == "movie", function()
+                    WL.fy_sub = "movie"; discover_page = 0; remove_all_poster_overlays(); render()
+                end, 11.0)
+            draw_text(out, cx + cw, cy + 14 * s, "Based on your history, Watchlist & Watched/Pass feedback", 10.5 * s, C.dim, 6, false)
+            cy = cy + 38 * s
+        end
 
         local function is_in_watchlist(it)
             if not it then return false end
@@ -3701,9 +3733,7 @@ end)
 
 mp.register_script_message("rmn-foryou-updated", function()
     local fy = read_json(thumb_dir .. "/foryou_cache.json")
-    if fy and type(fy.items) == "table" then
-        discover_cache.for_you = fy.items
-    end
+    WL.load_foryou_cache(fy)
     set_notice(nil, nil)
     if active then render() end
 end)

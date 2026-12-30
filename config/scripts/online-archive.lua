@@ -6087,6 +6087,58 @@ local function extract_meta_people(m, max_creators, max_cast)
 	return creators, cast
 end
 
+local JUNK_REC_PATTERNS = {
+	"inside the episode", "behind the scenes", "making of", "masterclass",
+	"aftershow", "talking ", "beyond stranger", "beyond the ", "minisodes",
+	"tales from '85", "recap", "unmasked", "companion", "featurette",
+	"deleted scenes", "bloopers", "soundtrack", "sneak peek", "cast interview",
+	"after show", "the official podcast", "special look",
+}
+
+local function is_junk_rec_title(name)
+	local lo = tostring(name or ""):lower()
+	if lo == "" then return true end
+	for _, pat in ipairs(JUNK_REC_PATTERNS) do
+		if lo:find(pat, 1, true) then return true end
+	end
+	return false
+end
+
+local KW_STOPWORDS = {
+	about=1, after=1, again=1, against=1, along=1, among=1, around=1,
+	becomes=1, before=1, behind=1, being=1, between=1, beyond=1, both=1,
+	could=1, during=1, every=1, finds=1, first=1, follows=1, found=1,
+	from=1, group=1, having=1, into=1, itself=1, later=1, lives=1,
+	makes=1, more=1, most=1, movie=1, must=1, never=1, other=1,
+	people=1, season=1, series=1, several=1, should=1, since=1, some=1,
+	still=1, story=1, takes=1, their=1, them=1, then=1, there=1,
+	these=1, they=1, thing=1, things=1, this=1, those=1, through=1,
+	tries=1, under=1, until=1, when=1, where=1, which=1, while=1,
+	whose=1, will=1, with=1, within=1, without=1, woman=1, women=1,
+	world=1, would=1, years=1, young=1,
+}
+
+local function extract_desc_keywords(desc)
+	local out = {}
+	local seen = {}
+	local s = tostring(desc or ""):lower()
+	for w in s:gmatch("[a-z]+") do
+		if #w >= 5 and not KW_STOPWORDS[w] and not seen[w] then
+			seen[w] = true
+			out[#out + 1] = w
+			if #out >= 14 then break end
+		end
+	end
+	return out
+end
+
+local function franchise_key(title)
+	local t = tostring(title or ""):gsub("%s*%(%d%d%d%d%)%s*$", "")
+	local base = t:match("^(.-)%s*[:%-–—]") or t
+	local norm = normalize_text(base)
+	return (norm ~= "") and norm or normalize_text(t)
+end
+
 local function wrap_text_lines(txt, max_chars)
 	local lines = {}
 	local cur = ""
@@ -6298,7 +6350,7 @@ mp.register_script_message("archive-show-similar", function(subtype, imdb_id, ..
 				done = done + 1
 				local metas = (cdata and type(cdata.metas) == "table") and cdata.metas or {}
 				for mpos, c in ipairs(metas) do
-					if type(c) == "table" and type(c.id) == "string" and c.id:match("^tt%d+$") and c.id ~= imdb_id then
+					if type(c) == "table" and type(c.id) == "string" and c.id:match("^tt%d+$") and c.id ~= imdb_id and not is_junk_rec_title(c.name) then
 						local rec = cands[c.id]
 						if not rec then
 							rec = {
@@ -6340,19 +6392,25 @@ mp.register_script_message("archive-foryou-feedback", function(action, imdb_id, 
 	local sub = (subtype == "series") and "series" or "movie"
 	if not imdb_id or not tostring(imdb_id):match("^tt%d+$") then return end
 
-	-- 1. Remove immediately from foryou_cache.json so UI updates instantaneously
-	local remaining = 0
+	-- 1. Remove immediately from foryou_cache.json (movies & series arrays) so UI updates instantaneously
+	local remaining_sub = 0
 	local cf = io.open(foryou_cache_file, "r")
 	if cf then
 		local raw = cf:read("*a"); cf:close()
 		local pok, d = pcall(utils.parse_json, raw or "")
-		if pok and type(d) == "table" and type(d.items) == "table" then
-			local kept = {}
-			for _, it in ipairs(d.items) do
-				if type(it) == "table" and it.imdb ~= imdb_id then kept[#kept + 1] = it end
+		if pok and type(d) == "table" then
+			local function filter_list(arr)
+				if type(arr) ~= "table" then return {} end
+				local kept = {}
+				for _, it in ipairs(arr) do
+					if type(it) == "table" and it.imdb ~= imdb_id then kept[#kept + 1] = it end
+				end
+				return kept
 			end
-			d.items = kept
-			remaining = #kept
+			if type(d.movies) == "table" then d.movies = filter_list(d.movies) end
+			if type(d.series) == "table" then d.series = filter_list(d.series) end
+			if type(d.items) == "table" then d.items = filter_list(d.items) end
+			remaining_sub = (sub == "movie") and #(d.movies or {}) or #(d.series or {})
 			local ok_j, j = pcall(utils.format_json, d)
 			if ok_j and j then
 				local tmp = foryou_cache_file .. ".tmp"
@@ -6362,20 +6420,21 @@ mp.register_script_message("archive-foryou-feedback", function(action, imdb_id, 
 		end
 	end
 
-	-- 2. Save feedback entry immediately (and enrich with genres/creators/cast asynchronously)
+	-- 2. Save feedback entry immediately (and enrich with genres/creators/cast/keywords asynchronously)
 	local fb = load_foryou_feedback()
 	local bucket = (act == "watched") and fb.watched or fb.passed
 	local other = (act == "watched") and fb.passed or fb.watched
 	other[imdb_id] = nil
-	bucket[imdb_id] = { subtype = sub, title = title, genres = {}, creators = {}, cast = {}, ts = os.time() }
+	bucket[imdb_id] = { subtype = sub, title = title, genres = {}, creators = {}, cast = {}, keywords = {}, ts = os.time() }
 	save_foryou_feedback(fb)
 	mp.commandv("script-message", "rmn-foryou-updated")
-	notify_info((act == "watched" and "✓ Marked watched: " or "✕ Passed: ") .. (title ~= "" and title or imdb_id))
+	notify_info((act == "watched" and "Marked watched: " or "Passed: ") .. (title ~= "" and title or imdb_id))
 
 	fetch_cinemeta_json("https://v3-cinemeta.strem.io/meta/" .. sub .. "/" .. imdb_id .. ".json", function(data)
 		local m = data and data.meta
 		if type(m) == "table" then
 			local creators, cast = extract_meta_people(m, 3, 3)
+			local kws = extract_desc_keywords(m.description)
 			local fb2 = load_foryou_feedback()
 			local b2 = (act == "watched") and fb2.watched or fb2.passed
 			b2[imdb_id] = {
@@ -6384,11 +6443,12 @@ mp.register_script_message("archive-foryou-feedback", function(action, imdb_id, 
 				genres = (type(m.genres) == "table") and m.genres or {},
 				creators = creators,
 				cast = cast,
+				keywords = kws,
 				ts = os.time(),
 			}
 			save_foryou_feedback(fb2)
 		end
-		if remaining < 10 then
+		if remaining_sub < 8 then
 			mp.commandv("script-message", "archive-build-foryou", "force")
 		end
 	end)
@@ -6402,7 +6462,9 @@ mp.register_script_message("archive-build-foryou", function(mode)
 		if cf then
 			local raw = cf:read("*a"); cf:close()
 			local pok, d = pcall(utils.parse_json, raw or "")
-			if pok and type(d) == "table" and type(d.items) == "table" and #d.items > 0
+			if pok and type(d) == "table"
+				and type(d.movies) == "table" and #d.movies > 0
+				and type(d.series) == "table" and #d.series > 0
 				and (os.time() - (tonumber(d.updated_at) or 0)) < 43200 then
 				mp.commandv("script-message", "rmn-foryou-updated")
 				return
@@ -6411,6 +6473,17 @@ mp.register_script_message("archive-build-foryou", function(mode)
 	end
 
 	foryou_busy = true
+	ensure_index_loaded()
+
+	-- Build fast lookup from local catalog (10_thous.js) for history titles without ttID in URL
+	local cat_imdb_map = {}
+	for _, ce in ipairs(catalog or {}) do
+		if ce and ce.imdb and tostring(ce.imdb):match("^tt%d+$") and ce.norm_title and ce.norm_title ~= "" then
+			local ck = ((ce.type == "series") and "series:" or "movie:") .. ce.norm_title
+			if not cat_imdb_map[ck] then cat_imdb_map[ck] = ce.imdb end
+		end
+	end
+
 	local excluded_imdb = {}
 	local excluded_titles = {}
 	local seed_map = {} -- [ttID] = { imdb, subtype, title, weight }
@@ -6425,6 +6498,8 @@ mp.register_script_message("archive-build-foryou", function(mode)
 	local genre_scores = {}   -- ["movie:Sci-Fi"] = net weight
 	local creator_scores = {} -- ["lowercase name"] = { name = ..., w = num }
 	local cast_scores = {}    -- ["lowercase name"] = { name = ..., w = num }
+	local kw_scores = {}      -- ["keyword"] = net weight
+	local current_year = tonumber(os.date("%Y")) or 2026
 
 	local function bump_person(tbl, name, delta)
 		local n = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -6434,7 +6509,7 @@ mp.register_script_message("archive-build-foryou", function(mode)
 		if not cur then tbl[k] = { name = n, w = delta } else cur.w = cur.w + delta end
 	end
 
-	-- 1. Feedback store (Watched = strong positive +4.0; Passed = strong negative -3.5 genre / -5.0 people)
+	-- 1. Feedback store (Watched = +4.0; Passed = -3.5 genre / -5.0 creator / -3.0 cast / -1.5 kw)
 	local fb = load_foryou_feedback()
 	local watched_recent = {}
 	for tt, info in pairs(fb.watched or {}) do
@@ -6445,7 +6520,7 @@ mp.register_script_message("archive-build-foryou", function(mode)
 		end
 	end
 	table.sort(watched_recent, function(a, b) return a.ts > b.ts end)
-	for i = 1, math.min(4, #watched_recent) do
+	for i = 1, math.min(6, #watched_recent) do
 		local w = watched_recent[i]
 		add_seed(w.tt, w.info.subtype, w.info.title, 4.0)
 	end
@@ -6462,10 +6537,13 @@ mp.register_script_message("archive-build-foryou", function(mode)
 			end
 			for _, cr in ipairs(info.creators or {}) do bump_person(creator_scores, cr, -5.0) end
 			for _, ac in ipairs(info.cast or {}) do bump_person(cast_scores, ac, -3.0) end
+			for _, kw in ipairs(info.keywords or {}) do
+				kw_scores[kw] = (kw_scores[kw] or 0) - 1.5
+			end
 		end
 	end
 
-	-- 2. Watchlist items (positive +2.0)
+	-- 2. Watchlist items (+2.0)
 	local wl = read_watchlist()
 	for _, w in ipairs(wl) do
 		if w.imdb and tostring(w.imdb):match("^tt%d+$") then
@@ -6475,8 +6553,7 @@ mp.register_script_message("archive-build-foryou", function(mode)
 		if w.title then excluded_titles[normalize_text(wl_clean_title(w.title))] = true end
 	end
 
-	-- 3. Watch History items — extract ttID DIRECTLY from stream URLs AND imdb-id-cache.json!
-	-- Weight strictly by real watch engagement (ignore <120s bounces so accidental clicks don't pollute taste)
+	-- 3. Full Watch History — URL ttID + imdb-id-cache.json + local catalog lookup
 	local imdb_id_cache = {}
 	local icf = io.open(archive_dir .. "/imdb-id-cache.json", "r")
 	if icf then
@@ -6491,35 +6568,34 @@ mp.register_script_message("archive-build-foryou", function(mode)
 		if hok and type(hdata) == "table" then
 			for url_key, v in pairs(hdata) do
 				if type(v) == "table" and v.title then
-					local nt = normalize_text(wl_clean_title(v.title))
+					local clean_t = wl_clean_title(v.title)
+					local nt = normalize_text(clean_t)
 					if nt ~= "" then excluded_titles[nt] = true end
 					local url_str = tostring(v.url or url_key or "")
-					local tt = url_str:match("/(tt%d%d%d%d%d%d+)/") or imdb_id_cache[nt]
+					local is_ser = (v.title:match("[sS]%d+[eE]%d+") ~= nil) or (url_str:lower():find("/series", 1, true) ~= nil)
+					local sub = is_ser and "series" or "movie"
+					local tt = url_str:match("/(tt%d%d%d%d%d%d+)/")
+						or imdb_id_cache[nt]
+						or cat_imdb_map[sub .. ":" .. nt]
+						or cat_imdb_map[(is_ser and "movie:" or "series:") .. nt]
 					if type(tt) == "string" and tt:match("^tt%d+$") then
 						excluded_imdb[tt] = true
 						local pos = tonumber(v.position) or 0
 						local dur = tonumber(v.duration) or 0
 						local ratio = (dur > 0) and (pos / dur) or 0
 						local is_done = (v.completed == true) or (ratio >= 0.85)
-						local is_ser = (v.title:match("[sS]%d+[eE]%d+") ~= nil) or (url_str:lower():find("/series", 1, true) ~= nil)
 						local w = nil
-						if is_done then
-							w = 4.0
-						elseif pos >= 900 or ratio >= 0.35 then
-							w = 3.2
-						elseif pos >= 180 or ratio >= 0.12 then
-							w = 1.8
-						end
-						if w then
-							add_seed(tt, is_ser and "series" or "movie", wl_clean_title(v.title), w)
-						end
+						if is_done then w = 4.0
+						elseif pos >= 900 or ratio >= 0.35 then w = 3.2
+						elseif pos >= 180 or ratio >= 0.12 then w = 1.8 end
+						if w then add_seed(tt, sub, clean_t, w) end
 					end
 				end
 			end
 		end
 	end
 
-	-- Select up to 10 balanced seeds (up to 6 Series + up to 4 Movies, highest engagement first)
+	-- Independent top seeds: up to 6 Series + up to 6 Movies
 	local ser_seeds, mov_seeds = {}, {}
 	for _, sd in pairs(seed_map) do
 		if sd.subtype == "series" then ser_seeds[#ser_seeds + 1] = sd else mov_seeds[#mov_seeds + 1] = sd end
@@ -6528,159 +6604,196 @@ mp.register_script_message("archive-build-foryou", function(mode)
 	table.sort(mov_seeds, function(a, b) return a.weight > b.weight end)
 	local seeds = {}
 	for i = 1, math.min(6, #ser_seeds) do seeds[#seeds + 1] = ser_seeds[i] end
-	for i = 1, math.min(4, #mov_seeds) do seeds[#seeds + 1] = mov_seeds[i] end
-	if #seeds < 10 then
-		for i = 7, #ser_seeds do if #seeds >= 10 then break end; seeds[#seeds + 1] = ser_seeds[i] end
-		for i = 5, #mov_seeds do if #seeds >= 10 then break end; seeds[#seeds + 1] = mov_seeds[i] end
-	end
+	for i = 1, math.min(6, #mov_seeds) do seeds[#seeds + 1] = mov_seeds[i] end
 
-	local top_seed_creators = {} -- { { name, sub, seed_title, weight } }
-	local seen_cr_q = {}
 	local seed_done = 0
 
-	local function fetch_recommendations()
-		local ser_buckets, mov_buckets = {}, {}
+	local function build_subtype_recs(sub, cb)
+		local buckets = {}
 		for k, w in pairs(genre_scores) do
 			if w > 0 then
-				local sub, g = k:match("^([^:]+):(.+)$")
-				if sub and g then
-					if sub == "series" then ser_buckets[#ser_buckets + 1] = { sub = sub, genre = g, weight = w }
-					else mov_buckets[#mov_buckets + 1] = { sub = sub, genre = g, weight = w } end
-				end
+				local bsub, g = k:match("^([^:]+):(.+)$")
+				if bsub == sub and g then buckets[#buckets + 1] = { genre = g, weight = w } end
 			end
 		end
-		table.sort(ser_buckets, function(a, b) return a.weight > b.weight end)
-		table.sort(mov_buckets, function(a, b) return a.weight > b.weight end)
-		if #ser_buckets == 0 and #mov_buckets == 0 then
-			ser_buckets = { { sub = "series", genre = "Drama", weight = 2 }, { sub = "series", genre = "Comedy", weight = 1 } }
-			mov_buckets = { { sub = "movie", genre = "Sci-Fi", weight = 2 }, { sub = "movie", genre = "Thriller", weight = 1 } }
+		table.sort(buckets, function(a, b) return a.weight > b.weight end)
+		local urls = { "https://v3-cinemeta.strem.io/catalog/" .. sub .. "/top.json" }
+		for i = 1, math.min(3, #buckets) do
+			urls[#urls + 1] = "https://v3-cinemeta.strem.io/catalog/" .. sub .. "/top/genre=" .. url_encode(buckets[i].genre) .. ".json"
 		end
+		local cands = {}
+		local done = 0
+		local skip_genres = { ["talk-show"] = true, ["reality-tv"] = true, ["game-show"] = true, ["news"] = true }
 
-		table.sort(top_seed_creators, function(a, b) return (a.weight or 0) > (b.weight or 0) end)
-		local queries = {}
-		for i = 1, math.min(4, #top_seed_creators) do
-			local tc = top_seed_creators[i]
-			queries[#queries + 1] = {
-				kind = "creator", sub = tc.sub, label = tc.name, seed_title = tc.seed_title,
-				url = "https://v3-cinemeta.strem.io/catalog/" .. tc.sub .. "/top/search=" .. url_encode(tc.name) .. ".json",
-			}
-		end
-		for i = 1, math.min(2, #ser_buckets) do
-			local b = ser_buckets[i]
-			queries[#queries + 1] = {
-				kind = "genre", sub = b.sub, label = b.genre,
-				url = "https://v3-cinemeta.strem.io/catalog/" .. b.sub .. "/top/genre=" .. url_encode(b.genre) .. ".json",
-			}
-		end
-		for i = 1, math.min(2, #mov_buckets) do
-			local b = mov_buckets[i]
-			queries[#queries + 1] = {
-				kind = "genre", sub = b.sub, label = b.genre,
-				url = "https://v3-cinemeta.strem.io/catalog/" .. b.sub .. "/top/genre=" .. url_encode(b.genre) .. ".json",
-			}
-		end
-
-		local cands = {} -- [ttID] = item
-		local cat_done = 0
-		for _, q in ipairs(queries) do
-			fetch_cinemeta_json(q.url, function(cdata)
-				cat_done = cat_done + 1
+		for _, url in ipairs(urls) do
+			fetch_cinemeta_json(url, function(cdata)
+				done = done + 1
 				local metas = (cdata and type(cdata.metas) == "table") and cdata.metas or {}
-				for mpos, m in ipairs(metas) do
-					if type(m) == "table" and type(m.id) == "string" and m.id:match("^tt%d+$") then
-						local nt = normalize_text(wl_clean_title(m.name or ""))
-						if not excluded_imdb[m.id] and not excluded_titles[nt] then
-							local rec = cands[m.id]
-							if not rec then
-								rec = {
-									title = tostring(m.name or ""),
-									imdb = m.id,
-									subtype = q.sub,
-									year = parse_year_num(m.releaseInfo),
-									rating = tonumber(m.imdbRating) or 0,
-									poster = (type(m.poster) == "string" and m.poster ~= "") and m.poster or wl_metahub_poster(m.id),
-									genres = (type(m.genres) == "table") and m.genres or {},
-									reason = q.label,
-									_creator_hit = 0,
-									_rank_bonus = 0,
-								}
-								cands[m.id] = rec
-							else
-								if rec.rating == 0 and tonumber(m.imdbRating) then rec.rating = tonumber(m.imdbRating) end
-								if rec.year == 0 then rec.year = parse_year_num(m.releaseInfo) end
-								if #rec.genres == 0 and type(m.genres) == "table" then rec.genres = m.genres end
+				for _, m in ipairs(metas) do
+					if type(m) == "table" and type(m.id) == "string" and m.id:match("^tt%d+$") and not cands[m.id] then
+						local title_s = tostring(m.name or "")
+						local nt = normalize_text(wl_clean_title(title_s))
+						local yr = parse_year_num(m.releaseInfo)
+						local rt = tonumber(m.imdbRating) or 0
+						local gs = (type(m.genres) == "table") and m.genres or {}
+						local bad_genre = false
+						for _, g in ipairs(gs) do
+							local gl = tostring(g):lower()
+							if skip_genres[gl] and (genre_scores[sub .. ":" .. tostring(g)] or 0) <= 0 then
+								bad_genre = true; break
 							end
-							if q.kind == "creator" then
-								local ck = q.label:lower()
-								local cw = (creator_scores[ck] and creator_scores[ck].w) or 2.0
-								rec._creator_hit = rec._creator_hit + cw
-								rec._rank_bonus = rec._rank_bonus + math.max(0, 10 - mpos)
-								rec.reason = (q.seed_title and q.seed_title ~= "") and ("Like " .. q.seed_title) or ("By " .. q.label)
-							end
+						end
+						if not excluded_imdb[m.id]
+							and not excluded_titles[nt]
+							and not is_junk_rec_title(title_s)
+							and not bad_genre
+							and (yr == 0 or yr <= current_year)
+							and rt >= 6.5 then
+							cands[m.id] = {
+								id = m.id,
+								title = title_s,
+								subtype = sub,
+								year = yr,
+								rating = rt,
+								poster = (type(m.poster) == "string" and m.poster ~= "") and m.poster or wl_metahub_poster(m.id),
+								genres = gs,
+								writer = m.writer,
+								director = m.director,
+								cast = m.cast,
+								description = m.description,
+							}
 						end
 					end
 				end
-				if cat_done >= #queries then
+				if done >= #urls then
 					local ranked = {}
 					for _, rec in pairs(cands) do
-						local net_g = 0
-						local neg_pen = 0
-						for gi, g in ipairs(rec.genres or {}) do
-							local gv = genre_scores[rec.subtype .. ":" .. tostring(g)] or 0
-							net_g = net_g + gv
-							if gi == 1 and gv < 0 then neg_pen = neg_pen + 20 end
+						local g_sum, neg_pen = 0, 0
+						local matched_g = {}
+						for gi, g in ipairs(rec.genres) do
+							local gv = genre_scores[sub .. ":" .. tostring(g)] or 0
+							g_sum = g_sum + gv
+							if gv > 0 then matched_g[#matched_g + 1] = { g = tostring(g), w = gv } end
+							if gi == 1 and gv < 0 then neg_pen = neg_pen + 22 end
 						end
-						local r_pts = (rec.rating and rec.rating > 0) and (rec.rating * 1.6) or 10.5
-						rec._score = (rec._creator_hit * 18) + rec._rank_bonus + (net_g * 3.5) + r_pts - neg_pen
-						ranked[#ranked + 1] = rec
-					end
-					table.sort(ranked, function(a, b2) return a._score > b2._score end)
+						local norm_g = (#rec.genres > 0) and (g_sum / math.sqrt(#rec.genres)) or 0
 
-					-- Smart diversity + Movie/Series interleaving (max 2 of the same reason in any top-5 window)
-					local out = {}
-					local used_idx = {}
-					local reason_counts = {}
-					local last_sub = nil
-					while #out < 30 and #out < #ranked do
-						local pick_i = nil
-						for pass = 1, 2 do
-							for i, r in ipairs(ranked) do
-								if not used_idx[i] then
-									local rk = tostring(r.subtype) .. ":" .. tostring(r.reason or "")
-									local rc = reason_counts[rk] or 0
-									local max_rc = (#out < 5) and 2 or 4
-									local sub_ok = (pass == 2) or (r.subtype ~= last_sub) or (#out >= 10)
-									if pass == 2 or (rc < max_rc and sub_ok) then
-										pick_i = i
-										break
-									end
+						-- Match creators & cast directly inside verified catalog metadata!
+						local crs, acs = extract_meta_people(rec, 4, 5)
+						local cr_pts, why_cr = 0, nil
+						for _, cr in ipairs(crs) do
+							local entry = creator_scores[cr:lower()]
+							if entry then
+								if entry.w > 0 then
+									cr_pts = cr_pts + 22
+									if not why_cr then why_cr = "By " .. entry.name end
+								elseif entry.w < 0 then
+									cr_pts = cr_pts - 25
 								end
 							end
-							if pick_i then break end
 						end
-						if not pick_i then break end
-						used_idx[pick_i] = true
-						local x = ranked[pick_i]
-						local rk = tostring(x.subtype) .. ":" .. tostring(x.reason or "")
-						reason_counts[rk] = (reason_counts[rk] or 0) + 1
-						last_sub = x.subtype
-						x._score = nil; x._creator_hit = nil; x._rank_bonus = nil
-						out[#out + 1] = x
-					end
+						local ca_pts, why_ca = 0, nil
+						for _, ac in ipairs(acs) do
+							local entry = cast_scores[ac:lower()]
+							if entry and entry.w > 0 then
+								ca_pts = ca_pts + 10
+								if not why_ca then why_ca = "With " .. entry.name end
+							end
+						end
 
-					local payload = { updated_at = os.time(), items = out }
-					local ok, j = pcall(utils.format_json, payload)
-					if ok and j then
-						ensure_archive_dir()
-						local tmp = foryou_cache_file .. ".tmp"
-						local wf = io.open(tmp, "w")
-						if wf then wf:write(j); wf:flush(); wf:close(); safe_replace_file(tmp, foryou_cache_file) end
+						-- Synopsis keyword TF overlap (capped at +14)
+						local kw_pts = 0
+						for _, kw in ipairs(extract_desc_keywords(rec.description)) do
+							local kv = kw_scores[kw]
+							if kv then kw_pts = kw_pts + kv * 1.2 end
+						end
+						if kw_pts > 14 then kw_pts = 14 end
+						if kw_pts < -14 then kw_pts = -14 end
+
+						local qual_pts = (rec.rating - 6.0) * 3.8
+						local score = (norm_g * 3.5) + cr_pts + ca_pts + kw_pts + qual_pts - neg_pen
+
+						local reason = why_cr or why_ca
+						if not reason then
+							table.sort(matched_g, function(a, b) return a.w > b.w end)
+							if #matched_g >= 2 then
+								reason = matched_g[1].g .. " • " .. matched_g[2].g
+							elseif #matched_g == 1 then
+								reason = matched_g[1].g
+							elseif #rec.genres > 0 then
+								reason = tostring(rec.genres[1])
+							else
+								reason = "Top Rated"
+							end
+						end
+
+						ranked[#ranked + 1] = {
+							title = rec.title,
+							imdb = rec.id,
+							subtype = sub,
+							year = rec.year,
+							rating = rec.rating,
+							poster = rec.poster,
+							genres = rec.genres,
+							reason = reason,
+							_score = score,
+							_f_key = franchise_key(rec.title),
+							_p_genre = (#rec.genres > 0) and tostring(rec.genres[1]) or "",
+						}
 					end
-					foryou_busy = false
-					mp.commandv("script-message", "rmn-foryou-updated")
+					table.sort(ranked, function(a, b) return a._score > b._score end)
+
+					-- Franchise dedup + primary genre diversity pass
+					local out = {}
+					local seen_fr = {}
+					local pg_count = {}
+					for pass = 1, 2 do
+						for _, item in ipairs(ranked) do
+							if #out >= 25 then break end
+							if not item._used and not seen_fr[item._f_key] then
+								local gc = pg_count[item._p_genre] or 0
+								local cap = (#out < 5) and 2 or 6
+								if pass == 2 or gc < cap then
+									item._used = true
+									seen_fr[item._f_key] = true
+									pg_count[item._p_genre] = gc + 1
+									out[#out + 1] = {
+										title = item.title,
+										imdb = item.imdb,
+										subtype = item.subtype,
+										year = item.year,
+										rating = item.rating,
+										poster = item.poster,
+										genres = item.genres,
+										reason = item.reason,
+									}
+								end
+							end
+						end
+					end
+					cb(out)
 				end
 			end)
 		end
+	end
+
+	local function fetch_recommendations()
+		local res_series, res_movies = nil, nil
+		local function maybe_finish()
+			if not res_series or not res_movies then return end
+			local payload = { updated_at = os.time(), series = res_series, movies = res_movies }
+			local ok, j = pcall(utils.format_json, payload)
+			if ok and j then
+				ensure_archive_dir()
+				local tmp = foryou_cache_file .. ".tmp"
+				local wf = io.open(tmp, "w")
+				if wf then wf:write(j); wf:flush(); wf:close(); safe_replace_file(tmp, foryou_cache_file) end
+			end
+			foryou_busy = false
+			mp.commandv("script-message", "rmn-foryou-updated")
+		end
+		build_subtype_recs("series", function(list) res_series = list; maybe_finish() end)
+		build_subtype_recs("movie", function(list) res_movies = list; maybe_finish() end)
 	end
 
 	if #seeds == 0 then
@@ -6700,16 +6813,12 @@ mp.register_script_message("archive-build-foryou", function(mode)
 						end
 					end
 				end
-				local crs, acs = extract_meta_people(m, 2, 2)
-				for _, cr in ipairs(crs) do
-					bump_person(creator_scores, cr, sd.weight)
-					local ck = sd.subtype .. ":" .. cr:lower()
-					if not seen_cr_q[ck] then
-						seen_cr_q[ck] = true
-						top_seed_creators[#top_seed_creators + 1] = { name = cr, sub = sd.subtype, seed_title = tostring(m.name or sd.title or ""), weight = sd.weight }
-					end
-				end
+				local crs, acs = extract_meta_people(m, 3, 4)
+				for _, cr in ipairs(crs) do bump_person(creator_scores, cr, sd.weight) end
 				for _, ac in ipairs(acs) do bump_person(cast_scores, ac, sd.weight * 0.6) end
+				for _, kw in ipairs(extract_desc_keywords(m.description)) do
+					kw_scores[kw] = (kw_scores[kw] or 0) + (sd.weight * 0.4)
+				end
 			end
 			if seed_done >= #seeds then
 				fetch_recommendations()
