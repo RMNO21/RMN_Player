@@ -216,11 +216,12 @@ function WL.request_missing_cw_posters(start_idx, count)
     end
 end
 
-function WL.request_missing_recent_posters(items, count)
+function WL.request_missing_recent_posters(items, start_idx, count)
     local src = items or {}
     local missing = {}
-    local max_n = math.min(#src, count or 10)
-    for i = 1, max_n do
+    local s_i = math.max(1, start_idx or 1)
+    local max_n = math.min(#src, s_i + (count or 10) - 1)
+    for i = s_i, max_n do
         local it = src[i]
         if it and not WL.is_personal_filename(it.title) then
             local is_ser = (it.season ~= nil or it.episode ~= nil or it.subtype == "series")
@@ -389,7 +390,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.28.3"
+local app_version = "3.28.4"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1461,7 +1462,7 @@ local function load_state()
 
     local cwp = read_json(thumb_dir .. "/cw-posters.json")
     WL.cw_posters = (type(cwp) == "table") and cwp or {}
-    WL.request_missing_recent_posters(recent_items, 10)
+    WL.request_missing_recent_posters(recent_items, 1, 10)
 
     -- Build smart Continue Watching list:
     --   Series: >= 2 watched/started episodes OR currently mid-episode (> 120s & not in last 30s credits)
@@ -3243,6 +3244,7 @@ render = function(menu_type_override)
 
         local list_w = (total_rows > max_rows) and (cw - 12 * s) or cw
         local list_top = cy
+        WL.request_missing_recent_posters(recent_items, scroll_offset + 2, max_rows + 2)
 
         local used_recent_slots = 0
         for i = 1, max_rows do

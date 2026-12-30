@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.28.3",
-  "version_code": 3293,
+  "version": "3.28.4",
+  "version_code": 3294,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fixed Watchlist Continue tab posters: exact 3:4 aspect ratio (zero stretching) and allocated slots 1..8 so both rows load all posters.",
+  "changelog": "On-scroll lazy poster resolution for Home Recently Watched rows beyond item #10.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
