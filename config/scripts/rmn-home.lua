@@ -390,7 +390,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.30.0"
+local app_version = "3.30.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2890,7 +2890,7 @@ render = function(menu_type_override)
             discover_page = 0
             render()
         end, 11.0)
-        -- Visually distinct ✨ For You button separated from standard Discover tabs
+        -- Subtle theme-matched ✨ For You pill separated from standard Discover tabs
         local fy_w = 104 * s
         local fy_x = cx + cw - 242 * s - fy_w
         if fy_x < px_bar + 92 * s then fy_x = px_bar + 92 * s end
@@ -2898,10 +2898,10 @@ render = function(menu_type_override)
         local fy_act = (discover_cat == "for_you")
         local fy_hov = (hover_id == "disc_cat_for_you")
         draw_box(out, fy_x, pill_y, fy_w, pill_h,
-            fy_act and C.badge_q_fg or (fy_hov and C.badge_q_bg or C.badge_q_bg),
-            C.badge_q_fg, 5 * s, fy_act and (1.5 * s) or hair)
+            fy_act and C.accent or (fy_hov and C.btn_hover or C.accent_dim),
+            C.accent, 5 * s, hair)
         draw_text(out, fy_x + fy_w / 2, pill_y + pill_h / 2, "✨ For You", 11.5 * s,
-            fy_act and C.accent_text or C.badge_q_fg, 5, true)
+            fy_act and C.accent_text or C.accent, 5, true)
         add_hitbox("disc_cat_for_you", fy_x, pill_y, fy_w, pill_h, function()
             discover_cat = "for_you"; discover_page = 0
             mp.commandv("script-message", "archive-build-foryou")
@@ -3062,7 +3062,7 @@ render = function(menu_type_override)
                         if #rs > 16 then rs = rs:sub(1, 14) .. ".." end
                         sub_parts[#sub_parts + 1] = rs
                     end
-                    draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, is_fy and C.badge_q_fg or C.muted, 4, false)
+                    draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, is_fy and C.accent or C.muted, 4, false)
                     local in_wl = is_in_watchlist(item)
                     if is_fy then
                         local aby = cy + poster_h + 49 * s

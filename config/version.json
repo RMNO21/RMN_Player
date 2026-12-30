@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.30.0",
-  "version_code": 3310,
+  "version": "3.30.1",
+  "version_code": 3311,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Upgraded Similar to multi-signal creator/cast/multi-genre hybrid (finds spin-offs & franchise siblings); overhauled For You with watch-history & feedback loop (Mark as Watched / Pass); highlighted ✨ For You pill separately in Discover; and prevented Search Options from auto-expanding in Archive Search.",
+  "changelog": "Restyled ✨ For You pill and reason labels to use the theme's own steel-blue accent palette (accent_dim / accent) for a cohesive look in both Dark and Light themes.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
