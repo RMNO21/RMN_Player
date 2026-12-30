@@ -1,4 +1,5 @@
--- skip-intro.lua — Lightweight Netflix-style Skip Intro / Recap button (Chapters + AniList/AniSkip)
+-- skip-intro.lua — 6-tier Netflix-style Skip Intro / Recap button
+-- Sources: MKV Chapters -> TheIntroDB v2 -> SkipDB (duration-aware) -> IntroHater -> IntroDB.app -> AniList/AniSkip
 -- Zero overhead when idle, paused, disabled, or past the intro window.
 
 local mp = require("mp")
@@ -302,6 +303,84 @@ local function query_introdb_app(imdb_id, season, ep, gen, on_miss)
     end)
 end
 
+local function query_introhater(imdb_id, season, ep, gen, on_miss)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local url = string.format("https://introhater.com/api/v1/segments/%s:%d:%d",
+        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
+    }, function(ok, res)
+        if gen ~= load_gen then return end
+        local wins = {}
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+            local pok, arr = pcall(utils.parse_json, res.stdout)
+            if pok and type(arr) == "table" then
+                for _, seg in ipairs(arr) do
+                    if type(seg) == "table" then
+                        local lbl_raw = tostring(seg.label or ""):lower()
+                        local st = tonumber(seg.start) or 0
+                        local et = tonumber(seg["end"]) or nil
+                        if (lbl_raw == "intro" or lbl_raw == "recap" or lbl_raw == "opening") and st >= 0 and et and et > st + 5 then
+                            local nice = (lbl_raw == "recap") and "Skip Recap" or "Skip Intro"
+                            wins[#wins + 1] = { start_t = st, end_t = et, label = nice }
+                        end
+                    end
+                end
+            end
+        end
+        if #wins > 0 then
+            intro_windows = wins
+            recompute_max_end()
+            evaluate_position()
+        else
+            -- Tier 5: IntroDB.app
+            query_introdb_app(imdb_id, season, ep, gen, on_miss)
+        end
+    end)
+end
+
+local function query_skipdb(imdb_id, season, ep, gen, on_miss)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local dur = math.floor(mp.get_property_number("duration", 0) or 0)
+    local dur_q = (dur > 60) and ("&duration=" .. tostring(dur)) or ""
+    local url = string.format("https://api.skipdb.tv/api/segments?imdb_id=%s&season=%d&episode=%d%s",
+        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1, dur_q)
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
+    }, function(ok, res)
+        if gen ~= load_gen then return end
+        local wins = {}
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+            local pok, d = pcall(utils.parse_json, res.stdout)
+            local segs = pok and type(d) == "table" and type(d.segments) == "table" and d.segments or nil
+            if segs then
+                local function add_seg(seg, label)
+                    if type(seg) ~= "table" then return end
+                    local conf = tonumber(seg.confidence) or 0
+                    local match_ok = (seg.match == "exact") or (conf >= 0.7)
+                    local st_ms = tonumber(seg.start_ms)
+                    local et_ms = tonumber(seg.end_ms)
+                    if match_ok and st_ms and st_ms >= 0 and et_ms and et_ms > st_ms + 5000 then
+                        wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = label }
+                    end
+                end
+                add_seg(segs.recap, "Skip Recap")
+                add_seg(segs.intro, "Skip Intro")
+            end
+        end
+        if #wins > 0 then
+            intro_windows = wins
+            recompute_max_end()
+            evaluate_position()
+        else
+            -- Tier 4: IntroHater
+            query_introhater(imdb_id, season, ep, gen, on_miss)
+        end
+    end)
+end
+
 local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
     local curl_bin = is_windows() and "curl.exe" or "curl"
     local url = string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d",
@@ -345,8 +424,8 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
             recompute_max_end()
             evaluate_position()
         else
-            -- Tier 3: IntroDB.app fallback (huge coverage of classic & modern TV shows)
-            query_introdb_app(imdb_id, season, ep, gen, on_miss)
+            -- Tier 3: SkipDB (stream duration-aware) -> Tier 4: IntroHater -> Tier 5: IntroDB.app -> Tier 6: AniSkip
+            query_skipdb(imdb_id, season, ep, gen, on_miss)
         end
     end)
 end

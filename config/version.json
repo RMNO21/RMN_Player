@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.31.4",
-  "version_code": 3324,
+  "version": "3.32.0",
+  "version_code": 3330,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Skip Intro now extracts exact IMDb ID directly from stream URLs before falling back to title lookup, preventing live-action vs anime intro timestamp collisions (e.g., One Piece 2023 vs 1999).",
+  "changelog": "Upgraded Skip Intro to a 6-tier multi-database cascade: Embedded Chapters -> TheIntroDB v2 -> SkipDB (duration-aware) -> IntroHater (Intro/Recap) -> IntroDB.app -> AniList/AniSkip.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
