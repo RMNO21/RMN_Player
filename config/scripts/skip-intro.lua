@@ -448,8 +448,19 @@ local function on_file_loaded()
     local norm = title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
     if norm == "" then return end
 
+    -- Priority 1.5: Exact IMDb ID embedded in stream URL (zero ambiguity between live-action & anime!)
+    local raw_path = mp.get_property("path") or ""
+    local url_tt = raw_path:match("/(tt%d%d%d%d%d%d+)/")
+    if url_tt then
+        query_theintrodb(url_tt, season, ep, my_gen, function()
+            query_anilist_fallback(title, norm, ep, my_gen)
+        end)
+        return
+    end
+
     -- Priority 2: TheIntroDB v2 (covers live-action & animated TV series via IMDb ID)
-    -- Priority 3: AniList/AniSkip fallback (covers anime not yet in TheIntroDB)
+    -- Priority 3: IntroDB.app fallback (classic & modern TV series)
+    -- Priority 4: AniList/AniSkip fallback (covers anime not yet in TheIntroDB/IntroDB)
     resolve_imdb_and_query_theintrodb(title, norm, season, ep, my_gen, function()
         query_anilist_fallback(title, norm, ep, my_gen)
     end)
