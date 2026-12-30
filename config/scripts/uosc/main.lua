@@ -1381,7 +1381,7 @@ function create_default_menu_items()
 			hint = (cur_cache_mode == 'space_saving') and t('Space Saving') or t('Network Saving'),
 			icon = 'cached',
 			items = {
-				{title = t('Open URL / Stream Online'), hint = 'U', value = 'script-message open-url-menu'},
+				{title = t('Stream Menu'), hint = 'U', value = 'script-message open-url-menu'},
 				{title = t('Paste & Play Stream'), hint = '^V', icon = 'content_paste', value = 'script-message paste-and-play-stream'},
 				{title = t('Reconnect Stream'), hint = '^R', icon = 'refresh', value = 'script-message stream-reconnect', separator = true},
 				{

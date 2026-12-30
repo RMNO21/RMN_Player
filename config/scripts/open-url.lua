@@ -2835,12 +2835,12 @@ end
 
 local function open_url_prompt()
 	local clip = get_clipboard_text()
-	local recent_items = get_recent_history_items(8)
+	local recent_items = get_recent_history_items(5)
 
 	local palette_items = {}
 	if #recent_items > 0 then
 		table.insert(palette_items, {
-			title = "─── Recently Watched (Click to Resume) ───",
+			title = "─── Recent Streams ───",
 			align = "center",
 			muted = true,
 			selectable = false,
@@ -2850,7 +2850,7 @@ local function open_url_prompt()
 		end
 	else
 		table.insert(palette_items, {
-			title = "Type or paste link and press Enter",
+			title = "Paste or type a direct stream URL and press Enter",
 			align = "center",
 			muted = true,
 			italic = true,
@@ -2860,8 +2860,8 @@ local function open_url_prompt()
 
 	local menu_data = {
 		type = "open-url-input",
-		title = "Paste / Enter Stream URL",
-		footnote = "Paste link or click a recently watched stream to resume",
+		title = "Stream URL",
+		footnote = "Enter or Ctrl+V a direct link",
 		search_style = "palette",
 		search_debounce = "submit",
 		search_suggestion = (clip and is_web_url(clip)) and clip or "",
@@ -2879,25 +2879,23 @@ end
 local function open_url_menu()
 	local clip = get_clipboard_text()
 	local clip_is_url = clip and is_web_url(clip)
-
 	local menu_items = {}
 
-	-- Resilient Stream Reconnect Action (if reconnecting or active/interrupted stream exists)
+	-- 1. Contextual reconnect (only when playing/interrupted)
 	if auto_reconnect.active or (current_stream and current_stream.url and is_web_url(current_stream.url)) then
 		local rec_pos = (auto_reconnect.active and auto_reconnect.pos) or current_stream.pos or 0
 		local mins = math.floor(rec_pos / 60)
 		local secs = math.floor(rec_pos % 60)
-		local act_title = auto_reconnect.active and "⚡ Reconnect Stream Now" or "🔄 Reconnect / Reload Current Stream"
 		table.insert(menu_items, {
-			title = act_title,
+			title = auto_reconnect.active and "⚡ Reconnect Stream" or "↻ Reload Current Stream",
 			hint = string.format("Resume at %02d:%02d", mins, secs),
 			icon = "refresh",
 			value = "script-message stream-reconnect",
 			bold = true,
-			separator = true,
 		})
 	end
 
+	-- 2. Contextual clipboard shortcut (only when clipboard holds a URL)
 	if clip_is_url then
 		local _, clean_name = get_canonical_key(clip)
 		local preview = format_clean_title(clean_name ~= "" and clean_name or clip)
@@ -2910,91 +2908,87 @@ local function open_url_menu()
 		})
 	end
 
+	-- 3. Primary action: Paste or Enter URL
 	table.insert(menu_items, {
-		title = "🔍 Search Online Archive...",
-		value = "script-message archive-search",
-		hint = "Movies & Series (Ctrl+F)",
-		icon = "search",
-		bold = true,
-	})
-
-	table.insert(menu_items, {
-		title = "Enter Stream URL...",
+		title = "Paste or Enter Stream URL...",
 		value = "script-message open-url-prompt",
-		hint = "Paste or type web link",
-		icon = "edit",
+		hint = "Direct link or Ctrl+V",
+		icon = "link",
+		bold = not clip_is_url,
 		separator = true,
 	})
 
-	-- Recently Watched Streams (Direct 1-Click Access with Clean Formatted Titles)
+	-- 4. Recent Streams submenu (clean, never floods the main menu)
 	local recent_items = get_recent_history_items(12)
 	if #recent_items > 0 then
-		local show_count = math.min(5, #recent_items)
-		for i = 1, show_count do
-			table.insert(menu_items, recent_items[i])
+		local recent_sub = {}
+		for _, ri in ipairs(recent_items) do
+			recent_sub[#recent_sub + 1] = ri
 		end
-
-		if #recent_items > 5 then
-			table.insert(menu_items, {
-				title = "View All Recent Streams...",
-				hint = tostring(#recent_items) .. " total",
-				icon = "history",
-				items = recent_items,
-			})
-		end
-
-		table.insert(menu_items, {
+		recent_sub[#recent_sub].separator = true
+		recent_sub[#recent_sub + 1] = {
 			title = "Clear Watch History",
 			value = "script-message open-url-clear-history",
 			icon = "delete",
-			separator = true,
+		}
+		table.insert(menu_items, {
+			title = "Recent Streams",
+			hint = tostring(#recent_items),
+			icon = "history",
+			items = recent_sub,
 		})
 	end
 
-	-- Settings & Storage Section
+	-- 5. Stream Settings submenu (cache mode, autoload, clear cache)
 	local cache_mb = get_cache_size_mb()
 	local is_net_save = (stream_settings.cache_mode == "network_saving")
 	table.insert(menu_items, {
-		title = "Stream Cache Mode",
-		hint = is_net_save and "Network Saving" or "Space Saving",
-		icon = "cached",
+		title = "Stream Settings",
+		hint = (is_net_save and "Network Saving" or "Space Saving") .. " • " .. tostring(cache_mb) .. " MB",
+		icon = "tune",
 		items = {
 			{
-				title = "Network Saving (Default)",
-				hint = "Keep current episode, auto-clean watched",
-				icon = is_net_save and "check" or "data_saver_on",
-				active = is_net_save,
-				value = "script-message stream-set-cache-mode network_saving",
+				title = "Stream Cache Mode",
+				hint = is_net_save and "Network Saving" or "Space Saving",
+				icon = "cached",
+				items = {
+					{
+						title = "Network Saving (Default)",
+						hint = "Keep current episode, auto-clean watched",
+						icon = is_net_save and "check" or "data_saver_on",
+						active = is_net_save,
+						value = "script-message stream-set-cache-mode network_saving",
+					},
+					{
+						title = "Space Saving",
+						hint = "RAM only — clears disk cache",
+						icon = (not is_net_save) and "check" or "cleaning_services",
+						active = not is_net_save,
+						value = "script-message stream-set-cache-mode space_saving",
+					},
+				},
 			},
 			{
-				title = "Space Saving",
-				hint = "RAM only — clears disk cache",
-				icon = (not is_net_save) and "check" or "cleaning_services",
-				active = not is_net_save,
-				value = "script-message stream-set-cache-mode space_saving",
+				title = "Autoload Next Episodes",
+				hint = autoload_episodes and "ON" or "OFF",
+				icon = "playlist_add",
+				value = "script-message open-url-toggle-autoload",
+				active = autoload_episodes,
+				separator = true,
+			},
+			{
+				title = "Clear Stream Disk Cache",
+				hint = tostring(cache_mb) .. " MB",
+				icon = "storage",
+				value = "script-message open-url-purge-cache",
 			},
 		},
 	})
 
-	table.insert(menu_items, {
-		title = "Autoload Next Episodes",
-		hint = autoload_episodes and "Enabled" or "Disabled",
-		icon = "playlist_add",
-		value = "script-message open-url-toggle-autoload",
-		active = autoload_episodes,
-	})
-
-	table.insert(menu_items, {
-		title = "Clear Stream Disk Cache",
-		hint = tostring(cache_mb) .. " MB",
-		icon = "storage",
-		value = "script-message open-url-purge-cache",
-	})
-
 	local menu_data = {
 		type = "open-url-master",
-		title = "Stream Online",
-		footnote = "Press Ctrl+V to paste & play directly • Escape to close",
+		title = "Stream",
+		footnote = "Ctrl+V to paste & play directly",
 		items = menu_items,
 		on_paste = {"script-message", "open-url-load"},
 		keep_open = false,

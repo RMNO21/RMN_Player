@@ -246,6 +246,8 @@ local current_episodes = {}
 local f2m_last_query = ""
 local f2m_results = {}
 local f2m_series_groups = {}
+local f2m_series_by_season = {}
+local f2m_active_season = nil
 local f2m_active_title = ""
 local f2m_active_is_series = false
 local f2m_active_url = ""
@@ -1451,6 +1453,34 @@ local function build_search_items(query, extra_online)
 	local items = {}
 	local trimmed = query and query:match("^%s*(.-)%s*$") or ""
 	local use_archive = (search_source == "archive") or (search_source == "auto" and #catalog > 0)
+	local filter_label = (search_type_filter == "all" and "All" or (search_type_filter == "movie" and "Movies" or "Series"))
+	local options_sub = {
+		{
+			title = "Source: " .. search_source_label(),
+			hint = "Auto / Archive / Online",
+			icon = "tune",
+			value = "script-message archive-cycle-source",
+		},
+		{
+			title = "Filter: " .. filter_label,
+			hint = "All / Movies / Series",
+			icon = "filter_list",
+			value = "script-message archive-cycle-filter",
+			separator = true,
+		},
+		{
+			title = "Refresh Archive Index",
+			hint = (#catalog > 0) and string.format("%d Movies • %d Series (%s)", movie_count, series_count, format_age_hint()) or "Not downloaded yet",
+			icon = "refresh",
+			value = "script-message archive-refresh",
+		},
+		{
+			title = "Import Archive Sources",
+			hint = "archive-sources.json",
+			icon = "folder_open",
+			value = "script-message archive-import-sources",
+		},
+	}
 
 	if trimmed == "" then
 		local src_hint = (search_source == "online" or (search_source == "auto" and #catalog == 0))
@@ -1463,62 +1493,16 @@ local function build_search_items(query, extra_online)
 			muted = true,
 			italic = true,
 			selectable = false,
+			separator = true,
 		}
 		items[#items + 1] = {
-			title = "Source: " .. search_source_label(),
-			hint = "Auto / Archive / Online",
+			title = "Search Options",
+			hint = filter_label .. " • " .. search_source_label(),
 			icon = "tune",
-			value = "script-message archive-cycle-source",
-			separator = true,
-		}
-		items[#items + 1] = {
-			title = "✦  Featured",
-			hint = "Homepage picks",
-			icon = "auto_awesome",
-			value = "script-message archive-discover featured",
-		}
-		items[#items + 1] = {
-			title = "✦  New Movies",
-			hint = "Latest releases",
-			icon = "movie",
-			value = "script-message archive-discover movies",
-		}
-		items[#items + 1] = {
-			title = "✦  Updated Series",
-			hint = "New episodes",
-			icon = "tv",
-			value = "script-message archive-discover series",
-		}
-		items[#items + 1] = {
-			title = "★  Top Rated (IMDb)",
-			hint = "Instant offline list",
-			icon = "star",
-			value = "script-message archive-discover top",
-			separator = true,
-		}
-		items[#items + 1] = {
-			title = "Refresh Archive Index",
-			hint = (#catalog > 0) and string.format("%d Movies • %d Series (%s)", movie_count, series_count, format_age_hint()) or "Not downloaded yet",
-			icon = "refresh",
-			value = "script-message archive-refresh",
+			items = options_sub,
 		}
 		return items
 	end
-
-	-- Compact source & type toggles at the top of active search
-	items[#items + 1] = {
-		title = "Source: " .. search_source_label(),
-		hint = "click to switch",
-		icon = "tune",
-		value = "script-message archive-cycle-source",
-	}
-	items[#items + 1] = {
-		title = "Filter: " .. (search_type_filter == "all" and "All" or (search_type_filter == "movie" and "Movies" or "Series")),
-		hint = "click to switch",
-		icon = "filter_list",
-		value = "script-message archive-cycle-filter",
-		separator = true,
-	}
 
 	local ranked = {}
 	local seen = {}
@@ -1609,6 +1593,15 @@ local function build_search_items(query, extra_online)
 	for i = 1, limit do
 		items[#items + 1] = ranked[i].item
 	end
+	if #items > 0 then
+		items[#items].separator = true
+	end
+	items[#items + 1] = {
+		title = "Search Options",
+		hint = filter_label .. " • " .. search_source_label(),
+		icon = "tune",
+		items = options_sub,
+	}
 
 	return items
 end
@@ -1830,36 +1823,7 @@ local function open_movie_versions(entry_idx)
 	local slice = read_detail_slice(entry.detail_pos)
 	local links = slice and parse_movie_links(slice) or {}
 
-	local in_wl = is_in_watchlist({ title = entry.title, subtype = "movie", imdb = entry.imdb })
-	local items = {
-		{
-			title = "← Back to Search",
-			icon = "arrow_back",
-			value = "script-message archive-search",
-		},
-		{
-			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
-			icon = in_wl and "star" or "star_border",
-			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
-			separator = (not entry.imdb or entry.imdb == ""),
-		},
-	}
-	if entry.imdb and entry.imdb ~= "" then
-		items[#items + 1] = {
-			title = "ℹ Info & Plot",
-			hint = "Rating, cast, awards & synopsis",
-			icon = "info",
-			value = string.format("script-message archive-show-info movie %s %s", entry.imdb, entry.title or ""),
-		}
-		items[#items + 1] = {
-			title = "✨ Similar Movies",
-			hint = "Recommendations",
-			icon = "auto_awesome",
-			value = string.format("script-message archive-show-similar movie %s %s", entry.imdb, entry.title or ""),
-			separator = true,
-		}
-	end
-
+	local items = {}
 	if #links == 0 then
 		notify_warn("No playable links available for " .. (entry.title or "this movie"))
 		items[#items + 1] = {
@@ -1870,13 +1834,14 @@ local function open_movie_versions(entry_idx)
 	else
 		for _, l in ipairs(links) do
 			local ver = l.version or "Stream"
-			local qual = (l.quality or ""):gsub("%.", " ")
+			local qual = (l.quality or ""):gsub("%.", " "):match("^%s*(.-)%s*$") or ""
+			local label = (qual ~= "") and string.format("%s • %s", qual, ver) or ver
 			local hint_parts = {}
 			if l.size and l.size ~= "" then hint_parts[#hint_parts + 1] = l.size end
 			if l.release and l.release ~= "" then hint_parts[#hint_parts + 1] = l.release end
 
 			items[#items + 1] = {
-				title = string.format("[%s] %s", ver, qual),
+				title = label,
 				hint = table.concat(hint_parts, " • "),
 				icon = (ver == "Dubbed") and "record_voice_over" or "subtitles",
 				value = "script-message archive-play-url " .. l.file,
@@ -1884,11 +1849,32 @@ local function open_movie_versions(entry_idx)
 		end
 	end
 
+	items[#items].separator = true
+	local in_wl = is_in_watchlist({ title = entry.title, subtype = "movie", imdb = entry.imdb })
+	items[#items + 1] = {
+		title = in_wl and "★ Saved in Watchlist" or "☆ Add to Watchlist",
+		icon = in_wl and "star" or "star_border",
+		value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
+	}
+	if entry.imdb and entry.imdb ~= "" then
+		items[#items + 1] = {
+			title = "ℹ Info, Trailer & Similar",
+			hint = "Rating, plot & recommendations",
+			icon = "info",
+			value = string.format("script-message archive-show-info movie %s %s", entry.imdb, entry.title or ""),
+		}
+	end
+	items[#items + 1] = {
+		title = "← Back to Search",
+		icon = "arrow_back",
+		value = "script-message archive-search",
+	}
+
 	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
 	local menu_data = {
 		type = "online-archive-movie",
-		title = title_str .. " — Movie",
-		footnote = "Select quality to stream directly",
+		title = title_str,
+		footnote = "Select quality to stream",
 		items = items,
 		keep_open = false,
 	}
@@ -1915,36 +1901,7 @@ local function open_series_seasons(entry_idx)
 	end
 	table.sort(season_nums)
 
-	local in_wl = is_in_watchlist({ title = entry.title, subtype = "series", imdb = entry.imdb })
-	local items = {
-		{
-			title = "← Back to Search",
-			icon = "arrow_back",
-			value = "script-message archive-search",
-		},
-		{
-			title = in_wl and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
-			icon = in_wl and "star" or "star_border",
-			value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
-			separator = (not entry.imdb or entry.imdb == ""),
-		},
-	}
-	if entry.imdb and entry.imdb ~= "" then
-		items[#items + 1] = {
-			title = "ℹ Info & Plot",
-			hint = "Rating, cast, awards & synopsis",
-			icon = "info",
-			value = string.format("script-message archive-show-info series %s %s", entry.imdb, entry.title or ""),
-		}
-		items[#items + 1] = {
-			title = "✨ Similar Series",
-			hint = "Recommendations",
-			icon = "auto_awesome",
-			value = string.format("script-message archive-show-similar series %s %s", entry.imdb, entry.title or ""),
-			separator = true,
-		}
-	end
-
+	local items = {}
 	if #season_nums == 0 then
 		notify_warn("No seasons or links available for " .. (entry.title or "this series"))
 		items[#items + 1] = {
@@ -1962,17 +1919,38 @@ local function open_series_seasons(entry_idx)
 			end
 			items[#items + 1] = {
 				title = string.format("Season %d", s_num),
-				hint = string.format("%d episodes • %d qualities", max_eps, #list),
+				hint = string.format("%d eps • %d qualities", max_eps, #list),
 				icon = "folder",
 				value = string.format("script-message archive-select-season %d %d", entry_idx, s_num),
 			}
 		end
 	end
 
+	items[#items].separator = true
+	local in_wl = is_in_watchlist({ title = entry.title, subtype = "series", imdb = entry.imdb })
+	items[#items + 1] = {
+		title = in_wl and "★ Saved in Watchlist" or "☆ Add to Watchlist",
+		icon = in_wl and "star" or "star_border",
+		value = string.format("script-message archive-wl-toggle-idx %d", entry_idx),
+	}
+	if entry.imdb and entry.imdb ~= "" then
+		items[#items + 1] = {
+			title = "ℹ Info, Trailer & Similar",
+			hint = "Rating, plot & recommendations",
+			icon = "info",
+			value = string.format("script-message archive-show-info series %s %s", entry.imdb, entry.title or ""),
+		}
+	end
+	items[#items + 1] = {
+		title = "← Back to Search",
+		icon = "arrow_back",
+		value = "script-message archive-search",
+	}
+
 	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
 	local menu_data = {
 		type = "online-archive-seasons",
-		title = title_str .. " — Series",
+		title = title_str,
 		footnote = "Select a season",
 		items = items,
 		keep_open = false,
@@ -1995,14 +1973,7 @@ local function open_series_qualities(entry_idx, season_num)
 	end
 
 	local list = current_season_data[season_num] or {}
-	local items = {
-		{
-			title = "← Back to Seasons",
-			icon = "arrow_back",
-			value = string.format("script-message archive-select-item %d", entry_idx),
-			separator = true,
-		}
-	}
+	local items = {}
 
 	if #list == 0 then
 		notify_warn(string.format("No playable qualities for %s S%s", entry.title or "series", tostring(season_num)))
@@ -2015,25 +1986,33 @@ local function open_series_qualities(entry_idx, season_num)
 
 	for idx, q in ipairs(list) do
 		local ver = q.version or "Stream"
-		local qual = (q.quality or ""):gsub("%.", " ")
+		local qual = (q.quality or ""):gsub("%.", " "):match("^%s*(.-)%s*$") or ""
+		local label = (qual ~= "") and string.format("%s • %s", qual, ver) or ver
 		local eps = tonumber(q.number_of_episodes) or 0
 		local avg = format_bytes(q.avg_episode_size)
 		local hint = string.format("%d eps", eps)
 		if avg ~= "" then hint = hint .. " • ~" .. avg .. "/ep" end
 
 		items[#items + 1] = {
-			title = string.format("[%s] %s", ver, qual),
+			title = label,
 			hint = hint,
 			icon = (ver == "Dubbed") and "record_voice_over" or "subtitles",
 			value = string.format("script-message archive-fetch-episodes %d %d %s", entry_idx, season_num, q.folder),
 		}
 	end
 
+	items[#items].separator = true
+	items[#items + 1] = {
+		title = "← Back to Seasons",
+		icon = "arrow_back",
+		value = string.format("script-message archive-select-item %d", entry_idx),
+	}
+
 	local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
 	local menu_data = {
 		type = "online-archive-qualities",
 		title = string.format("%s — Season %d", title_str, season_num),
-		footnote = "Select version & quality to list episodes",
+		footnote = "Select quality",
 		items = items,
 		keep_open = false,
 	}
@@ -2198,14 +2177,7 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 		local eps = parse_episode_list_from_html(res.stdout, used_base)
 		current_episodes = eps
 
-		local items = {
-			{
-				title = string.format("← Back to Season %d Qualities", season_num),
-				icon = "arrow_back",
-				value = string.format("script-message archive-select-season %d %d", entry_idx, season_num),
-				separator = true,
-			}
-		}
+		local items = {}
 
 		if #eps == 0 then
 			notify_warn("No playable episode files found in folder for " .. (entry.title or "series"))
@@ -2218,18 +2190,24 @@ local function fetch_and_open_episodes(entry_idx, season_num, folder_url)
 			for ep_idx, ep in ipairs(eps) do
 				items[#items + 1] = {
 					title = ep.label,
-					hint = ep.filename,
 					icon = "play_arrow",
 					value = string.format("script-message archive-play-episode %d", ep_idx),
 				}
 			end
 		end
 
+		items[#items].separator = true
+		items[#items + 1] = {
+			title = string.format("← Back to Season %d Qualities", season_num),
+			icon = "arrow_back",
+			value = string.format("script-message archive-select-season %d %d", entry_idx, season_num),
+		}
+
 		local title_str = (entry.year > 0) and string.format("%s (%d)", entry.title, entry.year) or entry.title
 		local menu_data = {
 			type = "online-archive-episodes",
-			title = string.format("%s — Season %d (%d episodes)", title_str, season_num, #eps),
-			footnote = "Click an episode to stream with full season playlist",
+			title = string.format("%s — Season %d (%d eps)", title_str, season_num, #eps),
+			footnote = "Select episode to play",
 			items = items,
 			keep_open = false,
 		}
@@ -2574,32 +2552,34 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 				if qa ~= qb then return qa > qb end
 				return (a.codec or "") < (b.codec or "")
 			end)
-			local in_wl_m = is_in_watchlist({ title = item.display_title, subtype = "movie", url = item.url })
-			local items = {
-				{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search" },
-				{
-					title = in_wl_m and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
-					icon = in_wl_m and "star" or "star_border",
-					value = string.format("script-message archive-wl-toggle-f2m movie %s %s", item.url or "", item.display_title or ""),
-					separator = true,
-				},
-			}
+			local items = {}
 			for _, l in ipairs(links) do
 				local parts = { l.quality }
 				if l.codec ~= "" then parts[#parts + 1] = l.codec end
 				parts[#parts + 1] = l.audio
-				local hint_s = (l.size and l.size ~= "") and (l.size .. " • " .. l.filename) or l.filename
 				items[#items + 1] = {
 					title = table.concat(parts, " • "),
-					hint = hint_s,
+					hint = (l.size and l.size ~= "") and l.size or "Direct stream",
 					icon = "play_arrow",
 					value = "script-message archive-play-url " .. l.url,
 				}
 			end
+			if #items > 0 then items[#items].separator = true end
+			local in_wl_m = is_in_watchlist({ title = item.display_title, subtype = "movie", url = item.url })
+			items[#items + 1] = {
+				title = in_wl_m and "★ Saved in Watchlist" or "☆ Add to Watchlist",
+				icon = in_wl_m and "star" or "star_border",
+				value = string.format("script-message archive-wl-toggle-f2m movie %s %s", item.url or "", item.display_title or ""),
+			}
+			items[#items + 1] = {
+				title = "← Back to Search",
+				icon = "arrow_back",
+				value = "script-message archive-search",
+			}
 			local ok, json = pcall(utils.format_json, {
 				type = "online-archive-f2m-movie",
 				title = item.display_title,
-				footnote = "Direct stream",
+				footnote = "Select quality to stream",
 				items = items,
 				keep_open = false,
 			})
@@ -2609,16 +2589,33 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 
 		local groups = {}
 		local group_map = {}
+		local by_season = {}
+		local season_nums = {}
 		for _, l in ipairs(links) do
 			local sn = l.season or 1
 			local key = string.format("S%02d|%s|%s|%s", sn, l.quality, l.codec, l.audio)
 			if not group_map[key] then
-				local label_parts = { string.format("Season %d", sn), l.quality }
-				if l.codec ~= "" then label_parts[#label_parts + 1] = l.codec end
-				label_parts[#label_parts + 1] = l.audio
-				local g = { season = sn, label = table.concat(label_parts, " • "), eps = {}, seen_eps = {} }
+				local q_parts = { l.quality }
+				if l.codec ~= "" then q_parts[#q_parts + 1] = l.codec end
+				q_parts[#q_parts + 1] = l.audio
+				local q_label = table.concat(q_parts, " • ")
+				local g = {
+					season = sn,
+					audio = l.audio or "SUB",
+					qnum = parse_quality_num(l.quality),
+					codec = l.codec or "",
+					q_label = q_label,
+					label = string.format("Season %d • %s", sn, q_label),
+					eps = {},
+					seen_eps = {},
+				}
 				group_map[key] = g
 				groups[#groups + 1] = g
+				if not by_season[sn] then
+					by_season[sn] = {}
+					season_nums[#season_nums + 1] = sn
+				end
+				by_season[sn][#by_season[sn] + 1] = { gi = #groups, g = g }
 			end
 			local ep_key = (l.season and l.episode) and string.format("%d:%d", l.season, l.episode) or l.filename:lower()
 			if not group_map[key].seen_eps[ep_key] then
@@ -2627,39 +2624,54 @@ fetch_and_open_f2m_direct = function(subtype, url, display_title)
 				group_map[key].eps[#group_map[key].eps + 1] = {
 					label = ep_label,
 					filename = l.filename,
+					size = l.size or "",
 					url = l.url,
 				}
 			end
 		end
-		table.sort(groups, function(a, b)
-			if a.season ~= b.season then return a.season < b.season end
-			return a.label < b.label
-		end)
 		for _, g in ipairs(groups) do sort_episodes_naturally(g.eps) end
+		table.sort(season_nums)
+		for _, sn in ipairs(season_nums) do
+			table.sort(by_season[sn], function(a, b)
+				if a.g.audio ~= b.g.audio then return a.g.audio == "SUB" end
+				if a.g.qnum ~= b.g.qnum then return a.g.qnum > b.g.qnum end
+				return a.g.q_label < b.g.q_label
+			end)
+		end
 		f2m_series_groups = groups
+		f2m_series_by_season = by_season
+		f2m_active_season = nil
 
-		local in_wl_s = is_in_watchlist({ title = item.display_title, subtype = "series", url = item.url })
-		local items = {
-			{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search" },
-			{
-				title = in_wl_s and "★ Saved in Watchlist (Click to Remove)" or "☆ Add to Watchlist",
-				icon = in_wl_s and "star" or "star_border",
-				value = string.format("script-message archive-wl-toggle-f2m series %s %s", item.url or "", item.display_title or ""),
-				separator = true,
-			},
-		}
-		for gi, g in ipairs(groups) do
+		local items = {}
+		for _, sn in ipairs(season_nums) do
+			local qlist = by_season[sn]
+			local max_eps = 0
+			for _, ref in ipairs(qlist) do
+				if #ref.g.eps > max_eps then max_eps = #ref.g.eps end
+			end
 			items[#items + 1] = {
-				title = g.label,
-				hint = string.format("%d episodes", #g.eps),
+				title = string.format("Season %d", sn),
+				hint = string.format("%d eps • %d qualities", max_eps, #qlist),
 				icon = "folder",
-				value = string.format("script-message archive-f2m-group %d", gi),
+				value = string.format("script-message archive-f2m-season %d", sn),
 			}
 		end
+		if #items > 0 then items[#items].separator = true end
+		local in_wl_s = is_in_watchlist({ title = item.display_title, subtype = "series", url = item.url })
+		items[#items + 1] = {
+			title = in_wl_s and "★ Saved in Watchlist" or "☆ Add to Watchlist",
+			icon = in_wl_s and "star" or "star_border",
+			value = string.format("script-message archive-wl-toggle-f2m series %s %s", item.url or "", item.display_title or ""),
+		}
+		items[#items + 1] = {
+			title = "← Back to Search",
+			icon = "arrow_back",
+			value = "script-message archive-search",
+		}
 		local ok, json = pcall(utils.format_json, {
 			type = "online-archive-f2m-seasons",
 			title = item.display_title,
-			footnote = "Choose season & quality",
+			footnote = "Select a season",
 			items = items,
 			keep_open = false,
 		})
@@ -2870,26 +2882,68 @@ mp.register_script_message("archive-f2m-select", function(idx_str)
 	fetch_and_open_f2m_item(idx)
 end)
 
+mp.register_script_message("archive-f2m-season", function(s_str)
+	local sn = tonumber(s_str)
+	local qlist = sn and f2m_series_by_season[sn]
+	if not qlist or #qlist == 0 then return end
+	f2m_active_season = sn
+	local items = {}
+	for _, ref in ipairs(qlist) do
+		items[#items + 1] = {
+			title = ref.g.q_label or ref.g.label,
+			hint = string.format("%d eps", #ref.g.eps),
+			icon = (ref.g.audio == "DUB") and "record_voice_over" or "subtitles",
+			value = string.format("script-message archive-f2m-group %d", ref.gi),
+		}
+	end
+	items[#items].separator = true
+	items[#items + 1] = {
+		title = "← Back to Seasons",
+		icon = "arrow_back",
+		value = string.format("script-message archive-open-f2m-url series %s %s", f2m_active_url or "", f2m_active_title or ""),
+	}
+	local ok, json = pcall(utils.format_json, {
+		type = "online-archive-f2m-qualities",
+		title = string.format("%s — Season %d", f2m_active_title, sn),
+		footnote = "Select quality",
+		items = items,
+		keep_open = false,
+	})
+	if ok and json then mp.commandv("script-message-to", "uosc", "open-menu", json) end
+end)
+
 mp.register_script_message("archive-f2m-group", function(gi_str)
 	local gi = tonumber(gi_str)
 	local g = gi and f2m_series_groups[gi]
 	if not g then return end
 	current_episodes = g.eps
-	local items = {
-		{ title = "← Back to Search", icon = "arrow_back", value = "script-message archive-search", separator = true }
-	}
+	local items = {}
 	for ep_idx, ep in ipairs(g.eps) do
 		items[#items + 1] = {
 			title = ep.label,
-			hint = ep.filename,
+			hint = (ep.size and ep.size ~= "") and ep.size or nil,
 			icon = "play_arrow",
 			value = string.format("script-message archive-play-episode %d", ep_idx),
 		}
 	end
+	if #items > 0 then items[#items].separator = true end
+	if g.season and f2m_series_by_season[g.season] then
+		items[#items + 1] = {
+			title = string.format("← Back to Season %d Qualities", g.season),
+			icon = "arrow_back",
+			value = string.format("script-message archive-f2m-season %d", g.season),
+		}
+	else
+		items[#items + 1] = {
+			title = "← Back to Search",
+			icon = "arrow_back",
+			value = "script-message archive-search",
+		}
+	end
 	local ok, json = pcall(utils.format_json, {
 		type = "online-archive-f2m-episodes",
-		title = f2m_active_title .. " — " .. g.label,
-		footnote = "Click an episode to stream with full season playlist",
+		title = string.format("%s — Season %d (%d eps)", f2m_active_title, g.season or 1, #g.eps),
+		footnote = "Select episode to play",
 		items = items,
 		keep_open = false,
 	})

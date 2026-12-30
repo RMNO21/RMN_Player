@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.28.4",
-  "version_code": 3294,
+  "version": "3.29.0",
+  "version_code": 3300,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "On-scroll lazy poster resolution for Home Recently Watched rows beyond item #10.",
+  "changelog": "Major UI/UX cleanup of Archive and Stream menus: Spotlight-style Archive search with results first and Search Options submenu at the bottom; primary-action-first Movie/Season/Quality/Episode menus with clean labels; unified 3-level F2M Series hierarchy (Season -> Quality -> Episodes); crisp 3-5 item Stream menu sheet; and direct URL prompt on Home quick-action button.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

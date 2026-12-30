@@ -390,7 +390,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.28.4"
+local app_version = "3.29.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -3227,7 +3227,7 @@ render = function(menu_type_override)
             mp.commandv("script-binding", "uosc/open-file")
         end, 12.5)
         draw_button(out, s, "qa_url", cx + cw - 120 * s, cy + 11 * s, 104 * s, 34 * s, "☁  URL", false, function()
-            mp.commandv("script-message", "open-url-menu")
+            mp.commandv("script-message", "open-url-prompt")
         end, 12.5)
     end
     cy = cy + bar_h + 26 * s
