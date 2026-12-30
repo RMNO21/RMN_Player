@@ -19,6 +19,7 @@ end
 local config_dir = get_config_dir()
 local settings_file = config_dir .. "/skip-intro-settings.json"
 local cache_file = config_dir .. "/archive_cache/aniskip-cache.json"
+local imdb_cache_file = config_dir .. "/archive_cache/imdb-id-cache.json"
 local enabled = true
 local intro_windows = {} -- { { start_t = num, end_t = num, label = "Skip Intro" }, ... }
 local max_intro_end = 0
@@ -27,7 +28,14 @@ local key_bound = false
 local check_timer = nil
 local overlay = mp.create_osd_overlay("ass-events")
 local mal_cache = nil
+local imdb_cache = nil
 local load_gen = 0
+
+local function url_encode(s)
+    return (tostring(s or ""):gsub("([^%w%-_%.~])", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
+end
 
 local function load_settings()
     local f = io.open(settings_file, "r")
@@ -65,6 +73,26 @@ local function save_mal_cache()
     local tmp = cache_file .. ".tmp"
     local f = io.open(tmp, "w")
     if f then f:write(s); f:close(); os.rename(tmp, cache_file) end
+end
+
+local function load_imdb_cache()
+    if imdb_cache ~= nil then return imdb_cache end
+    imdb_cache = {}
+    local f = io.open(imdb_cache_file, "r")
+    if f then
+        local raw = f:read("*a"); f:close()
+        local ok, d = pcall(utils.parse_json, raw or "")
+        if ok and type(d) == "table" then imdb_cache = d end
+    end
+    return imdb_cache
+end
+
+local function save_imdb_cache()
+    local ok, s = pcall(utils.format_json, imdb_cache or {})
+    if not ok or not s then return end
+    local tmp = imdb_cache_file .. ".tmp"
+    local f = io.open(tmp, "w")
+    if f then f:write(s); f:close(); os.rename(tmp, imdb_cache_file) end
 end
 
 local function sync_user_data()
@@ -173,7 +201,7 @@ local function parse_chapter_intros()
         local start_t = tonumber(ch.time) or 0
         local next_ch = chapters[i + 1]
         local end_t = next_ch and tonumber(next_ch.time) or dur
-        if end_t > start_t + 5 and end_t <= start_t + 240 and start_t < 600 then
+        if end_t > start_t + 5 and end_t <= start_t + 240 and start_t < 900 then
             if title:find("^intro") or title:find("^opening") or title:match("^op[%s%d%-:]") or title == "op" or title:find("オープニング") then
                 found[#found + 1] = { start_t = start_t, end_t = end_t, label = "Skip Intro" }
             elseif title:find("^recap") or title:find("^previously on") then
@@ -201,14 +229,17 @@ local function extract_title_and_ep()
         local e_only = fsrc:match("[%s%-][eE][pP]?%s*(%d+)%f[%D]")
         if e_only then sn = "1"; en = e_only end
     end
-    if not en then return nil, nil end
-    local clean = fsrc
+    if not en then return nil, nil, nil end
+    local clean_src = fsrc:match("[sS]%d+[%s%-]*[eE][pP]?%d+") and fsrc or src
+    local clean = clean_src
         :gsub("%s*[sS]%d+[%s%-]*[eE][pP]?%d+.*$", "")
         :gsub("%s*%-?%s*[eE][pP]?%s*%d+.*$", "")
         :gsub("%s*%b()", "")
+        :gsub("—", " "):gsub("–", " ")
+        :gsub("%s*%-+%s*$", "")
         :gsub("^%s+", ""):gsub("%s+$", "")
-    if clean == "" then return nil, nil end
-    return clean, tonumber(en)
+    if clean == "" then return nil, nil, nil end
+    return clean, tonumber(sn) or 1, tonumber(en)
 end
 
 local function query_aniskip(mal_id, ep, gen)
@@ -241,22 +272,96 @@ local function query_aniskip(mal_id, ep, gen)
     end)
 end
 
-local function on_file_loaded()
-    load_gen = load_gen + 1
-    local my_gen = load_gen
-    hide_prompt()
-    intro_windows = {}
-    max_intro_end = 0
-    if check_timer then check_timer:stop() end
-    if not enabled then return end
+local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local url = string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d",
+        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
+    }, function(ok, res)
+        if gen ~= load_gen then return end
+        local wins = {}
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+            local pok, d = pcall(utils.parse_json, res.stdout)
+            if pok and type(d) == "table" then
+                if type(d.intro) == "table" then
+                    for _, seg in ipairs(d.intro) do
+                        local st_ms = type(seg) == "table" and tonumber(seg.start_ms) or nil
+                        local et_ms = type(seg) == "table" and tonumber(seg.end_ms) or nil
+                        if st_ms and et_ms and et_ms > st_ms + 5000 then
+                            wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = "Skip Intro" }
+                        end
+                    end
+                end
+                if type(d.recap) == "table" then
+                    for _, seg in ipairs(d.recap) do
+                        local st_ms = type(seg) == "table" and tonumber(seg.start_ms) or nil
+                        local et_ms = type(seg) == "table" and tonumber(seg.end_ms) or nil
+                        if st_ms and et_ms and et_ms > st_ms + 5000 then
+                            wins[#wins + 1] = { start_t = st_ms / 1000.0, end_t = et_ms / 1000.0, label = "Skip Recap" }
+                        end
+                    end
+                end
+            end
+        end
+        if #wins > 0 then
+            intro_windows = wins
+            recompute_max_end()
+            evaluate_position()
+        elseif on_miss then
+            on_miss()
+        end
+    end)
+end
 
-    if parse_chapter_intros() then return end
+local function resolve_imdb_and_query_theintrodb(title, norm, season, ep, gen, on_miss)
+    local icache = load_imdb_cache()
+    if icache[norm] ~= nil then
+        local cached_id = tostring(icache[norm] or "")
+        if cached_id:match("^tt%d+$") then
+            query_theintrodb(cached_id, season, ep, gen, on_miss)
+        elseif on_miss then
+            on_miss()
+        end
+        return
+    end
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local url = "https://v3.sg.media-imdb.com/suggestion/x/" .. url_encode(title) .. ".json"
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "Mozilla/5.0", url },
+    }, function(ok, res)
+        if gen ~= load_gen then return end
+        local found_id = ""
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+            local pok, d = pcall(utils.parse_json, res.stdout)
+            if pok and type(d) == "table" and type(d.d) == "table" then
+                local first_tt = nil
+                for _, item in ipairs(d.d) do
+                    if type(item) == "table" and type(item.id) == "string" and item.id:match("^tt%d+$") then
+                        local qid = tostring(item.qid or "")
+                        if qid == "tvSeries" or qid == "tvMiniSeries" then
+                            found_id = item.id
+                            break
+                        end
+                        if not first_tt then first_tt = item.id end
+                    end
+                end
+                if found_id == "" and first_tt then found_id = first_tt end
+            end
+        end
+        icache[norm] = found_id
+        save_imdb_cache()
+        if found_id:match("^tt%d+$") then
+            query_theintrodb(found_id, season, ep, gen, on_miss)
+        elseif on_miss then
+            on_miss()
+        end
+    end)
+end
 
-    local title, ep = extract_title_and_ep()
-    if not title or not ep or ep < 1 then return end
-    local norm = title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
-    if norm == "" then return end
-
+local function query_anilist_fallback(title, norm, ep, my_gen)
     local cache = load_mal_cache()
     if cache[norm] ~= nil then
         local mid = tonumber(cache[norm]) or 0
@@ -288,6 +393,29 @@ local function on_file_loaded()
         cache[norm] = mal_id
         save_mal_cache()
         if mal_id > 0 then query_aniskip(mal_id, ep, my_gen) end
+    end)
+end
+
+local function on_file_loaded()
+    load_gen = load_gen + 1
+    local my_gen = load_gen
+    hide_prompt()
+    intro_windows = {}
+    max_intro_end = 0
+    if check_timer then check_timer:stop() end
+    if not enabled then return end
+
+    if parse_chapter_intros() then return end
+
+    local title, season, ep = extract_title_and_ep()
+    if not title or not ep or ep < 1 then return end
+    local norm = title:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
+    if norm == "" then return end
+
+    -- Priority 2: TheIntroDB v2 (covers live-action & animated TV series via IMDb ID)
+    -- Priority 3: AniList/AniSkip fallback (covers anime not yet in TheIntroDB)
+    resolve_imdb_and_query_theintrodb(title, norm, season, ep, my_gen, function()
+        query_anilist_fallback(title, norm, ep, my_gen)
     end)
 end
 

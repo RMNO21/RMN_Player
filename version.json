@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.28.0",
-  "version_code": 3290,
-  "release_date": "2026-12-30",
+  "version": "3.28.1",
+  "version_code": 3291,
+  "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Major upgrade: Watch Together ephemeral rooms + symmetric friend channel sync + New Code button; Skip Intro prompt (Chapters + AniList/AniSkip); Watch Trailer (yt-dlp/browser); Try Another Online Subtitle; F2M file size hints; Continue Watching Season N+1 action; and redesigned native Info Modal card with quick 'i' buttons on Discover & Watchlist.",
+  "changelog": "Added TheIntroDB v2 Skip Intro for live-action & animated TV series; fixed repeated Try Another Online Subtitle rolling; renamed Info Modal trailer button to 'Trailer on YouTube'; added Season N+1 action on Home Hero & Recently Watched; and added crisp 3:4 mini-posters to Home Recently Watched rows.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

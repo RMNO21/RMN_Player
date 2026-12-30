@@ -96,7 +96,8 @@ local logo_png = config_dir .. "/rmn-icon.png"
 local logo_bgra = thumb_dir .. "/logo_icon.bgra"
 local THUMB_OVERLAY_ID = 50
 local LOGO_OVERLAY_ID = 51
-local POSTER_OVERLAY_BASE = 52 -- IDs 52..56 for up to 5 visible Discover poster cards
+local POSTER_OVERLAY_BASE = 52 -- IDs 52..69 (slots 1..5 Discover/WL, 6..9 CW, 10 Info Modal, 11..18 Home Recent)
+local MAX_POSTER_SLOTS = 18
 local POSTER_BUF_W = 180       -- 3:4 portrait, ~172 KB each, GPU-scaled via overlay-add dw/dh
 local POSTER_BUF_H = 240
 local MAX_CACHED_POSTERS = 60  -- ~10 MB max total; covers all Discover pages smoothly
@@ -211,6 +212,34 @@ function WL.request_missing_cw_posters(start_idx, count)
         local ok_cw, j_cw = pcall(utils.format_json, missing)
         if ok_cw and j_cw then
             mp.commandv("script-message", "rmn-resolve-cw-posters", j_cw)
+        end
+    end
+end
+
+function WL.request_missing_recent_posters(items, count)
+    local src = items or {}
+    local missing = {}
+    local max_n = math.min(#src, count or 10)
+    for i = 1, max_n do
+        local it = src[i]
+        if it and not WL.is_personal_filename(it.title) then
+            local is_ser = (it.season ~= nil or it.episode ~= nil or it.subtype == "series")
+            local p = WL.resolve_poster(it.title, is_ser, it.imdb)
+            if not p or p == "" then
+                local sub = is_ser and "series" or "movie"
+                local ckey = sub .. ":" .. WL.norm_title(it.title)
+                local cached = type(WL.cw_posters) == "table" and WL.cw_posters[ckey] or nil
+                if (not cached or cached == "") and not WL.cw_requested[ckey] then
+                    WL.cw_requested[ckey] = true
+                    missing[#missing + 1] = { title = it.title, subtype = sub }
+                end
+            end
+        end
+    end
+    if #missing > 0 then
+        local ok_rp, j_rp = pcall(utils.format_json, missing)
+        if ok_rp and j_rp then
+            mp.commandv("script-message", "rmn-resolve-cw-posters", j_rp)
         end
     end
 end
@@ -360,7 +389,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.28.0"
+local app_version = "3.28.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -431,7 +460,7 @@ local function remove_poster_slot(slot_idx)
 end
 
 local function remove_all_poster_overlays()
-    for slot_idx = 1, 10 do
+    for slot_idx = 1, MAX_POSTER_SLOTS do
         poster_slots[slot_idx] = nil
         remove_poster_slot(slot_idx)
     end
@@ -477,7 +506,7 @@ local function prune_poster_cache(force)
     if not files then return end
     local now = os.time()
     local pinned = {}
-    for slot_idx = 1, 10 do
+    for slot_idx = 1, MAX_POSTER_SLOTS do
         local st = poster_slots[slot_idx]
         if st and st.key then pinned[st.key] = true end
     end
@@ -521,11 +550,21 @@ end
 local function apply_poster_overlay(slot_idx)
     local st = poster_slots[slot_idx]
     local oid = POSTER_OVERLAY_BASE + slot_idx - 1
-    if not active or (slot_idx ~= 10 and active_tab ~= "discover" and active_tab ~= "watchlist") or not st or not st.bgra then
+    if not active or not st or not st.bgra then
         remove_poster_slot(slot_idx)
         return false
     end
-    if active_tab == "discover" and slot_idx > 5 and slot_idx ~= 10 then
+    local allowed = false
+    if WL.info_modal then
+        allowed = (slot_idx == 10)
+    elseif active_tab == "home" then
+        allowed = (slot_idx >= 11 and slot_idx <= MAX_POSTER_SLOTS)
+    elseif active_tab == "discover" then
+        allowed = (slot_idx >= 1 and slot_idx <= 5)
+    elseif active_tab == "watchlist" then
+        allowed = (slot_idx >= 1 and slot_idx <= 9)
+    end
+    if not allowed then
         remove_poster_slot(slot_idx)
         return false
     end
@@ -560,8 +599,8 @@ local pump_poster_queue
 local function on_poster_ready(key)
     poster_last_used[key] = os.time()
     prune_poster_cache(false)
-    if not active or (not WL.info_modal and active_tab ~= "discover" and active_tab ~= "watchlist") then return end
-    for slot_idx = 1, 10 do
+    if not active or (not WL.info_modal and active_tab ~= "home" and active_tab ~= "discover" and active_tab ~= "watchlist") then return end
+    for slot_idx = 1, MAX_POSTER_SLOTS do
         local st = poster_slots[slot_idx]
         if st and st.key == key then
             apply_poster_overlay(slot_idx)
@@ -723,8 +762,8 @@ $dst.UnlockBits($data); $dst.Dispose()
 end
 
 pump_poster_queue = function()
-    if not active or (not WL.info_modal and active_tab ~= "discover" and active_tab ~= "watchlist") then
-        -- Drop queued prefetch/visible jobs when leaving Discover/Watchlist or starting playback
+    if not active or (not WL.info_modal and active_tab ~= "home" and active_tab ~= "discover" and active_tab ~= "watchlist") then
+        -- Drop queued prefetch/visible jobs when leaving poster tabs or starting playback
         for i = #poster_queue, 1, -1 do
             local q = poster_queue[i]
             poster_inflight[q.key] = nil
@@ -1363,31 +1402,32 @@ local function load_state()
 
     table.sort(list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
 
-    -- Resolve smart Next Episode for Hero card from saved season_playlists.json
-    local hero = list[1]
-    if hero and hero.completed and hero.source == "stream" and hero.url then
-        local sp = read_json(config_dir .. "/archive_cache/season_playlists.json")
-        if sp and type(sp._map) == "table" and type(sp._groups) == "table" then
-            local target_k = hero.url:gsub("[?#].*$", ""):lower()
-            local gkey = sp._map[target_k]
-            local grp = gkey and sp._groups[gkey]
-            if type(grp) == "table" then
-                for i, u in ipairs(grp) do
-                    if tostring(u):gsub("[?#].*$", ""):lower() == target_k then
-                        hero.season_pos = i
-                        hero.season_total = #grp
-                        if grp[i + 1] then
-                            hero.next_url = grp[i + 1]
-                            local ns, ne
-                            if has_rmn_common and rmn_common.extract_ep_nums then
-                                ns, ne = rmn_common.extract_ep_nums(hero.next_url)
-                            else
-                                local s_str, e_str = hero.next_url:match("[sS](%d+)[eE][pP]?(%d+)")
-                                ns, ne = tonumber(s_str), tonumber(e_str)
+    -- Resolve smart Next Episode from saved season_playlists.json for ALL completed series in recent list
+    local sp_global = read_json(config_dir .. "/archive_cache/season_playlists.json")
+    if sp_global and type(sp_global._map) == "table" and type(sp_global._groups) == "table" then
+        for _, r_it in ipairs(list) do
+            if r_it and r_it.completed and r_it.source == "stream" and r_it.url then
+                local target_k = r_it.url:gsub("[?#].*$", ""):lower()
+                local gkey = sp_global._map[target_k]
+                local grp = gkey and sp_global._groups[gkey]
+                if type(grp) == "table" then
+                    for i, u in ipairs(grp) do
+                        if tostring(u):gsub("[?#].*$", ""):lower() == target_k then
+                            r_it.season_pos = i
+                            r_it.season_total = #grp
+                            if grp[i + 1] then
+                                r_it.next_url = grp[i + 1]
+                                local ns, ne
+                                if has_rmn_common and rmn_common.extract_ep_nums then
+                                    ns, ne = rmn_common.extract_ep_nums(r_it.next_url)
+                                else
+                                    local s_str, e_str = r_it.next_url:match("[sS](%d+)[eE][pP]?(%d+)")
+                                    ns, ne = tonumber(s_str), tonumber(e_str)
+                                end
+                                r_it.next_badge = (ns and ne) and string.format("S%02dE%02d", ns, ne) or "Next"
                             end
-                            hero.next_badge = (ns and ne) and string.format("S%02dE%02d", ns, ne) or "Next"
+                            break
                         end
-                        break
                     end
                 end
             end
@@ -1421,6 +1461,7 @@ local function load_state()
 
     local cwp = read_json(thumb_dir .. "/cw-posters.json")
     WL.cw_posters = (type(cwp) == "table") and cwp or {}
+    WL.request_missing_recent_posters(recent_items, 10)
 
     -- Build smart Continue Watching list:
     --   Series: >= 2 watched/started episodes OR currently mid-episode (> 120s & not in last 30s credits)
@@ -1825,9 +1866,11 @@ render = function(menu_type_override)
         local m = WL.info_modal
         remove_thumb_overlay()
         remove_logo_overlay()
-        for slot_i = 1, 9 do
-            poster_slots[slot_i] = nil
-            remove_poster_slot(slot_i)
+        for slot_i = 1, MAX_POSTER_SLOTS do
+            if slot_i ~= 10 then
+                poster_slots[slot_i] = nil
+                remove_poster_slot(slot_i)
+            end
         end
         draw_box(out, 0, 0, ww, wh, C.bg, nil, 0)
         add_hitbox("info_scrim", 0, 0, ww, wh, function()
@@ -1925,7 +1968,7 @@ render = function(menu_type_override)
         local btn_y = my + mh - 56 * s
         draw_box(out, rx, btn_y - 14 * s, rw, hair, C.border, nil, 0)
         local bx = rx
-        draw_button(out, s, "info_play", bx, btn_y, 126 * s, 36 * s, "▶  Streams", true, function()
+        draw_button(out, s, "info_play", bx, btn_y, 104 * s, 36 * s, "▶  Streams", true, function()
             local mm = WL.info_modal
             WL.info_modal = nil
             remove_poster_slot(10)
@@ -1933,20 +1976,20 @@ render = function(menu_type_override)
             if mm and mm.imdb then
                 mp.commandv("script-message", "archive-open-imdb-item", mm.imdb, mm.subtype or "movie", tostring(mm.year or 0), mm.title or "")
             end
-        end, 12)
-        bx = bx + 134 * s
+        end, 11)
+        bx = bx + 112 * s
         if m.trailer_id and m.trailer_id ~= "" then
-            draw_button(out, s, "info_trailer", bx, btn_y, 108 * s, 36 * s, "▶  Trailer", false, function()
+            draw_button(out, s, "info_trailer", bx, btn_y, 162 * s, 36 * s, "▶  Trailer on YouTube", false, function()
                 mp.commandv("script-message", "archive-play-trailer", m.trailer_id, m.title or "")
-            end, 11.5)
-            bx = bx + 116 * s
+            end, 11)
+            bx = bx + 170 * s
         end
         local in_wl_m = WL.is_in(m)
-        draw_button(out, s, "info_wl", bx, btn_y, 108 * s, 36 * s, in_wl_m and "★  Saved" or "☆  Watchlist", false, function()
+        draw_button(out, s, "info_wl", bx, btn_y, 100 * s, 36 * s, in_wl_m and "★  Saved" or "☆  Watchlist", false, function()
             WL.toggle(m)
-        end, 11.5)
-        bx = bx + 116 * s
-        draw_button(out, s, "info_sim", bx, btn_y, 96 * s, 36 * s, "✨ Similar", false, function()
+        end, 11)
+        bx = bx + 108 * s
+        draw_button(out, s, "info_sim", bx, btn_y, 88 * s, 36 * s, "✨ Similar", false, function()
             local mm = WL.info_modal
             WL.info_modal = nil
             remove_poster_slot(10)
@@ -1954,7 +1997,7 @@ render = function(menu_type_override)
             if mm and mm.imdb then
                 mp.commandv("script-message", "archive-show-similar", mm.subtype or "movie", mm.imdb, mm.title or "")
             end
-        end, 11.5)
+        end, 11)
 
         overlay.data = table.concat(out, "\n")
         overlay:update()
@@ -2798,7 +2841,7 @@ render = function(menu_type_override)
         end
 
         -- Remove any unused poster overlay slots cleanly
-        for slot_i = 1, 9 do
+        for slot_i = 1, MAX_POSTER_SLOTS do
             if not used_slots[slot_i] then
                 poster_slots[slot_i] = nil
                 remove_poster_slot(slot_i)
@@ -2812,7 +2855,7 @@ render = function(menu_type_override)
 
     if active_tab == "discover" then
         remove_thumb_overlay()
-        for s_i = 6, 9 do
+        for s_i = 6, MAX_POSTER_SLOTS do
             poster_slots[s_i] = nil
             remove_poster_slot(s_i)
         end
@@ -3056,7 +3099,11 @@ render = function(menu_type_override)
         return
     end
 
-    remove_all_poster_overlays()
+    -- Clear non-Home poster slots (1..10) without flickering Home Recent row slots (11..18)
+    for slot_i = 1, 10 do
+        poster_slots[slot_i] = nil
+        remove_poster_slot(slot_i)
+    end
 
     -- Featured 2-Column Hero Card (zero verbose text)
     local hero = recent_items[1]
@@ -3125,6 +3172,23 @@ render = function(menu_type_override)
             draw_button(out, s, "hero_archive", rx + 228 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
                 mp.commandv("script-message", "archive-search")
             end, 13)
+        elseif hero.completed and hero_is_series and hero.season then
+            local h_next_s = (tonumber(hero.season) or 1) + 1
+            draw_button(out, s, "hero_next_s", rx, cy + 138 * s, 148 * s, 40 * s,
+                "▶  Season " .. tostring(h_next_s), true, function()
+                    set_notice("info", "⟳ Finding Season " .. tostring(h_next_s) .. " of " .. tostring(hero.title or "") .. "...", 12)
+                    mp.commandv("script-message", "online-archive-open-season-for", tostring(hero.url or ""), tostring(h_next_s), tostring(hero.title or ""))
+                end, 13)
+            draw_icon_btn(out, s, "hero_replay", rx + 156 * s, cy + 138 * s, 40 * s, 40 * s, "↻", C.btn_hover, function()
+                play_item(hero)
+            end)
+            draw_button(out, s, "hero_archive", rx + 204 * s, cy + 138 * s, 122 * s, 40 * s, "⌕  Archive", false, function()
+                mp.commandv("script-message", "archive-search")
+            end, 13)
+            local hero_in_wl = WL.is_in(hero)
+            draw_icon_btn(out, s, "hero_wl", rx + 334 * s, cy + 138 * s, 40 * s, 40 * s, hero_in_wl and "★" or "☆", C.btn_hover, function()
+                WL.toggle(hero)
+            end)
         else
             draw_button(out, s, "hero_play", rx, cy + 138 * s, 146 * s, 40 * s,
                 hero.completed and "↻  Replay" or "▶  Resume", true, function()
@@ -3178,6 +3242,7 @@ render = function(menu_type_override)
         local list_w = (total_rows > max_rows) and (cw - 12 * s) or cw
         local list_top = cy
 
+        local used_recent_slots = 0
         for i = 1, max_rows do
             local data_idx = scroll_offset + i
             local it = recent_items[data_idx + 1]
@@ -3187,34 +3252,68 @@ render = function(menu_type_override)
             local is_sel = (selected_row == data_idx)
             draw_box(out, cx, cy, list_w, row_h, is_h and C.btn or C.card, (is_h or is_sel) and C.accent or C.border, 4 * s, hair)
 
-            local pill_bg = (it.source == "stream") and C.accent_dim or C.btn
-            local pill_fg = (it.source == "stream") and C.accent or C.muted
-            draw_box(out, cx + 14 * s, cy + 14 * s, 30 * s, 28 * s, pill_bg, nil, 3 * s)
-            draw_text(out, cx + 29 * s, cy + 28 * s, it.tag, 13 * s, pill_fg, 5, false)
-
             local r_is_ser = (it.season ~= nil or it.episode ~= nil)
             local r_comp = it.completed or (has_rmn_common and rmn_common.is_media_completed and rmn_common.is_media_completed(it.pos, it.dur, r_is_ser))
             local r_rem = WL.fmt_remaining(it.pos, it.dur, r_is_ser)
             local t_str = r_comp and "✓"
                 or (it.dur > 0 and string.format("%s (%s)", fmt_time(it.pos), r_rem) or fmt_time(it.pos))
 
-            draw_text(out, cx + 58 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
-            draw_text(out, cx + 58 * s, cy + 39 * s, it.has_new_ep and (it.badge .. "  •  NEW EP") or it.badge, 11 * s, it.has_new_ep and C.accent or C.muted, 4, it.has_new_ep == true)
-            draw_text(out, cx + list_w - 152 * s, cy + 28 * s, t_str, 12 * s, r_comp and C.success or C.muted, 6, false)
+            -- Crisp 3:4 mini-poster frame (33x44 = exact 0.75 aspect ratio, zero distortion)
+            draw_box(out, cx + 12 * s, cy + 6 * s, 33 * s, 44 * s, C.poster, C.border, 3 * s, hair)
+            draw_text(out, cx + 28.5 * s, cy + 28 * s, it.tag, 12 * s, (it.source == "stream") and C.accent or C.muted, 5, false)
+            if i <= 8 then
+                used_recent_slots = i
+                local r_poster = WL.resolve_poster(it.title, r_is_ser, it.imdb)
+                if r_poster and r_poster ~= "" then
+                    request_poster_slot(10 + i, r_poster, cx + 13 * s, cy + 7 * s, 31 * s, 42 * s)
+                else
+                    poster_slots[10 + i] = nil
+                    remove_poster_slot(10 + i)
+                end
+            end
+
+            draw_text(out, cx + 56 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
+            draw_text(out, cx + 56 * s, cy + 39 * s, it.has_new_ep and (it.badge .. "  •  NEW EP") or it.badge, 11 * s, it.has_new_ep and C.accent or C.muted, 4, it.has_new_ep == true)
+
+            local r_next_s = (r_is_ser and r_comp and not it.next_url and it.season) and ((tonumber(it.season) or 1) + 1) or nil
+            local r_has_next = (r_is_ser and r_comp and (it.next_url ~= nil or r_next_s ~= nil))
+            local btn_w = r_has_next and (58 * s) or (40 * s)
+            local btn_x = cx + list_w - btn_w - 14 * s
+            local rm_x = btn_x - 42 * s
+            local wl_x = rm_x - 42 * s
+            local t_x = wl_x - 14 * s
+
+            draw_text(out, t_x, cy + 28 * s, t_str, 12 * s, r_comp and C.success or C.muted, 6, false)
             local r_in_wl = WL.is_in(it)
-            draw_icon_btn(out, s, rid .. "_wl", cx + list_w - 138 * s, cy + 11 * s, 34 * s, 34 * s, r_in_wl and "★" or "☆", C.btn_hover, function()
+            draw_icon_btn(out, s, rid .. "_wl", wl_x, cy + 11 * s, 34 * s, 34 * s, r_in_wl and "★" or "☆", C.btn_hover, function()
                 WL.toggle(it)
             end)
-            draw_icon_btn(out, s, rid .. "_rm", cx + list_w - 96 * s, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
+            draw_icon_btn(out, s, rid .. "_rm", rm_x, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
                 remove_history_item(it)
             end)
-            draw_button(out, s, rid .. "_btn", cx + list_w - 54 * s, cy + 11 * s, 40 * s, 34 * s,
-                r_comp and "↻" or "▶", false, function()
-                    play_item(it)
-                end, 12.5)
-            add_hitbox(rid, cx, cy, list_w - 144 * s, row_h, function() play_item(it) end)
+            if r_is_ser and r_comp and it.next_url then
+                draw_button(out, s, rid .. "_btn", btn_x, cy + 11 * s, btn_w, 34 * s, "▶ Next", true, function()
+                    mp.commandv("script-message", "open-url-load", it.next_url)
+                end, 10.5)
+            elseif r_next_s then
+                draw_button(out, s, rid .. "_btn", btn_x, cy + 11 * s, btn_w, 34 * s, string.format("▶ S%02d", r_next_s), true, function()
+                    set_notice("info", "⟳ Finding Season " .. tostring(r_next_s) .. " of " .. tostring(it.title or "") .. "...", 12)
+                    mp.commandv("script-message", "online-archive-open-season-for", tostring(it.url or ""), tostring(r_next_s), tostring(it.title or ""))
+                end, 10.5)
+            else
+                draw_button(out, s, rid .. "_btn", btn_x, cy + 11 * s, btn_w, 34 * s,
+                    r_comp and "↻" or "▶", false, function()
+                        play_item(it)
+                    end, 12.5)
+            end
+            add_hitbox(rid, cx, cy, wl_x - cx - 6 * s, row_h, function() play_item(it) end)
 
             cy = cy + row_h + gap
+        end
+
+        for slot_i = 10 + used_recent_slots + 1, MAX_POSTER_SLOTS do
+            poster_slots[slot_i] = nil
+            remove_poster_slot(slot_i)
         end
 
         -- Subtle scrollbar indicator when list overflows
@@ -3224,6 +3323,11 @@ render = function(menu_type_override)
             local thumb_y = list_top + (track_h - thumb_h) * (scroll_offset / math.max(1, max_scroll))
             draw_box(out, cx + cw - 5 * s, list_top, 4 * s, track_h, C.btn, nil, 2 * s)
             draw_box(out, cx + cw - 5 * s, thumb_y, 4 * s, thumb_h, C.accent, nil, 2 * s)
+        end
+    else
+        for slot_i = 11, MAX_POSTER_SLOTS do
+            poster_slots[slot_i] = nil
+            remove_poster_slot(slot_i)
         end
     end
 
