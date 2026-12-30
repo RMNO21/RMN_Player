@@ -390,7 +390,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.29.0"
+local app_version = "3.30.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2869,7 +2869,6 @@ render = function(menu_type_override)
         local pgap = 8 * s
         local pills = {
             { id = "disc_cat_featured",    w = 90 * s,  lbl = "✦ Featured",  cat = "featured" },
-            { id = "disc_cat_for_you",     w = 88 * s,  lbl = "✨ For You",   cat = "for_you" },
             { id = "disc_cat_imdb_movies", w = 100 * s, lbl = "IMDb Movies", cat = "imdb_movies" },
             { id = "disc_cat_imdb_series", w = 96 * s,  lbl = "IMDb Series", cat = "imdb_series" },
             { id = "disc_cat_movies",      w = 94 * s,  lbl = "New Movies",  cat = "movies" },
@@ -2878,9 +2877,6 @@ render = function(menu_type_override)
         for _, p in ipairs(pills) do
             draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, discover_cat == p.cat, function()
                 discover_cat = p.cat; discover_page = 0
-                if p.cat == "for_you" then
-                    mp.commandv("script-message", "archive-build-foryou")
-                end
                 render()
             end, 11.0)
             px_bar = px_bar + p.w + pgap
@@ -2894,6 +2890,23 @@ render = function(menu_type_override)
             discover_page = 0
             render()
         end, 11.0)
+        -- Visually distinct ✨ For You button separated from standard Discover tabs
+        local fy_w = 104 * s
+        local fy_x = cx + cw - 242 * s - fy_w
+        if fy_x < px_bar + 92 * s then fy_x = px_bar + 92 * s end
+        draw_box(out, fy_x - 10 * s, pill_y + 7 * s, hair, pill_h - 14 * s, C.border, nil, 0)
+        local fy_act = (discover_cat == "for_you")
+        local fy_hov = (hover_id == "disc_cat_for_you")
+        draw_box(out, fy_x, pill_y, fy_w, pill_h,
+            fy_act and C.badge_q_fg or (fy_hov and C.badge_q_bg or C.badge_q_bg),
+            C.badge_q_fg, 5 * s, fy_act and (1.5 * s) or hair)
+        draw_text(out, fy_x + fy_w / 2, pill_y + pill_h / 2, "✨ For You", 11.5 * s,
+            fy_act and C.accent_text or C.badge_q_fg, 5, true)
+        add_hitbox("disc_cat_for_you", fy_x, pill_y, fy_w, pill_h, function()
+            discover_cat = "for_you"; discover_page = 0
+            mp.commandv("script-message", "archive-build-foryou")
+            render()
+        end)
 
         -- Build filtered discover list
         local src_list = (discover_cat == "featured") and discover_cache.featured
@@ -2992,12 +3005,15 @@ render = function(menu_type_override)
         if #filtered == 0 then
             remove_all_poster_overlays()
             draw_box(out, cx, cy, cw, 220 * s, C.card, C.border, 6 * s, hair)
-            draw_text(out, cx + cw / 2, cy + 110 * s, "Loading latest releases...", 15 * s, C.muted, 5, false)
+            draw_text(out, cx + cw / 2, cy + 110 * s,
+                (discover_cat == "for_you") and "Building your personalized picks..." or "Loading latest releases...",
+                15 * s, C.muted, 5, false)
         else
+            local is_fy = (discover_cat == "for_you")
             local gap = 14 * s
             local card_w = (cw - gap * (card_count - 1)) / card_count
-            local poster_h = math.min(265 * s, card_w * 4 / 3)
-            local foot_h = 54 * s
+            local poster_h = math.min((is_fy and 248 or 265) * s, card_w * 4 / 3)
+            local foot_h = (is_fy and 76 or 54) * s
             local card_h = poster_h + foot_h
 
             for slot = 1, card_count do
@@ -3041,15 +3057,39 @@ render = function(menu_type_override)
                     elseif item.date and item.date ~= "" then
                         sub_parts[#sub_parts + 1] = item.date
                     end
-                    draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, C.muted, 4, false)
+                    if is_fy and item.reason and item.reason ~= "" then
+                        local rs = tostring(item.reason)
+                        if #rs > 16 then rs = rs:sub(1, 14) .. ".." end
+                        sub_parts[#sub_parts + 1] = rs
+                    end
+                    draw_text(out, card_x + 10 * s, cy + poster_h + 39 * s, table.concat(sub_parts, " • "), 10.5 * s, is_fy and C.badge_q_fg or C.muted, 4, false)
                     local in_wl = is_in_watchlist(item)
-                    draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 56 * s, cy + poster_h + 24 * s, 22 * s, 24 * s,
-                        "i", C.btn_hover, function()
-                            mp.commandv("script-message", "archive-fetch-info-card", item.subtype or "movie", tostring(item.imdb or ""), tostring(item.year or 0), tostring(item.title or ""))
-                        end)
-                    draw_icon_btn(out, s, cid .. "_wl", card_x + card_w - 30 * s, cy + poster_h + 24 * s, 24 * s, 24 * s,
-                        in_wl and "★" or "☆", C.btn_hover, function() toggle_watchlist(item) end)
-                    add_hitbox(cid, card_x, cy, card_w - 60 * s, card_h, function() open_disc_item(item) end)
+                    if is_fy then
+                        local aby = cy + poster_h + 49 * s
+                        draw_icon_btn(out, s, cid .. "_watched", card_x + 8 * s, aby, 28 * s, 22 * s,
+                            "✓", C.badge_ep_bg, function()
+                                mp.commandv("script-message", "archive-foryou-feedback", "watched", tostring(item.imdb or ""), tostring(item.subtype or "movie"), tostring(item.title or ""))
+                            end)
+                        draw_icon_btn(out, s, cid .. "_pass", card_x + 40 * s, aby, 28 * s, 22 * s,
+                            "✕", C.close_hover, function()
+                                mp.commandv("script-message", "archive-foryou-feedback", "pass", tostring(item.imdb or ""), tostring(item.subtype or "movie"), tostring(item.title or ""))
+                            end)
+                        draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 56 * s, aby, 22 * s, 22 * s,
+                            "i", C.btn_hover, function()
+                                mp.commandv("script-message", "archive-fetch-info-card", item.subtype or "movie", tostring(item.imdb or ""), tostring(item.year or 0), tostring(item.title or ""))
+                            end)
+                        draw_icon_btn(out, s, cid .. "_wl", card_x + card_w - 30 * s, aby, 24 * s, 22 * s,
+                            in_wl and "★" or "☆", C.btn_hover, function() toggle_watchlist(item) end)
+                        add_hitbox(cid, card_x, cy, card_w, poster_h + 44 * s, function() open_disc_item(item) end)
+                    else
+                        draw_icon_btn(out, s, cid .. "_info", card_x + card_w - 56 * s, cy + poster_h + 24 * s, 22 * s, 24 * s,
+                            "i", C.btn_hover, function()
+                                mp.commandv("script-message", "archive-fetch-info-card", item.subtype or "movie", tostring(item.imdb or ""), tostring(item.year or 0), tostring(item.title or ""))
+                            end)
+                        draw_icon_btn(out, s, cid .. "_wl", card_x + card_w - 30 * s, cy + poster_h + 24 * s, 24 * s, 24 * s,
+                            in_wl and "★" or "☆", C.btn_hover, function() toggle_watchlist(item) end)
+                        add_hitbox(cid, card_x, cy, card_w - 60 * s, card_h, function() open_disc_item(item) end)
+                    end
                 else
                     poster_slots[slot] = nil
                     remove_poster_slot(slot)
@@ -3087,12 +3127,28 @@ render = function(menu_type_override)
                 elseif it.date and it.date ~= "" then
                     rh_parts[#rh_parts + 1] = it.date
                 end
-                draw_text(out, cx + cw - 86 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
                 local in_wl_r = is_in_watchlist(it)
-                draw_icon_btn(out, s, rid .. "_wl", cx + cw - 72 * s, cy + 10 * s, 28 * s, 26 * s,
-                    in_wl_r and "★" or "☆", C.btn_hover, function() toggle_watchlist(it) end)
-                draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
-                add_hitbox(rid, cx, cy, cw - 78 * s, row_h, function() open_disc_item(it) end)
+                if is_fy then
+                    draw_text(out, cx + cw - 150 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
+                    draw_icon_btn(out, s, rid .. "_watched", cx + cw - 138 * s, cy + 10 * s, 28 * s, 26 * s,
+                        "✓", C.badge_ep_bg, function()
+                            mp.commandv("script-message", "archive-foryou-feedback", "watched", tostring(it.imdb or ""), tostring(it.subtype or "movie"), tostring(it.title or ""))
+                        end)
+                    draw_icon_btn(out, s, rid .. "_pass", cx + cw - 106 * s, cy + 10 * s, 28 * s, 26 * s,
+                        "✕", C.close_hover, function()
+                            mp.commandv("script-message", "archive-foryou-feedback", "pass", tostring(it.imdb or ""), tostring(it.subtype or "movie"), tostring(it.title or ""))
+                        end)
+                    draw_icon_btn(out, s, rid .. "_wl", cx + cw - 72 * s, cy + 10 * s, 28 * s, 26 * s,
+                        in_wl_r and "★" or "☆", C.btn_hover, function() toggle_watchlist(it) end)
+                    draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
+                    add_hitbox(rid, cx, cy, cw - 144 * s, row_h, function() open_disc_item(it) end)
+                else
+                    draw_text(out, cx + cw - 86 * s, cy + 23 * s, table.concat(rh_parts, " • "), 11.5 * s, C.muted, 6, false)
+                    draw_icon_btn(out, s, rid .. "_wl", cx + cw - 72 * s, cy + 10 * s, 28 * s, 26 * s,
+                        in_wl_r and "★" or "☆", C.btn_hover, function() toggle_watchlist(it) end)
+                    draw_text(out, cx + cw - 24 * s, cy + 23 * s, "▶", 12 * s, C.accent, 5, false)
+                    add_hitbox(rid, cx, cy, cw - 78 * s, row_h, function() open_disc_item(it) end)
+                end
                 cy = cy + row_h + rgap
             end
         end
