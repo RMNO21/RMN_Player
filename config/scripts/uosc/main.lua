@@ -1060,6 +1060,7 @@ function create_default_menu_items()
 	local ab_hint = (ab_a and ab_b) and t('Active') or (ab_a and t('A set') or t('Off'))
 	local sub_delay_hint = (math.abs(cur_sub_delay) >= 0.01) and string.format('%+.1fs', cur_sub_delay) or '0.0s'
 	local audio_delay_hint = (math.abs(cur_audio_delay) >= 0.01) and string.format('%+.1fs', cur_audio_delay) or '0.0s'
+	local has_chapters = (mp.get_property_number('chapter-list/count', 0) or 0) > 0
 	local wt_is_active = get_rmn_str('user-data/rmn/wt-active', 'no') == 'yes'
 	local wt_name = get_rmn_str('user-data/rmn/wt-name', '')
 	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
@@ -1069,12 +1070,11 @@ function create_default_menu_items()
 	local cur_sub_vis = mp.get_property_bool('sub-visibility', true)
 	local cur_shuffle = mp.get_property_bool('shuffle', false)
 
-	return {
+	local menu = {
 		-- 1. Discovery & Quick Open
 		{title = t('Home Dashboard'), hint = 'Home', value = 'script-message rmn-go-home', icon = 'home'},
 		{title = t('Online Archive Search'), hint = '^F', value = 'script-message archive-search', icon = 'search'},
 		{title = t('Playlist'), hint = 'F8', value = 'script-binding uosc/items', icon = 'playlist_play'},
-		{title = t('Chapters'), hint = 'F9', value = 'script-binding uosc/chapters', icon = 'bookmarks'},
 		{title = t('Recently Played'), hint = t('Local & Online'), items = get_recent_files_items(), icon = 'history'},
 		{title = t('Open File'), hint = 'O', value = 'script-binding uosc/open-file', icon = 'folder_open', separator = true},
 
@@ -1475,6 +1475,10 @@ function create_default_menu_items()
 		-- 3. Quit
 		{title = t('Quit'), icon = 'close', value = 'quit'},
 	}
+	if has_chapters then
+		table.insert(menu, 4, {title = t('Chapters'), hint = 'F9', value = 'script-binding uosc/chapters', icon = 'bookmarks'})
+	end
+	return menu
 end
 --[[ STATE ]]
 
@@ -2137,7 +2141,7 @@ bind_command('playlist', create_self_updating_menu_opener({
 	end,
 	on_activate = function(event)
 		if type(event.value) == 'table' and event.value.action == 'next_season' then
-			mp.commandv('script-message', 'archive-load-next-season', event.value.url, tostring(event.value.next_s), 'play')
+			mp.commandv('script-message', 'archive-load-next-season', event.value.url, tostring(event.value.next_s), 'menu')
 		else
 			mp.commandv('set', 'playlist-pos-1', tostring(event.value))
 		end

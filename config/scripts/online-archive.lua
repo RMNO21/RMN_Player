@@ -3914,6 +3914,7 @@ end)
 
 local next_season_busy = false
 local next_season_want_play = false
+local next_season_want_menu = false
 local next_season_target_s = nil
 local next_season_gen = 0
 local next_season_watchdog = nil
@@ -3938,17 +3939,53 @@ local function recover_url_from_cache_path(p)
 	return p
 end
 
+-- Build exact S(cur_s) -> S(next_s) URL for episode ep_num without any site search!
+local function build_next_season_ep_url(base_url, cur_s, next_s, ep_num)
+	if type(base_url) ~= "string" or not base_url:match("^https?://") then return nil end
+	local out = base_url
+	-- Replace folder segment /S01/ or /S1/ or /S01.Farsi/ preserving zero-padding
+	local pat_dir_2 = string.format("/([sS])%02d([/%%.])", cur_s)
+	local pat_dir_1 = string.format("/([sS])%d([/%%.])", cur_s)
+	if out:match(pat_dir_2) then
+		out = out:gsub(pat_dir_2, function(s_ch, sep)
+			return string.format("/%s%02d%s", s_ch, next_s, sep)
+		end)
+	elseif out:match(pat_dir_1) then
+		out = out:gsub(pat_dir_1, function(s_ch, sep)
+			return string.format("/%s%d%s", s_ch, next_s, sep)
+		end)
+	end
+	-- Replace episode token S01E05 / s1ep5 -> S02E01
+	local pat_ep_2 = string.format("([sS])%02d([eE][pP]?)%%d+", cur_s)
+	local pat_ep_1 = string.format("([sS])%d([eE][pP]?)%%d+", cur_s)
+	if out:match(pat_ep_2) then
+		out = out:gsub(pat_ep_2, function(s_ch, e_ch)
+			return string.format("%s%02d%s%02d", s_ch, next_s, e_ch, ep_num)
+		end)
+	elseif out:match(pat_ep_1) then
+		out = out:gsub(pat_ep_1, function(s_ch, e_ch)
+			return string.format("%s%02d%s%02d", s_ch, next_s, e_ch, ep_num)
+		end)
+	end
+	if out == base_url then return nil end
+	return out
+end
+
 local function load_next_season_impl(cur_url, next_s, mode)
 	if not next_s or next_s < 2 then return end
-	local auto_play = (mode == "play")
+	local want_play = (mode == "play")
+	local want_menu = (mode == "menu")
 	cur_url = recover_url_from_cache_path(cur_url or "")
 
-	-- Race fix: if background pre-queue is already fetching this season and user hits Play / EOF,
-	-- upgrade the in-flight probe to auto-play instead of silently dropping it!
+	-- Race fix: if background pre-queue is already fetching this season and user clicks Menu/Play,
+	-- upgrade the in-flight probe instead of silently dropping the request!
 	if next_season_busy then
-		if auto_play and next_season_target_s == next_s then
-			next_season_want_play = true
-			mp.osd_message(string.format("Loading Season %02d...", next_s), 2.5)
+		if next_season_target_s == next_s then
+			if want_play then next_season_want_play = true end
+			if want_menu then next_season_want_menu = true end
+			if want_play or want_menu then
+				mp.osd_message(string.format("Loading Season %02d...", next_s), 2.0)
+			end
 		end
 		return
 	end
@@ -3980,61 +4017,125 @@ local function load_next_season_impl(cur_url, next_s, mode)
 	end
 	if not ctx then ctx = inferred end
 	if not ctx or not ctx.is_series or not ctx.title or ctx.title == "" then
-		if auto_play then mp.osd_message("Next season: could not detect series", 2.5) end
+		if want_play or want_menu then mp.osd_message("Next season: could not detect series", 2.5) end
 		return
 	end
 
-	-- If S(next_s)E01 is already in the playlist, jump to it directly on play
+	local function open_next_season_menu(urls, provider_name)
+		if not urls or #urls == 0 then
+			mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.0)
+			return
+		end
+		local ep_entries = {}
+		for i, u in ipairs(urls) do
+			local fname = (u:match("([^/?#]+)$") or string.format("S%02dE%02d", next_s, i)):gsub("%%20", " ")
+			local sn, en = extract_ep_sort_nums(fname)
+			local lbl = (sn and en) and string.format("S%02dE%02d", sn, en) or string.format("S%02dE%02d", next_s, i)
+			ep_entries[#ep_entries + 1] = {
+				label = lbl,
+				filename = fname,
+				url = u,
+			}
+		end
+		current_episodes = ep_entries
+		f2m_active_title = ctx.title
+		f2m_active_is_series = true
+		if provider_name == "donyayeserial" and ctx.catalog_idx then
+			current_entry_idx = ctx.catalog_idx
+		end
+
+		local items = {
+			{ title = "← Back to Playlist", icon = "arrow_back", value = "script-binding uosc/items", separator = true },
+		}
+		for ep_idx, ep in ipairs(ep_entries) do
+			items[#items + 1] = {
+				title = ep.label,
+				hint = ep.filename,
+				icon = "play_arrow",
+				value = string.format("script-message archive-play-episode %d", ep_idx),
+			}
+		end
+		items[#items + 1] = {
+			title = "Next Season",
+			hint = string.format("S%02d  ▸", next_s + 1),
+			icon = "skip_next",
+			separator = true,
+			bold = true,
+			value = string.format("script-message archive-load-next-season %s %d menu", urls[1], next_s + 1),
+		}
+		local ok, json = pcall(utils.format_json, {
+			type = "online-archive-next-season",
+			title = string.format("%s — Season %02d (%d episode%s)", ctx.title, next_s, #ep_entries, #ep_entries == 1 and "" or "s"),
+			footnote = "Click an episode to play with full season playlist",
+			items = items,
+			keep_open = false,
+		})
+		if ok and json then
+			mp.commandv("script-message-to", "uosc", "open-menu", json)
+		end
+	end
+
+	-- 0ms Instant path: if Season next_s is already in the current playlist!
 	local cur_pl = mp.get_property_native("playlist") or {}
+	local already_urls = {}
+	local first_pl_idx = nil
 	for i, item in ipairs(cur_pl) do
 		if item.filename then
-			local check_name = recover_url_from_cache_path(item.filename)
-			local ps, pe = extract_ep_sort_nums(check_name)
-			if ps == next_s and pe == 1 then
-				if auto_play then
-					mp.set_property_number("playlist-pos", i - 1)
-					mp.set_property_bool("pause", false)
-					mp.osd_message(string.format("Playing Season %02d Episode 01", next_s), 2.5)
-				end
-				return
+			local real_u = recover_url_from_cache_path(item.filename)
+			local ps, pe = extract_ep_sort_nums(real_u)
+			if ps == next_s then
+				if not first_pl_idx and pe == 1 then first_pl_idx = i end
+				already_urls[#already_urls + 1] = real_u
 			end
+		end
+	end
+	if #already_urls > 0 then
+		if want_menu then
+			open_next_season_menu(already_urls, ctx.provider)
+			return
+		elseif want_play and first_pl_idx then
+			mp.set_property_number("playlist-pos", first_pl_idx - 1)
+			mp.set_property_bool("pause", false)
+			mp.osd_message(string.format("Playing Season %02d Episode 01", next_s), 2.5)
+			return
+		elseif not want_play then
+			return
 		end
 	end
 
 	next_season_gen = next_season_gen + 1
 	local my_gen = next_season_gen
 	next_season_busy = true
-	next_season_want_play = auto_play
+	next_season_want_play = want_play
+	next_season_want_menu = want_menu
 	next_season_target_s = next_s
 	if next_season_watchdog then
 		next_season_watchdog:kill()
 		next_season_watchdog = nil
 	end
-	next_season_watchdog = mp.add_timeout(20.0, function()
+	next_season_watchdog = mp.add_timeout(18.0, function()
 		if my_gen == next_season_gen and next_season_busy then
 			next_season_busy = false
 			local wp = next_season_want_play
+			local wm = next_season_want_menu
 			next_season_want_play = false
+			next_season_want_menu = false
 			next_season_target_s = nil
 			next_season_watchdog = nil
-			if wp then
-				mp.osd_message(string.format("Timed out finding Season %02d of %s", next_s, ctx.title), 3)
+			if wp or wm then
+				mp.osd_message(string.format("Timed out loading Season %02d of %s", next_s, ctx.title), 3)
 			end
 		end
 	end)
 
-	if auto_play then
-		mp.osd_message(string.format("Searching for %s — Season %02d...", ctx.title, next_s), 3)
+	if want_play or want_menu then
+		mp.osd_message(string.format("Loading %s — Season %02d...", ctx.title, next_s), 2.5)
 	end
 
 	local cur_s = next_s - 1
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	local null_dev = is_windows() and "NUL" or "/dev/null"
-	local cand_url = ""
-	if cur_url:match("^https?://") then
-		cand_url = cur_url:gsub(string.format("/[sS]%02d([/%%.])", cur_s), string.format("/S%02d%%1", next_s))
-		                  :gsub(string.format("[sS]%02d[eE]%02d", cur_s, ctx.episode or 1), string.format("S%02dE01", next_s))
-	end
+	local direct_ep1 = build_next_season_ep_url(cur_url, cur_s, next_s, 1)
 
 	local function is_stale()
 		return (my_gen ~= next_season_gen) or (not next_season_busy)
@@ -4042,36 +4143,40 @@ local function load_next_season_impl(cur_url, next_s, mode)
 
 	local function finish_busy()
 		local wp = next_season_want_play
+		local wm = next_season_want_menu
 		if my_gen == next_season_gen then
 			next_season_busy = false
 			next_season_want_play = false
+			next_season_want_menu = false
 			next_season_target_s = nil
 			if next_season_watchdog then
 				next_season_watchdog:kill()
 				next_season_watchdog = nil
 			end
 		end
-		return wp
+		return wp, wm
 	end
 
 	local function fail_not_found()
 		if is_stale() then return end
-		local wp = finish_busy()
-		if wp then
-			mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.2)
+		local wp, wm = finish_busy()
+		if wp or wm then
+			mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.0)
 		end
 	end
 
 	local function commit_season_urls(urls, provider_name, label_str)
 		if is_stale() then return end
-		local wp = finish_busy()
+		local wp, wm = finish_busy()
 		if not urls or #urls == 0 then
-			if wp then
-				mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.2)
+			if wp or wm then
+				mp.osd_message(string.format("Season %02d of %s is not available yet", next_s, ctx.title), 3.0)
 			end
 			return
 		end
-		if wp then
+		if wm and (not wp) then
+			open_next_season_menu(urls, provider_name)
+		elseif wp then
 			record_play_ctx(provider_name or ctx.provider, ctx.title, ctx.year, true, next_s, 1, urls[1], "")
 			local ok_j, json = pcall(utils.format_json, { urls = urls, index = 1 })
 			if ok_j and json then
@@ -4079,7 +4184,7 @@ local function load_next_season_impl(cur_url, next_s, mode)
 			else
 				mp.commandv("script-message", "open-url-load", urls[1])
 			end
-			mp.osd_message(label_str or string.format("%s — Season %02d (%d ep%s)", ctx.title, next_s, #urls, #urls == 1 and "" or "s"), 3.2)
+			mp.osd_message(label_str or string.format("%s — Season %02d (%d ep%s)", ctx.title, next_s, #urls, #urls == 1 and "" or "s"), 3.0)
 		else
 			local pl = mp.get_property_native("playlist") or {}
 			local seen = {}
@@ -4101,16 +4206,12 @@ local function load_next_season_impl(cur_url, next_s, mode)
 				mp.osd_message(label_str or string.format("Season %02d ready (%d ep%s)", next_s, added, added == 1 and "" or "s"), 3.0)
 			end
 		end
-		msg.info(string.format("Next season loaded (play=%s, provider=%s): %s S%02d (%d eps)", tostring(wp), tostring(provider_name), tostring(ctx.title), next_s, #urls))
+		msg.info(string.format("Next season loaded (play=%s, menu=%s, provider=%s): %s S%02d (%d eps)",
+			tostring(wp), tostring(wm), tostring(provider_name), tostring(ctx.title), next_s, #urls))
 	end
 
-	-- Proven 1KB GET Range probe (replaces broken HEAD -I which CDNs often reject with 403/405!)
-	local function verify_range_and_commit(urls, provider_name, on_fail)
-		if is_stale() then return end
-		if not urls or #urls == 0 then
-			if on_fail then on_fail() else fail_not_found() end
-			return
-		end
+	-- Fast 1KB GET Range probe (works on CDNs that block HEAD -I)
+	local function probe_range_url(url, conn_to, max_to, cb)
 		mp.command_native_async({
 			name = "subprocess",
 			playback_only = false,
@@ -4118,14 +4219,13 @@ local function load_next_season_impl(cur_url, next_s, mode)
 			capture_stderr = true,
 			args = {
 				curl_bin, "-g", "-sS", "-L", "-r", "0-1023",
-				"--connect-timeout", "3", "--max-time", "6",
+				"--connect-timeout", tostring(conn_to or 2), "--max-time", tostring(max_to or 4),
 				"-A", USER_AGENT,
 				"-o", null_dev,
 				"-w", "%{http_code}|%{content_type}|%{size_download}",
-				urls[1],
+				url,
 			},
 		}, function(ok, res)
-			if is_stale() then return end
 			local probe_ok = false
 			if ok and res and res.status == 0 and res.stdout then
 				local c_s, ct_s, sz_s = res.stdout:match("^(%d+)|([^|]*)|(%d+)")
@@ -4136,12 +4236,74 @@ local function load_next_season_impl(cur_url, next_s, mode)
 					probe_ok = true
 				end
 			end
-			if probe_ok then
+			cb(probe_ok)
+		end)
+	end
+
+	local function verify_range_and_commit(urls, provider_name, on_fail)
+		if is_stale() then return end
+		if not urls or #urls == 0 then
+			if on_fail then on_fail() else fail_not_found() end
+			return
+		end
+		probe_range_url(urls[1], 3, 6, function(ok)
+			if is_stale() then return end
+			if ok then
 				commit_season_urls(urls, provider_name)
 			elseif on_fail then
 				on_fail()
 			else
 				fail_not_found()
+			end
+		end)
+	end
+
+	-- Parallel range probe for E(start_ep)..E(end_ep) on non-indexed CDNs (e.g. abrtech.top)
+	local function discover_direct_episodes(ep1_ok_url, on_done)
+		local found = { [1] = ep1_ok_url }
+		local function probe_batch(start_e, end_e, after_batch)
+			local total = end_e - start_e + 1
+			local pending = total
+			for ep_n = start_e, end_e do
+				local u = build_next_season_ep_url(cur_url, cur_s, next_s, ep_n)
+				if not u then
+					pending = pending - 1
+					if pending == 0 then after_batch() end
+				else
+					local en = ep_n
+					probe_range_url(u, 2, 4, function(ok)
+						if is_stale() then return end
+						if ok then found[en] = u end
+						pending = pending - 1
+						if pending == 0 then after_batch() end
+					end)
+				end
+			end
+		end
+
+		probe_batch(2, 12, function()
+			if is_stale() then return end
+			local function collect()
+				local urls = {}
+				local misses = 0
+				for i = 1, 24 do
+					if found[i] then
+						urls[#urls + 1] = found[i]
+						misses = 0
+					else
+						misses = misses + 1
+						if misses >= 2 then break end
+					end
+				end
+				return urls
+			end
+			if found[12] then
+				probe_batch(13, 24, function()
+					if is_stale() then return end
+					on_done(collect())
+				end)
+			else
+				on_done(collect())
 			end
 		end)
 	end
@@ -4167,7 +4329,6 @@ local function load_next_season_impl(cur_url, next_s, mode)
 		return out
 	end
 
-	-- Group Film2Media Season next_s episodes by quality tier so we can fail over to alternate quality!
 	local function extract_f2m_season_tiers(html)
 		local links = parse_f2m_media_links(html)
 		local by_tier = {}
@@ -4255,7 +4416,6 @@ local function load_next_season_impl(cur_url, next_s, mode)
 					end
 					local pok, data = pcall(utils.parse_json, res.stdout)
 					if not pok or type(data) ~= "table" then try_m(idx + 1); return end
-					-- FIXED: WordPress search returns subtype="post" (NOT "series") for Film2Media posts!
 					local candidates = {}
 					for _, row in ipairs(data) do
 						if type(row) == "table" and row.url and row.title then
@@ -4278,7 +4438,6 @@ local function load_next_season_impl(cur_url, next_s, mode)
 			try_m(1)
 		end
 
-		-- Fast Path: If we already know the exact Film2Media page URL, fetch it directly!
 		if ctx.f2m_page_url and ctx.f2m_page_url ~= "" then
 			try_f2m_page(ctx.f2m_page_url, search_mirrors)
 		else
@@ -4343,23 +4502,71 @@ local function load_next_season_impl(cur_url, next_s, mode)
 		try_folder(1)
 	end
 
-	local function try_url_pattern_fallback()
-		if cand_url ~= "" and cand_url ~= cur_url then
-			verify_range_and_commit({ cand_url }, ctx.provider, fail_not_found)
+	local function run_provider_fallbacks()
+		if ctx.provider == "film2media" or (ctx.f2m_page_url and ctx.f2m_page_url ~= "") then
+			probe_f2m(function() probe_donyaye(fail_not_found) end)
 		else
-			fail_not_found()
+			probe_donyaye(function() probe_f2m(fail_not_found) end)
 		end
 	end
 
-	-- Smart provider order: try current provider first, then cross-provider fallback, then URL pattern!
-	if ctx.provider == "film2media" or (ctx.f2m_page_url and ctx.f2m_page_url ~= "") then
-		probe_f2m(function()
-			probe_donyaye(try_url_pattern_fallback)
-		end)
+	-- INSTANT FAST PATH (Zero site search!):
+	--   A) Direct next-season directory listing (e.g. /S01/ -> /S02/)
+	--   B) Direct S(next_s)E01 1KB Range probe + parallel E02..E24 discovery (works on non-indexed CDNs too!)
+	--   C) Only fall back to provider/catalog search if direct URL increment fails.
+	if direct_ep1 then
+		local cand_dir = direct_ep1:match("^(https?://.*/)")
+		local function try_direct_ep1()
+			if is_stale() then return end
+			probe_range_url(direct_ep1, 2, 4, function(ok)
+				if is_stale() then return end
+				if not ok then
+					run_provider_fallbacks()
+					return
+				end
+				discover_direct_episodes(direct_ep1, function(urls)
+					if #urls > 0 then
+						commit_season_urls(urls, ctx.provider)
+					else
+						commit_season_urls({ direct_ep1 }, ctx.provider)
+					end
+				end)
+			end)
+		end
+
+		if cand_dir then
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = true,
+				args = { curl_bin, "-g", "-sS", "-L", "-k", "--connect-timeout", "2", "--max-time", "4", "-A", USER_AGENT, cand_dir },
+			}, function(okd, resd)
+				if is_stale() then return end
+				if okd and resd and resd.status == 0 and resd.stdout then
+					local eps = parse_episode_list_from_html(resd.stdout, cand_dir)
+					local ep_list = {}
+					for _, ep in ipairs(eps or {}) do
+						local sn, en = extract_ep_sort_nums(ep.filename or ep.label or "")
+						if sn == next_s and en and ep.url then
+							ep_list[#ep_list + 1] = { ep = en, url = ep.url }
+						end
+					end
+					table.sort(ep_list, function(a, b) return a.ep < b.ep end)
+					local urls = {}
+					for _, v in ipairs(ep_list) do urls[#urls + 1] = v.url end
+					if #urls > 0 then
+						commit_season_urls(urls, ctx.provider)
+						return
+					end
+				end
+				try_direct_ep1()
+			end)
+		else
+			try_direct_ep1()
+		end
 	else
-		probe_donyaye(function()
-			probe_f2m(try_url_pattern_fallback)
-		end)
+		run_provider_fallbacks()
 	end
 end
 

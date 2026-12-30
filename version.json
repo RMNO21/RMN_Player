@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.25.0",
-  "version_code": 3250,
+  "version": "3.25.1",
+  "version_code": 3251,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Watch Together v3.25 (E2EE delivery ACK, MQTT LWT & PINGRESP timeout, anti-split-brain failover, manual <=5s Check Sync & auto-fix, Dashboard Room & Chat with uosc modals and 1-click Saved Friends), OLED Burn-in Dim Guard (default Off), Background Effects submenu & upgraded right-click menu UX, ultra-fast SHA delta updater with seamless auto-relaunch and strict archive-sources.json protection, and Next Season architecture fix.",
+  "changelog": "Fast URL-increment Next Season episode list menu (opens Season N+1 episodes from Playlist without interrupting playback; still auto-plays on end of last episode) and hide empty Chapters entry in right-click menu.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
