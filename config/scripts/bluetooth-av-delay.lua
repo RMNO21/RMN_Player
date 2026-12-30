@@ -129,12 +129,30 @@ mp.register_event("file-loaded", function()
     if state.enabled then probe_bluetooth_sink() end
 end)
 
--- Lightweight periodic check only when enabled
-mp.add_periodic_timer(8.0, function()
+-- Lightweight periodic check ONLY when enabled AND actively playing (0 subprocess forks while paused/idle)
+local bt_probe_timer = mp.add_periodic_timer(8.0, function()
     if state.enabled then probe_bluetooth_sink() end
 end)
+bt_probe_timer:stop()
+
+local function sync_bt_timer()
+    if state.enabled and (not mp.get_property_bool("pause", false)) and (not mp.get_property_bool("idle-active", true)) then
+        bt_probe_timer:resume()
+    else
+        bt_probe_timer:stop()
+    end
+end
+
+mp.observe_property("pause", "bool", function(_, is_paused)
+    sync_bt_timer()
+    if (not is_paused) and state.enabled and (not mp.get_property_bool("idle-active", true)) then
+        probe_bluetooth_sink()
+    end
+end)
+mp.observe_property("idle-active", "bool", sync_bt_timer)
 
 load_settings()
 sync_user_data()
+sync_bt_timer()
 if state.enabled then probe_bluetooth_sink() end
 msg.info("bluetooth-av-delay.lua initialized (enabled=" .. tostring(state.enabled) .. ", delay=" .. tostring(state.delay) .. ")")

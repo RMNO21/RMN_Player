@@ -172,7 +172,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.25.2"
+local app_version = "3.25.3"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2609,14 +2609,26 @@ local function set_active(on)
     end
 end
 
--- Zero-bandwidth frame capture hooks while playing
+-- Zero-bandwidth frame capture hooks while playing (timer stopped when paused/idle -> 0 CPU wakeups)
+local frame_capture_timer = mp.add_periodic_timer(30, function() capture_current_frame(false) end)
+frame_capture_timer:stop()
+
+local function sync_frame_capture_timer()
+    if mp.get_property_bool("pause", false) or mp.get_property_bool("idle-active", true) then
+        frame_capture_timer:stop()
+    else
+        frame_capture_timer:resume()
+    end
+end
+
 mp.register_event("shutdown", function() capture_current_frame(true) end)
 mp.observe_property("pause", "bool", function(_, is_paused)
     if is_paused then capture_current_frame(false) end
+    sync_frame_capture_timer()
 end)
-mp.add_periodic_timer(30, function() capture_current_frame(false) end)
 
 mp.observe_property("idle-active", "bool", function(_, is_idle)
+    sync_frame_capture_timer()
     set_active(is_idle == true)
 end)
 mp.observe_property("osd-dimensions", "native", function()

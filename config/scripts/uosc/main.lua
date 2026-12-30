@@ -2478,12 +2478,23 @@ mp.register_script_message('clear-recent-files', function()
 	mp.osd_message('Recently played history cleared', 2.5)
 end)
 
-mp.add_periodic_timer(5, record_recent_file)
+local recent_save_timer = mp.add_periodic_timer(5, record_recent_file)
+recent_save_timer:stop()
 mp.register_event("shutdown", record_recent_file)
+
+local function sync_recent_timer()
+	if mp.get_property_bool('pause', false) or mp.get_property_bool('idle-active', true) then
+		recent_save_timer:stop()
+	else
+		recent_save_timer:resume()
+	end
+end
 
 mp.observe_property('pause', 'bool', function(_, paused)
 	if paused then record_recent_file() end
+	sync_recent_timer()
 end)
+mp.observe_property('idle-active', 'bool', sync_recent_timer)
 
 mp.register_script_message('add-volume', function(delta)
 	delta = tonumber(delta) or 5

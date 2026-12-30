@@ -370,18 +370,34 @@ local function on_filename_changed(_, filename)
 end
 mp.observe_property("filename", "string", on_filename_changed)
 
--- Crash safety net: track every 2 seconds
-mp.add_periodic_timer(2, function()
+-- Crash safety net: track every 2 seconds ONLY while actively playing (0 wakeups while paused/idle)
+local pos_save_timer = mp.add_periodic_timer(2, function()
     track_position()
     save_db(false)
 end)
+pos_save_timer:stop()
 
--- Save on pause
+local function sync_pos_timer()
+    local is_paused = mp.get_property_bool("pause", false)
+    local is_idle = mp.get_property_bool("idle-active", true)
+    if is_paused or is_idle then
+        pos_save_timer:stop()
+    else
+        pos_save_timer:resume()
+    end
+end
+
+-- Save on pause and suspend background timer
 mp.observe_property("pause", "bool", function(_, paused)
     if paused then
         track_position()
         save_db(true)
     end
+    sync_pos_timer()
+end)
+
+mp.observe_property("idle-active", "bool", function()
+    sync_pos_timer()
 end)
 
 -- Save on file end / transition

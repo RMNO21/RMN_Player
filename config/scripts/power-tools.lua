@@ -1070,7 +1070,7 @@ end)
 mp.register_event("seek", function() wake_oled_rest(false) end)
 mp.register_event("file-loaded", function() wake_oled_rest(true) end)
 
-mp.add_periodic_timer(2.0, function()
+local oled_guard_timer = mp.add_periodic_timer(2.0, function()
     if state.video_preset ~= "oled_punch" or (state.oled_guard_mins or 0) <= 0 then
         if oled_stage > 0 then wake_oled_rest(true) end
         return
@@ -1095,13 +1095,13 @@ mp.add_periodic_timer(2.0, function()
     local elapsed = now - oled_paused_since
 
     if oled_stage == 2 then
-        -- Pixel-orbit the ultra-dim label every 20 seconds so zero pixels stay lit
+        -- Pixel-orbit ONLY every 20s (0 GPU frames rendered in between!)
         if (now - oled_last_orbit) >= 20.0 then
             oled_last_orbit = now
             oled_orbit_x = 0.20 + math.random() * 0.60
             oled_orbit_y = 0.20 + math.random() * 0.60
+            render_oled_guard(0)
         end
-        render_oled_guard(0)
     elseif elapsed >= target_sec then
         enter_oled_rest()
     elseif elapsed >= dim_start then
@@ -1109,6 +1109,24 @@ mp.add_periodic_timer(2.0, function()
         render_oled_guard(target_sec - elapsed)
     end
 end)
+oled_guard_timer:stop()
+
+local function sync_oled_guard_timer()
+    local should_run = (state.video_preset == "oled_punch")
+        and ((state.oled_guard_mins or 0) > 0)
+        and mp.get_property_bool("pause", false)
+        and (not mp.get_property_bool("idle-active", true))
+    if should_run then
+        oled_guard_timer:resume()
+    else
+        oled_guard_timer:stop()
+    end
+end
+
+mp.observe_property("pause", "bool", sync_oled_guard_timer)
+mp.observe_property("idle-active", "bool", sync_oled_guard_timer)
+mp.observe_property("user-data/rmn/video-preset", "native", sync_oled_guard_timer)
+mp.observe_property("user-data/rmn/oled-guard-mins", "native", sync_oled_guard_timer)
 
 mp.set_property("user-data/rmn/oled-rest-active", "no")
 sync_oled_guard_prop()

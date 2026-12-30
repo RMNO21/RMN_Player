@@ -2557,7 +2557,7 @@ mp.observe_property("eof-reached", "bool", function(_, reached)
 	end
 end)
 
-mp.add_periodic_timer(1.0, function()
+local next_ep_timer = mp.add_periodic_timer(1.0, function()
 	if mp.get_property_bool("idle-active", false) or mp.get_property_bool("pause", false) then
 		last_next_ep_sec = -1
 		return
@@ -2645,7 +2645,7 @@ mp.observe_property("path", "string", function(_, raw_path)
 end)
 
 -- Background stall watchdog (detects dead TCP sockets where player waits for cache with 0 speed)
-mp.add_periodic_timer(2.0, function()
+local stall_watchdog_timer = mp.add_periodic_timer(2.0, function()
 	if is_shutting_down or auto_reconnect.active then return end
 	if not current_stream.url or not is_web_url(current_stream.url) then
 		cache_stall_start = nil
@@ -2688,6 +2688,26 @@ mp.add_periodic_timer(2.0, function()
 		cache_stall_start = nil
 	end
 end)
+
+-- Zero-resource pause/idle: suspend periodic timers cleanly without touching stream cache or decoder
+local function sync_open_url_timers()
+	local is_paused = mp.get_property_bool("pause", false)
+	local is_idle = mp.get_property_bool("idle-active", true)
+	if is_paused or is_idle then
+		if is_paused and not is_idle then record_current_position() end
+		if save_timer then save_timer:stop() end
+		if next_ep_timer then next_ep_timer:stop() end
+		if stall_watchdog_timer then stall_watchdog_timer:stop() end
+		last_next_ep_sec = -1
+	else
+		if save_timer then save_timer:resume() end
+		if next_ep_timer then next_ep_timer:resume() end
+		if stall_watchdog_timer then stall_watchdog_timer:resume() end
+	end
+end
+mp.observe_property("pause", "bool", sync_open_url_timers)
+mp.observe_property("idle-active", "bool", sync_open_url_timers)
+sync_open_url_timers()
 -- ============================================================================
 -- Clipboard Helper
 -- ============================================================================
