@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.31.2",
-  "version_code": 3322,
+  "version": "3.31.3",
+  "version_code": 3323,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fixed identity collision for same-title adaptations/remakes (e.g., live-action vs anime): strict IMDb ID and release-year matching in Watchlist/Discover/Archive, and always resolving Watchlist opens by authoritative IMDb ID before stale catalog idx.",
+  "changelog": "Added IntroDB.app as Tier 3 Skip Intro source (4-tier cascade: Embedded Chapters -> TheIntroDB v2 -> IntroDB.app -> AniList/AniSkip), dramatically expanding coverage for classic & modern TV series like That '70s Show.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

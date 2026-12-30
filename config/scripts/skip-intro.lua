@@ -272,6 +272,36 @@ local function query_aniskip(mal_id, ep, gen)
     end)
 end
 
+local function query_introdb_app(imdb_id, season, ep, gen, on_miss)
+    local curl_bin = is_windows() and "curl.exe" or "curl"
+    local url = string.format("https://api.introdb.app/intro?imdb_id=%s&season=%d&episode=%d",
+        url_encode(imdb_id), tonumber(season) or 1, tonumber(ep) or 1)
+    mp.command_native_async({
+        name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "8", "-A", "RMN-Player", url },
+    }, function(ok, res)
+        if gen ~= load_gen then return end
+        local wins = {}
+        if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+            local pok, d = pcall(utils.parse_json, res.stdout)
+            if pok and type(d) == "table" then
+                local st = tonumber(d.start_sec) or (tonumber(d.start_ms) and (tonumber(d.start_ms) / 1000.0)) or 0
+                local et = tonumber(d.end_sec) or (tonumber(d.end_ms) and (tonumber(d.end_ms) / 1000.0)) or nil
+                if et and et > st + 5 then
+                    wins[#wins + 1] = { start_t = math.max(0, st), end_t = et, label = "Skip Intro" }
+                end
+            end
+        end
+        if #wins > 0 then
+            intro_windows = wins
+            recompute_max_end()
+            evaluate_position()
+        elseif on_miss then
+            on_miss()
+        end
+    end)
+end
+
 local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
     local curl_bin = is_windows() and "curl.exe" or "curl"
     local url = string.format("https://api.theintrodb.org/v2/media?imdb_id=%s&season=%d&episode=%d",
@@ -314,8 +344,9 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
             intro_windows = wins
             recompute_max_end()
             evaluate_position()
-        elseif on_miss then
-            on_miss()
+        else
+            -- Tier 3: IntroDB.app fallback (huge coverage of classic & modern TV shows)
+            query_introdb_app(imdb_id, season, ep, gen, on_miss)
         end
     end)
 end
