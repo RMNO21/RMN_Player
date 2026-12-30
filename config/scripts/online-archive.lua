@@ -5789,8 +5789,12 @@ mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
 								cache[ckey] = p_url
 								save_cw_poster_mem()
 								mp.commandv("script-message", "rmn-watchlist-changed")
+								return
 							end
 						end
+						-- Mark negative lookup so personal / non-IMDb videos are never queried again or shown
+						cache[ckey] = "__none__"
+						save_cw_poster_mem()
 					end
 				end
 			end)

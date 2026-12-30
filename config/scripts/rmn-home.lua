@@ -134,6 +134,7 @@ local WL = {
     page = 0,
     cw_page = 0,
     cw_items = {},
+    cw_all_items = {},
     dismissed_file = thumb_dir .. "/continue-dismissed.json",
     dismissed = {},
     cw_posters = {},
@@ -141,15 +142,44 @@ local WL = {
     last_check_ts = 0,
 }
 
+function WL.is_personal_filename(title)
+    local t = tostring(title or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if t == "" or not t:find("[a-zA-Z]") then return true end
+    local lo = t:lower()
+    if lo:match("^%d+[%d%s_%-]*$") then return true end
+    if lo:match("^vid[%s_%-]%d") or lo:match("^img[%s_%-]%d") or lo:match("^dsc[%s_%-]%d") or lo:match("^pxl[%s_%-]%d") then return true end
+    if lo:match("^whatsapp") or lo:match("^telegram") or lo:match("^screen[%s_%-]rec") or lo:match("^recording[%s_%-]%d") then return true end
+    if lo:match("^mov[%s_%-]%d") or lo:match("^mp4[%s_%-]%d") or lo:match("^video[%s_%-]%d") then return true end
+    return false
+end
+
+function WL.rebuild_cw_visible()
+    local vis = {}
+    for _, ci in ipairs(WL.cw_all_items or {}) do
+        local p = ci.poster
+        if (not p or p == "") and type(WL.cw_posters) == "table" then
+            local ckey = (ci.is_series and "series:" or "movie:") .. WL.norm_title(ci.title)
+            local cached = WL.cw_posters[ckey]
+            if cached and cached ~= "" then p = cached; ci.poster = (cached ~= "__none__") and cached or nil end
+        end
+        if (ci.imdb and tostring(ci.imdb):match("^tt%d+$")) or (p and p ~= "" and p ~= "__none__") then
+            vis[#vis + 1] = ci
+        end
+    end
+    WL.cw_items = vis
+end
+
 function WL.request_missing_cw_posters(start_idx, count)
+    local src = WL.cw_all_items or {}
     local missing = {}
-    local last_i = math.min(#WL.cw_items, (start_idx or 1) + (count or 8) - 1)
+    local last_i = math.min(#src, (start_idx or 1) + (count or 12) - 1)
     for i = math.max(1, start_idx or 1), last_i do
-        local ci = WL.cw_items[i]
-        if ci and (not ci.poster or ci.poster == "") and ci.title and tostring(ci.title):find("[a-zA-Z]") and not tostring(ci.title):match("^%d+[%d%s_%-]*$") then
+        local ci = src[i]
+        if ci and (not ci.poster or ci.poster == "") and not WL.is_personal_filename(ci.title) then
             local sub = ci.is_series and "series" or "movie"
             local ckey = sub .. ":" .. WL.norm_title(ci.title)
-            if not WL.cw_requested[ckey] then
+            local cached = type(WL.cw_posters) == "table" and WL.cw_posters[ckey] or nil
+            if (not cached or cached == "") and not WL.cw_requested[ckey] then
                 WL.cw_requested[ckey] = true
                 missing[#missing + 1] = { title = ci.title, subtype = sub }
             end
@@ -254,7 +284,8 @@ function WL.resolve_poster(title, is_series, imdb)
     local cw_cache = WL.cw_posters
     if type(cw_cache) == "table" then
         local ckey = want_sub .. ":" .. nt
-        if cw_cache[ckey] and cw_cache[ckey] ~= "" then return cw_cache[ckey] end
+        local val = cw_cache[ckey]
+        if val and val ~= "" and val ~= "__none__" then return val end
     end
     return nil
 end
@@ -307,7 +338,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.5"
+local app_version = "3.26.6"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1451,7 +1482,8 @@ local function load_state()
         end
     end
     table.sort(cw_list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
-    WL.cw_items = cw_list
+    WL.cw_all_items = cw_list
+    WL.rebuild_cw_visible()
 
     local tr = read_json(thumb_dir .. "/top_rated_cache.json")
     discover_cache.top = (type(tr) == "table") and tr or {}
@@ -1842,6 +1874,7 @@ render = function(menu_type_override)
             remove_all_poster_overlays()
             load_state()
             mp.commandv("script-message", "rmn-watchlist-backfill-posters")
+            WL.request_missing_cw_posters(1, 20)
             WL.trigger_check(false)
             render()
         end },
@@ -3289,12 +3322,7 @@ mp.register_script_message("rmn-watchlist-changed", function()
     local cw_cache = read_json(thumb_dir .. "/cw-posters.json")
     if type(cw_cache) == "table" then
         WL.cw_posters = cw_cache
-        for _, ci in ipairs(WL.cw_items) do
-            if not ci.poster or ci.poster == "" then
-                local ckey = (ci.is_series and "series:" or "movie:") .. WL.norm_title(ci.title)
-                if cw_cache[ckey] and cw_cache[ckey] ~= "" then ci.poster = cw_cache[ckey] end
-            end
-        end
+        WL.rebuild_cw_visible()
     end
     if active then render() end
 end)

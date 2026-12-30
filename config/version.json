@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.5",
-  "version_code": 3265,
+  "version": "3.26.6",
+  "version_code": 3266,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Watchlist items with archive idx (like Avengers: Doomsday) not opening on first click by calling ensure_index_loaded() in archive-select-item, archive-select-season, and archive-fetch-episodes.",
+  "changelog": "Restrict Watchlist Continue Watching strictly to IMDb-verified titles so personal, camera, and gallery videos never appear in Watchlist.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
