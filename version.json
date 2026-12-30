@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.4",
-  "version_code": 3264,
+  "version": "3.26.5",
+  "version_code": 3265,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fix Continue Watching posters missing on Page 2+ by resolving posters lazily on every rendered page (with 4-item prefetch), using an in-memory cw-posters cache to prevent parallel write races, and stripping release/quality tags before IMDb lookup.",
+  "changelog": "Fix Watchlist items with archive idx (like Avengers: Doomsday) not opening on first click by calling ensure_index_loaded() in archive-select-item, archive-select-season, and archive-fetch-episodes.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

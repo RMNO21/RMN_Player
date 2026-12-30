@@ -307,7 +307,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.4"
+local app_version = "3.26.5"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -2232,6 +2232,7 @@ render = function(menu_type_override)
                 set_notice("info", "⟳ Playing " .. tostring(item.title or "") .. " " .. tostring(item.latest_ep_label or ""), 10)
                 mp.commandv("script-message", "open-url-load", item.latest_ep_url)
             elseif item.idx then
+                set_notice("info", "⟳ Loading " .. tostring(item.title or "item") .. "...", 6)
                 mp.commandv("script-message", "archive-select-item", tostring(item.idx))
             elseif item.f2m_url and item.f2m_url ~= "" then
                 set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)

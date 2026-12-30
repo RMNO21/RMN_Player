@@ -1871,6 +1871,7 @@ local function open_movie_versions(entry_idx)
 
 	local ok, json = pcall(utils.format_json, menu_data)
 	if ok and json then
+		notify_clear()
 		mp.commandv("script-message-to", "uosc", "open-menu", json)
 	end
 end
@@ -2839,8 +2840,13 @@ mp.register_script_message("archive-search-query", function(...)
 end)
 
 mp.register_script_message("archive-select-item", function(idx_str)
+	ensure_index_loaded()
 	local idx = tonumber(idx_str)
-	if not idx or not catalog[idx] then return end
+	if not idx or not catalog[idx] then
+		notify_warn("Archive entry not available")
+		return
+	end
+	notify_clear()
 	if catalog[idx].type == "series" then
 		open_series_seasons(idx)
 	else
@@ -2849,6 +2855,7 @@ mp.register_script_message("archive-select-item", function(idx_str)
 end)
 
 mp.register_script_message("archive-select-season", function(idx_str, season_str)
+	ensure_index_loaded()
 	local idx = tonumber(idx_str)
 	local s_num = tonumber(season_str)
 	if not idx or not s_num then return end
@@ -2856,6 +2863,7 @@ mp.register_script_message("archive-select-season", function(idx_str, season_str
 end)
 
 mp.register_script_message("archive-fetch-episodes", function(idx_str, season_str, ...)
+	ensure_index_loaded()
 	local idx = tonumber(idx_str)
 	local s_num = tonumber(season_str)
 	local folder = table.concat({...}, " ")
