@@ -5699,6 +5699,79 @@ mp.register_script_message("rmn-watchlist-backfill-posters", function()
 	end
 end)
 
+local cw_poster_cache_file = archive_dir .. "/cw-posters.json"
+local cw_poster_inflight = {}
+
+mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
+	local ok, items = pcall(utils.parse_json, json_str or "")
+	if not ok or type(items) ~= "table" then return end
+	local cache = {}
+	local cf = io.open(cw_poster_cache_file, "r")
+	if cf then
+		local raw = cf:read("*a"); cf:close()
+		local pok, d = pcall(utils.parse_json, raw or "")
+		if pok and type(d) == "table" then cache = d end
+	end
+	local curl_bin = is_windows() and "curl.exe" or "curl"
+	for _, it in ipairs(items) do
+		local clean_t = wl_clean_title(it.title)
+		local norm_t = normalize_text(clean_t)
+		local sub = (it.subtype == "series") and "series" or "movie"
+		local ckey = sub .. ":" .. norm_t
+		if norm_t ~= "" and not cache[ckey] and not cw_poster_inflight[ckey] then
+			cw_poster_inflight[ckey] = true
+			local api_url = "https://v3.sg.media-imdb.com/suggestion/x/" .. url_encode(clean_t) .. ".json"
+			mp.command_native_async({
+				name = "subprocess",
+				playback_only = false,
+				capture_stdout = true,
+				capture_stderr = false,
+				args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", "Mozilla/5.0", api_url },
+			}, function(sok, res)
+				cw_poster_inflight[ckey] = nil
+				if sok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+					local pok, data = pcall(utils.parse_json, res.stdout)
+					if pok and type(data) == "table" and type(data.d) == "table" then
+						local want_series = (sub == "series")
+						local best, best_sc = nil, -999
+						for _, d in ipairs(data.d) do
+							if type(d) == "table" and type(d.id) == "string" and d.id:match("^tt%d+$") and type(d.i) == "table" and d.i.imageUrl then
+								local q_lbl = tostring(d.q or ""):lower()
+								local is_tv = (q_lbl:find("tv") ~= nil) or (tostring(d.qid or ""):lower():find("tv") ~= nil)
+								local sc = 0
+								local dn = normalize_text(d.l or "")
+								if dn == norm_t then sc = sc + 100
+								elseif dn:find(norm_t, 1, true) or norm_t:find(dn, 1, true) then sc = sc + 40 end
+								if want_series and is_tv then sc = sc + 30
+								elseif (not want_series) and (not is_tv) then sc = sc + 30 end
+								if sc > best_sc then best_sc = sc; best = d end
+							end
+						end
+						if best and best_sc >= 30 then
+							local p_url = tostring(best.i.imageUrl):gsub("%._V1_%.", "._V1_UX300_.")
+							local rf = io.open(cw_poster_cache_file, "r")
+							local cur = {}
+							if rf then
+								local rraw = rf:read("*a"); rf:close()
+								local rok, rd = pcall(utils.parse_json, rraw or "")
+								if rok and type(rd) == "table" then cur = rd end
+							end
+							cur[ckey] = p_url
+							local wok, wj = pcall(utils.format_json, cur)
+							if wok and wj then
+								local tmp = cw_poster_cache_file .. ".tmp"
+								local wf = io.open(tmp, "w")
+								if wf then wf:write(wj); wf:close(); safe_replace_file(tmp, cw_poster_cache_file) end
+								mp.commandv("script-message", "rmn-watchlist-changed")
+							end
+						end
+					end
+				end
+			end)
+		end
+	end
+end)
+
 mp.register_event("file-loaded", sync_current_in_watchlist)
 mp.register_event("end-file", sync_current_in_watchlist)
 

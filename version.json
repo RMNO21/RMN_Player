@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.1",
-  "version_code": 3261,
+  "version": "3.26.2",
+  "version_code": 3262,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Hotfix: Resolve LuaJIT 60-upvalue limit error in rmn-home.lua render() that caused a blank Dashboard by consolidating Watchlist/Continue Watching state and helpers into a single WL table.",
+  "changelog": "Fix Watchlist poster overlays (allow slots 1-9 on watchlist tab), fix black screen when clicking Resume in Continue Watching (preserve key/idx and harden play_item), turn Resume into a real hoverable button, and resolve IMDb posters for Continue Watching cards.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

@@ -227,6 +227,11 @@ function WL.resolve_poster(title, is_series, imdb)
             end
         end
     end
+    local cw_cache = WL.cw_posters
+    if type(cw_cache) == "table" then
+        local ckey = want_sub .. ":" .. nt
+        if cw_cache[ckey] and cw_cache[ckey] ~= "" then return cw_cache[ckey] end
+    end
     return nil
 end
 
@@ -278,7 +283,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.1"
+local app_version = "3.26.2"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -395,7 +400,7 @@ local function prune_poster_cache(force)
     if not files then return end
     local now = os.time()
     local pinned = {}
-    for slot_idx = 1, 5 do
+    for slot_idx = 1, 9 do
         local st = poster_slots[slot_idx]
         if st and st.key then pinned[st.key] = true end
     end
@@ -439,7 +444,7 @@ end
 local function apply_poster_overlay(slot_idx)
     local st = poster_slots[slot_idx]
     local oid = POSTER_OVERLAY_BASE + slot_idx - 1
-    if not active or active_tab ~= "discover" or not st or not st.bgra then
+    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") or not st or not st.bgra then
         remove_poster_slot(slot_idx)
         return false
     end
@@ -474,8 +479,8 @@ local pump_poster_queue
 local function on_poster_ready(key)
     poster_last_used[key] = os.time()
     prune_poster_cache(false)
-    if not active or active_tab ~= "discover" then return end
-    for slot_idx = 1, 5 do
+    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") then return end
+    for slot_idx = 1, 9 do
         local st = poster_slots[slot_idx]
         if st and st.key == key then
             apply_poster_overlay(slot_idx)
@@ -637,8 +642,8 @@ $dst.UnlockBits($data); $dst.Dispose()
 end
 
 pump_poster_queue = function()
-    if not active or active_tab ~= "discover" then
-        -- Drop queued prefetch/visible jobs when leaving Discover or starting playback
+    if not active or (active_tab ~= "discover" and active_tab ~= "watchlist") then
+        -- Drop queued prefetch/visible jobs when leaving Discover/Watchlist or starting playback
         for i = #poster_queue, 1, -1 do
             local q = poster_queue[i]
             poster_inflight[q.key] = nil
@@ -1329,6 +1334,9 @@ local function load_state()
     local cd = read_json(WL.dismissed_file)
     WL.dismissed = (type(cd) == "table") and cd or {}
 
+    local cwp = read_json(thumb_dir .. "/cw-posters.json")
+    WL.cw_posters = (type(cwp) == "table") and cwp or {}
+
     -- Build smart Continue Watching list:
     --   Series: >= 2 watched/started episodes OR currently mid-episode (> 120s & not in last 30s credits)
     --   Movies: in-progress (>= 15 min, or >= 10% for shorter films > 5 min) & not in last 5 min credits
@@ -1390,6 +1398,8 @@ local function load_state()
                 if include then
                     cw_list[#cw_list + 1] = {
                         gid = gid,
+                        key = rep.key,
+                        idx = rep.idx,
                         title = rep.title,
                         source = rep.source,
                         path = rep.path,
@@ -1519,7 +1529,13 @@ local function play_item(item)
     if not item then return end
     if item.source == "stream" then
         set_notice("info", "⟳ Loading " .. tostring(item.title or "stream") .. "...", 15)
-        mp.commandv("script-message", "open-url-load-history", item.key)
+        if item.key and tostring(item.key) ~= "" then
+            mp.commandv("script-message", "open-url-load-history", tostring(item.key))
+        elseif item.url and tostring(item.url) ~= "" then
+            mp.commandv("script-message", "open-url-load", tostring(item.url))
+        else
+            set_notice("warn", "No playable stream URL for " .. tostring(item.title or "item"), 4.0)
+        end
     else
         local info = item.path and utils.file_info(item.path) or nil
         if not info or not info.is_file then
@@ -1529,7 +1545,11 @@ local function play_item(item)
             return
         end
         set_notice("info", "⟳ Opening " .. tostring(item.title or "file") .. "...", 10)
-        mp.commandv("script-message", "play-recent-file", tostring(item.idx))
+        if item.idx ~= nil then
+            mp.commandv("script-message", "play-recent-file", tostring(item.idx))
+        else
+            WL.open_local(item.path)
+        end
     end
 end
 
@@ -1793,6 +1813,19 @@ render = function(menu_type_override)
             remove_all_poster_overlays()
             load_state()
             mp.commandv("script-message", "rmn-watchlist-backfill-posters")
+            local missing_cw = {}
+            for i = 1, math.min(8, #WL.cw_items) do
+                local ci = WL.cw_items[i]
+                if ci and (not ci.poster or ci.poster == "") and ci.title and tostring(ci.title):find("[a-zA-Z]") and not tostring(ci.title):match("^%d+[%d%s_%-]*$") then
+                    missing_cw[#missing_cw + 1] = { title = ci.title, subtype = ci.is_series and "series" or "movie" }
+                end
+            end
+            if #missing_cw > 0 then
+                local ok_cw, j_cw = pcall(utils.format_json, missing_cw)
+                if ok_cw and j_cw then
+                    mp.commandv("script-message", "rmn-resolve-cw-posters", j_cw)
+                end
+            end
             WL.trigger_check(false)
             render()
         end },
@@ -2345,23 +2378,23 @@ render = function(menu_type_override)
                         draw_box(out, tx, bar_y, math.max(6 * s, tw * pct / 100), 4 * s, ci.completed and C.success or C.accent, nil, 2 * s)
                     end
 
-                    -- Bottom action buttons: Play/Next | ☆/★ | ✕
+                    -- Bottom action buttons: real interactive Resume/Next button | ☆/★ | ✕
                     local in_wl_c = WL.is_in(ci)
-                    draw_icon_btn(out, s, cid .. "_wl", tx + tw - 54 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, in_wl_c and "★" or "☆", C.btn_hover, function()
-                        WL.toggle(ci)
-                    end)
-                    draw_icon_btn(out, s, cid .. "_rm", tx + tw - 26 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, "✕", C.close_hover, function()
-                        dismiss_continue_item(ci)
-                    end)
-                    draw_text(out, tx, card_y + cw_card_h - 19 * s, ci.completed and (ci.next_url and "▶ Next EP" or "↻ Replay") or "▶ Resume", 10.5 * s, C.muted, 4, true)
-                    add_hitbox(cid, card_x, card_y, cw_card_w, cw_card_h - 32 * s, function()
+                    local play_lbl = ci.completed and (ci.next_url and "▶ Next EP" or "↻ Replay") or "▶ Resume"
+                    draw_button(out, s, cid .. "_play", tx, card_y + cw_card_h - 32 * s, math.max(58 * s, tw - 58 * s), 24 * s, play_lbl, false, function()
                         if ci.completed and ci.next_url then
                             mp.commandv("script-message", "open-url-load", ci.next_url)
                         else
                             play_item(ci)
                         end
+                    end, 10.5)
+                    draw_icon_btn(out, s, cid .. "_wl", tx + tw - 52 * s, card_y + cw_card_h - 31 * s, 23 * s, 22 * s, in_wl_c and "★" or "☆", C.btn_hover, function()
+                        WL.toggle(ci)
                     end)
-                    add_hitbox(cid .. "_play", tx, card_y + cw_card_h - 32 * s, tw - 58 * s, 28 * s, function()
+                    draw_icon_btn(out, s, cid .. "_rm", tx + tw - 25 * s, card_y + cw_card_h - 31 * s, 23 * s, 22 * s, "✕", C.close_hover, function()
+                        dismiss_continue_item(ci)
+                    end)
+                    add_hitbox(cid, card_x, card_y, cw_card_w, cw_card_h - 34 * s, function()
                         if ci.completed and ci.next_url then
                             mp.commandv("script-message", "open-url-load", ci.next_url)
                         else
@@ -3227,6 +3260,16 @@ end)
 mp.register_script_message("rmn-watchlist-changed", function()
     local wl = read_json(WL.file)
     if type(wl) == "table" then WL.items = wl end
+    local cw_cache = read_json(thumb_dir .. "/cw-posters.json")
+    if type(cw_cache) == "table" then
+        WL.cw_posters = cw_cache
+        for _, ci in ipairs(WL.cw_items) do
+            if not ci.poster or ci.poster == "" then
+                local ckey = (ci.is_series and "series:" or "movie:") .. WL.norm_title(ci.title)
+                if cw_cache[ckey] and cw_cache[ckey] ~= "" then ci.poster = cw_cache[ckey] end
+            end
+        end
+    end
     if active then render() end
 end)
 
