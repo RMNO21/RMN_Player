@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.0",
-  "version_code": 3260,
+  "version": "3.26.1",
+  "version_code": 3261,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Major Watchlist redesign with smart Continue Watching (series >=2 eps / movies in-progress), filter pills, Add-to-Watchlist from Search/History/Hero/Right-Click, automatic IMDb poster fetching, online-first (non-local) new episode & quality checker, and media-aware credits completion (movies 5 min, series 30s, zero -00:00).",
+  "changelog": "Hotfix: Resolve LuaJIT 60-upvalue limit error in rmn-home.lua render() that caused a blank Dashboard by consolidating Watchlist/Continue Watching state and helpers into a single WL table.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

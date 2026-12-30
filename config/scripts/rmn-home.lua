@@ -123,29 +123,33 @@ local discover_cat = "featured" -- "featured" | "imdb_movies" | "imdb_series" | 
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
 local discover_cache = { updated_at = 0, featured = {}, movies = {}, series = {}, imdb_movies = {}, imdb_series = {}, top = {} }
-local watchlist_file = thumb_dir .. "/watchlist.json"
 local theme_file = config_dir .. "/theme-settings.json"
-local watchlist_items = {}
-local watchlist_scroll = 0
-local watchlist_filter = "all" -- "all" | "continue" | "updates" | "plan" | "movies" | "series"
-local watchlist_page = 0
-local continue_page = 0
-local continue_items = {}
-local continue_dismissed_file = thumb_dir .. "/continue-dismissed.json"
-local continue_dismissed = {}
-local last_watchlist_check_ts = 0
+local set_active
+-- Single table to keep render() well under LuaJIT's 60-upvalue limit
+local WL = {
+    file = thumb_dir .. "/watchlist.json",
+    items = {},
+    scroll = 0,
+    filter = "all", -- "all" | "continue" | "updates" | "plan" | "movies" | "series"
+    page = 0,
+    cw_page = 0,
+    cw_items = {},
+    dismissed_file = thumb_dir .. "/continue-dismissed.json",
+    dismissed = {},
+    last_check_ts = 0,
+}
 
-local function wl_norm_title(t)
+function WL.norm_title(t)
     local s = tostring(t or ""):gsub("%s*%(%d%d%d%d%)%s*$", "")
     s = s:lower():gsub("[^%w]+", " "):match("^%s*(.-)%s*$") or ""
     return s
 end
 
-local function is_item_in_watchlist(it)
+function WL.is_in(it)
     if not it then return false end
-    local want_t = wl_norm_title(it.title)
+    local want_t = WL.norm_title(it.title)
     local want_sub = (it.subtype == "series" or it.season or it.episode) and "series" or "movie"
-    for _, w in ipairs(watchlist_items) do
+    for _, w in ipairs(WL.items) do
         if it.imdb and w.imdb and it.imdb ~= "" and w.imdb ~= "" and tostring(it.imdb):lower() == tostring(w.imdb):lower() then
             return true
         end
@@ -156,7 +160,7 @@ local function is_item_in_watchlist(it)
             and tostring(it.local_path):gsub("\\", "/"):lower() == tostring(w.local_path):gsub("\\", "/"):lower() then
             return true
         end
-        if want_t ~= "" and wl_norm_title(w.title) == want_t then
+        if want_t ~= "" and WL.norm_title(w.title) == want_t then
             local ws = (w.subtype == "series") and "series" or "movie"
             if ws == want_sub then return true end
         end
@@ -164,7 +168,7 @@ local function is_item_in_watchlist(it)
     return false
 end
 
-local function toggle_wl_via_archive(it)
+function WL.toggle(it)
     if not it or not it.title or it.title == "" then return end
     local payload = {
         title = tostring(it.title):gsub("%s*%(%d%d%d%d%)%s*$", ""),
@@ -184,7 +188,7 @@ local function toggle_wl_via_archive(it)
     end
 end
 
-local function fmt_safe_remaining(pos, dur, is_series)
+function WL.fmt_remaining(pos, dur, is_series)
     pos = tonumber(pos) or 0
     dur = tonumber(dur) or 0
     if dur <= 0 then return "" end
@@ -201,22 +205,22 @@ local function fmt_safe_remaining(pos, dur, is_series)
     return string.format("-%02d:%02d", m, s)
 end
 
-local function resolve_poster_from_caches(title, is_series, imdb)
+function WL.resolve_poster(title, is_series, imdb)
     if imdb and imdb ~= "" then
         return "https://live.metahub.space/poster/small/" .. tostring(imdb) .. "/img"
     end
-    local nt = wl_norm_title(title)
+    local nt = WL.norm_title(title)
     if nt == "" then return nil end
     local want_sub = is_series and "series" or "movie"
-    for _, w in ipairs(watchlist_items) do
-        if w.poster and w.poster ~= "" and wl_norm_title(w.title) == nt then
+    for _, w in ipairs(WL.items) do
+        if w.poster and w.poster ~= "" and WL.norm_title(w.title) == nt then
             return w.poster
         end
     end
     for _, src in ipairs({ discover_cache.featured, discover_cache.imdb_movies, discover_cache.imdb_series, discover_cache.movies, discover_cache.series }) do
         if type(src) == "table" then
             for _, d in ipairs(src) do
-                if type(d) == "table" and d.poster and d.poster ~= "" and wl_norm_title(d.title) == nt then
+                if type(d) == "table" and d.poster and d.poster ~= "" and WL.norm_title(d.title) == nt then
                     local ds = (d.subtype == "series") and "series" or "movie"
                     if ds == want_sub then return d.poster end
                 end
@@ -226,15 +230,14 @@ local function resolve_poster_from_caches(title, is_series, imdb)
     return nil
 end
 
-local set_active
-local function open_local_file_from_wl(p)
+function WL.open_local(p)
     if set_active then set_active(false) end
     mp.commandv("loadfile", p, "replace")
 end
 
-local function count_watchlist_updates()
+function WL.count_updates()
     local n = 0
-    for _, w in ipairs(watchlist_items) do
+    for _, w in ipairs(WL.items) do
         if w.update_badge and w.update_badge ~= "" then
             n = n + 1
         end
@@ -242,7 +245,7 @@ local function count_watchlist_updates()
     return n
 end
 
-local function clear_wl_update_fields(w)
+function WL.clear_updates(w)
     if not w then return end
     if w.pending_season then w.last_season = w.pending_season end
     if w.pending_ep_count then w.last_ep_count = w.pending_ep_count end
@@ -258,10 +261,10 @@ local function clear_wl_update_fields(w)
     w.pending_quality_label = nil
 end
 
-local function trigger_watchlist_check(force_osd)
+function WL.trigger_check(force_osd)
     local now = os.time()
-    if (not force_osd) and (now - last_watchlist_check_ts) < 30 then return end
-    last_watchlist_check_ts = now
+    if (not force_osd) and (now - WL.last_check_ts) < 30 then return end
+    WL.last_check_ts = now
     mp.commandv("script-message", "archive-check-watchlist", force_osd and "osd" or "silent")
 end
 local notice_level = nil        -- "info" | "warn" | "error" | nil
@@ -275,7 +278,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.26.0"
+local app_version = "3.26.1"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1320,11 +1323,11 @@ local function load_state()
         discover_cache.imdb_movies = (type(dc.imdb_movies) == "table") and dc.imdb_movies or {}
         discover_cache.imdb_series = (type(dc.imdb_series) == "table") and dc.imdb_series or {}
     end
-    local wl = read_json(watchlist_file)
-    watchlist_items = (type(wl) == "table") and wl or {}
+    local wl = read_json(WL.file)
+    WL.items = (type(wl) == "table") and wl or {}
 
-    local cd = read_json(continue_dismissed_file)
-    continue_dismissed = (type(cd) == "table") and cd or {}
+    local cd = read_json(WL.dismissed_file)
+    WL.dismissed = (type(cd) == "table") and cd or {}
 
     -- Build smart Continue Watching list:
     --   Series: >= 2 watched/started episodes OR currently mid-episode (> 120s & not in last 30s credits)
@@ -1335,7 +1338,7 @@ local function load_state()
         local grp = groups[gid]
         if grp and grp.items and #grp.items > 0 then
             local rep = grp.items[1]
-            local dismissed_at = tonumber(continue_dismissed[gid]) or 0
+            local dismissed_at = tonumber(WL.dismissed[gid]) or 0
             local rep_ts = tonumber(rep.updated_at) or 0
             if rep_ts > dismissed_at then
                 local pos = tonumber(rep.pos) or 0
@@ -1403,14 +1406,14 @@ local function load_state()
                         updated_at = rep_ts,
                         next_url = next_url,
                         next_badge = next_badge,
-                        poster = resolve_poster_from_caches(rep.title, grp.is_series, rep.imdb),
+                        poster = WL.resolve_poster(rep.title, grp.is_series, rep.imdb),
                     }
                 end
             end
         end
     end
     table.sort(cw_list, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
-    continue_items = cw_list
+    WL.cw_items = cw_list
 
     local tr = read_json(thumb_dir .. "/top_rated_cache.json")
     discover_cache.top = (type(tr) == "table") and tr or {}
@@ -1777,20 +1780,20 @@ render = function(menu_type_override)
             render()
         end },
         { id = "nav_watchlist", label = "★   Watchlist", hint = (function()
-            local upd = count_watchlist_updates()
+            local upd = WL.count_updates()
             if upd > 0 then return tostring(upd) .. " NEW" end
-            local tot = #watchlist_items + #continue_items
-            return (tot > 0) and tostring(#watchlist_items > 0 and #watchlist_items or #continue_items) or ""
+            local tot = #WL.items + #WL.cw_items
+            return (tot > 0) and tostring(#WL.items > 0 and #WL.items or #WL.cw_items) or ""
         end)(), active = (active_tab == "watchlist"), fn = function()
             active_tab = "watchlist"
-            watchlist_scroll = 0
-            watchlist_page = 0
-            continue_page = 0
+            WL.scroll = 0
+            WL.page = 0
+            WL.cw_page = 0
             remove_thumb_overlay()
             remove_all_poster_overlays()
             load_state()
             mp.commandv("script-message", "rmn-watchlist-backfill-posters")
-            trigger_watchlist_check(false)
+            WL.trigger_check(false)
             render()
         end },
         { id = "nav_archive",  label = "⌕   Archive",  hint = "^F", active = false, fn = function() mp.commandv("script-message", "archive-search") end },
@@ -2155,26 +2158,26 @@ render = function(menu_type_override)
 
     if active_tab == "watchlist" then
         remove_thumb_overlay()
-        local upd_count = count_watchlist_updates()
+        local upd_count = WL.count_updates()
 
         local function wl_remove(target)
             local kept = {}
-            for _, v in ipairs(watchlist_items) do
+            for _, v in ipairs(WL.items) do
                 local same = (target.url and v.url and v.url == target.url)
                     or (target.imdb and v.imdb and v.imdb ~= "" and v.imdb == target.imdb)
                     or (target.local_path and v.local_path and v.local_path == target.local_path)
                     or (target.title and v.title == target.title and (v.subtype or "") == (target.subtype or ""))
                 if not same then kept[#kept + 1] = v end
             end
-            watchlist_items = kept
-            write_json(watchlist_file, kept)
+            WL.items = kept
+            write_json(WL.file, kept)
             render()
         end
 
         local function open_wl_item(item)
             if item.update_badge and item.update_badge ~= "" then
-                clear_wl_update_fields(item)
-                write_json(watchlist_file, watchlist_items)
+                WL.clear_updates(item)
+                write_json(WL.file, WL.items)
             end
             if item.latest_ep_url and item.update_kind == "episode" then
                 set_notice("info", "⟳ Playing " .. tostring(item.title or "") .. " " .. tostring(item.latest_ep_label or ""), 10)
@@ -2196,22 +2199,22 @@ render = function(menu_type_override)
                 set_notice("info", "⟳ Finding stream for " .. tostring(item.title or "") .. "...", 15)
                 mp.commandv("script-message", "archive-open-imdb-item", item.imdb, item.subtype or "movie", tostring(item.year or 0), item.title or "")
             elseif item.local_path and item.local_path ~= "" then
-                open_local_file_from_wl(item.local_path)
+                WL.open_local(item.local_path)
             end
         end
 
         local function dismiss_continue_item(cw_it)
             if not cw_it or not cw_it.gid then return end
-            continue_dismissed[cw_it.gid] = os.time()
-            write_json(continue_dismissed_file, continue_dismissed)
+            WL.dismissed[cw_it.gid] = os.time()
+            write_json(WL.dismissed_file, WL.dismissed)
             load_state()
             render()
         end
 
         -- Build lookup of watch progress per normalized title so Saved Watchlist cards show live status
         local prog_map = {}
-        for _, cw_it in ipairs(continue_items) do
-            local nt = wl_norm_title(cw_it.title)
+        for _, cw_it in ipairs(WL.cw_items) do
+            local nt = WL.norm_title(cw_it.title)
             if nt ~= "" then prog_map[nt] = cw_it end
         end
 
@@ -2220,14 +2223,14 @@ render = function(menu_type_override)
         local btn_w_chk = 122 * s
         local btn_x_chk = cx + cw - btn_w_chk
         draw_button(out, s, "wl_check_btn", btn_x_chk, cy + 1 * s, btn_w_chk, 28 * s, "↻ Check Updates", false, function()
-            trigger_watchlist_check(true)
+            WL.trigger_check(true)
         end, 11.0)
         if upd_count > 0 then
             local btn_w_seen = 96 * s
             local btn_x_seen = btn_x_chk - btn_w_seen - 8 * s
             draw_button(out, s, "wl_seen_btn", btn_x_seen, cy + 1 * s, btn_w_seen, 28 * s, "✓ Mark Seen", true, function()
-                for _, w in ipairs(watchlist_items) do clear_wl_update_fields(w) end
-                write_json(watchlist_file, watchlist_items)
+                for _, w in ipairs(WL.items) do WL.clear_updates(w) end
+                write_json(WL.file, WL.items)
                 set_notice("info", "All watchlist updates marked as seen", 2.0)
                 render()
             end, 11.0)
@@ -2238,24 +2241,24 @@ render = function(menu_type_override)
         local pill_y, pill_h, pgap = cy, 30 * s, 7 * s
         local px_bar = cx
         local plan_count = 0
-        for _, w in ipairs(watchlist_items) do
-            if not prog_map[wl_norm_title(w.title)] then plan_count = plan_count + 1 end
+        for _, w in ipairs(WL.items) do
+            if not prog_map[WL.norm_title(w.title)] then plan_count = plan_count + 1 end
         end
         local wl_pills = {
             { id = "wl_f_all",      lbl = "All",                                   f = "all",      w = 54 * s },
-            { id = "wl_f_continue", lbl = "▶ Continue (" .. #continue_items .. ")", f = "continue", w = 108 * s },
+            { id = "wl_f_continue", lbl = "▶ Continue (" .. #WL.cw_items .. ")", f = "continue", w = 108 * s },
             { id = "wl_f_updates",  lbl = "🔔 Updates (" .. upd_count .. ")",       f = "updates",  w = 108 * s },
             { id = "wl_f_plan",     lbl = "Plan (" .. plan_count .. ")",           f = "plan",     w = 82 * s },
             { id = "wl_f_movies",   lbl = "Movies",                                f = "movies",   w = 72 * s },
             { id = "wl_f_series",   lbl = "Series",                                f = "series",   w = 70 * s },
         }
         for _, p in ipairs(wl_pills) do
-            local is_act = (watchlist_filter == p.f)
+            local is_act = (WL.filter == p.f)
             draw_button(out, s, p.id, px_bar, pill_y, p.w, pill_h, p.lbl, is_act, function()
-                watchlist_filter = p.f
-                watchlist_page = 0
-                watchlist_scroll = 0
-                continue_page = 0
+                WL.filter = p.f
+                WL.page = 0
+                WL.scroll = 0
+                WL.cw_page = 0
                 remove_all_poster_overlays()
                 render()
             end, 11.0)
@@ -2267,37 +2270,37 @@ render = function(menu_type_override)
         local used_slots = {}
 
         -- 1. Continue Watching Section (shown on "all" when non-empty, or full view on "continue")
-        local show_continue = ((watchlist_filter == "all" and #continue_items > 0) or watchlist_filter == "continue")
+        local show_continue = ((WL.filter == "all" and #WL.cw_items > 0) or WL.filter == "continue")
         if show_continue then
             local cw_cols = 4
             local cw_gap = 12 * s
             local cw_card_w = (cw - cw_gap * (cw_cols - 1)) / cw_cols
-            local cw_card_h = (watchlist_filter == "continue") and 168 * s or 116 * s
+            local cw_card_h = (WL.filter == "continue") and 168 * s or 116 * s
             local cw_thumb_w = math.floor(cw_card_w * 0.34)
-            local max_cw_page = math.max(0, #continue_items - cw_cols)
-            if continue_page > max_cw_page then continue_page = max_cw_page end
+            local max_cw_page = math.max(0, #WL.cw_items - cw_cols)
+            if WL.cw_page > max_cw_page then WL.cw_page = max_cw_page end
 
             draw_text(out, cx, cy + 10 * s, "▶  Continue Watching", 13.5 * s, C.text, 4, true)
-            if #continue_items > cw_cols then
+            if #WL.cw_items > cw_cols then
                 draw_icon_btn(out, s, "cw_prev", cx + cw - 66 * s, cy - 2 * s, 28 * s, 24 * s, "‹", C.btn_hover, function()
-                    continue_page = math.max(0, continue_page - cw_cols); render()
+                    WL.cw_page = math.max(0, WL.cw_page - cw_cols); render()
                 end)
                 draw_icon_btn(out, s, "cw_next", cx + cw - 32 * s, cy - 2 * s, 28 * s, 24 * s, "›", C.btn_hover, function()
-                    continue_page = math.min(max_cw_page, continue_page + cw_cols); render()
+                    WL.cw_page = math.min(max_cw_page, WL.cw_page + cw_cols); render()
                 end)
             end
             cy = cy + 28 * s
 
-            if #continue_items == 0 then
+            if #WL.cw_items == 0 then
                 draw_box(out, cx, cy, cw, 112 * s, C.card, C.border, 6 * s, hair)
                 draw_text(out, cx + cw / 2, cy + 48 * s, "No active movies or series yet", 13.5 * s, C.muted, 5, true)
                 draw_text(out, cx + cw / 2, cy + 72 * s, "Series with 2+ episodes or movies in progress appear here automatically", 11 * s, C.dim, 5, false)
                 cy = cy + 128 * s
             else
-                local cw_show = (watchlist_filter == "continue") and math.min(8, #continue_items - continue_page) or math.min(cw_cols, #continue_items - continue_page)
+                local cw_show = (WL.filter == "continue") and math.min(8, #WL.cw_items - WL.cw_page) or math.min(cw_cols, #WL.cw_items - WL.cw_page)
                 local idx_in_grid = 0
                 for slot_i = 1, cw_show do
-                    local ci = continue_items[continue_page + slot_i]
+                    local ci = WL.cw_items[WL.cw_page + slot_i]
                     if not ci then break end
                     local col = idx_in_grid % cw_cols
                     local row = math.floor(idx_in_grid / cw_cols)
@@ -2328,7 +2331,7 @@ render = function(menu_type_override)
                     elseif ci.completed then
                         sub_line = (ci.badge or "") .. " • Finished"
                     else
-                        local rem_s = fmt_safe_remaining(ci.pos, ci.dur, ci.is_series)
+                        local rem_s = WL.fmt_remaining(ci.pos, ci.dur, ci.is_series)
                         sub_line = (ci.badge and ci.badge ~= "" and (ci.badge .. " • ") or "") .. (rem_s ~= "" and rem_s or fmt_time(ci.pos))
                     end
                     draw_text(out, tx, card_y + 42 * s, sub_line, 10.5 * s, ci.completed and C.success or C.accent, 4, ci.completed or false)
@@ -2343,9 +2346,9 @@ render = function(menu_type_override)
                     end
 
                     -- Bottom action buttons: Play/Next | ☆/★ | ✕
-                    local in_wl_c = is_item_in_watchlist(ci)
+                    local in_wl_c = WL.is_in(ci)
                     draw_icon_btn(out, s, cid .. "_wl", tx + tw - 54 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, in_wl_c and "★" or "☆", C.btn_hover, function()
-                        toggle_wl_via_archive(ci)
+                        WL.toggle(ci)
                     end)
                     draw_icon_btn(out, s, cid .. "_rm", tx + tw - 26 * s, card_y + cw_card_h - 30 * s, 24 * s, 22 * s, "✕", C.close_hover, function()
                         dismiss_continue_item(ci)
@@ -2373,44 +2376,44 @@ render = function(menu_type_override)
         end
 
         -- 2. Saved Watchlist Section (filtered)
-        if watchlist_filter ~= "continue" then
+        if WL.filter ~= "continue" then
             local filtered_wl = {}
-            for _, w in ipairs(watchlist_items) do
-                local nt = wl_norm_title(w.title)
+            for _, w in ipairs(WL.items) do
+                local nt = WL.norm_title(w.title)
                 local has_upd = (w.update_badge and w.update_badge ~= "")
                 local is_ser = (w.subtype == "series")
                 local keep = true
-                if watchlist_filter == "updates" then keep = has_upd
-                elseif watchlist_filter == "plan" then keep = (not prog_map[nt])
-                elseif watchlist_filter == "movies" then keep = (not is_ser)
-                elseif watchlist_filter == "series" then keep = is_ser end
+                if WL.filter == "updates" then keep = has_upd
+                elseif WL.filter == "plan" then keep = (not prog_map[nt])
+                elseif WL.filter == "movies" then keep = (not is_ser)
+                elseif WL.filter == "series" then keep = is_ser end
                 if keep then filtered_wl[#filtered_wl + 1] = w end
             end
 
             local sec_title = "★  Saved Watchlist (" .. #filtered_wl .. ")"
-            if watchlist_filter == "updates" then sec_title = "🔔  New Updates (" .. #filtered_wl .. ")"
-            elseif watchlist_filter == "plan" then sec_title = "Plan to Watch (" .. #filtered_wl .. ")"
-            elseif watchlist_filter == "movies" then sec_title = "Saved Movies (" .. #filtered_wl .. ")"
-            elseif watchlist_filter == "series" then sec_title = "Saved Series (" .. #filtered_wl .. ")" end
+            if WL.filter == "updates" then sec_title = "🔔  New Updates (" .. #filtered_wl .. ")"
+            elseif WL.filter == "plan" then sec_title = "Plan to Watch (" .. #filtered_wl .. ")"
+            elseif WL.filter == "movies" then sec_title = "Saved Movies (" .. #filtered_wl .. ")"
+            elseif WL.filter == "series" then sec_title = "Saved Series (" .. #filtered_wl .. ")" end
 
             local card_count = 5
             local max_wl_page = math.max(0, #filtered_wl - card_count)
-            if watchlist_page > max_wl_page then watchlist_page = max_wl_page end
+            if WL.page > max_wl_page then WL.page = max_wl_page end
 
             draw_text(out, cx, cy + 10 * s, sec_title, 13.5 * s, C.text, 4, true)
             if #filtered_wl > card_count then
                 draw_icon_btn(out, s, "wl_prev", cx + cw - 66 * s, cy - 2 * s, 28 * s, 24 * s, "‹", C.btn_hover, function()
-                    watchlist_page = math.max(0, watchlist_page - card_count); render()
+                    WL.page = math.max(0, WL.page - card_count); render()
                 end)
                 draw_icon_btn(out, s, "wl_next", cx + cw - 32 * s, cy - 2 * s, 28 * s, 24 * s, "›", C.btn_hover, function()
-                    watchlist_page = math.min(max_wl_page, watchlist_page + card_count); render()
+                    WL.page = math.min(max_wl_page, WL.page + card_count); render()
                 end)
             end
             cy = cy + 28 * s
 
             if #filtered_wl == 0 then
                 draw_box(out, cx, cy, cw, 128 * s, C.card, C.border, 6 * s, hair)
-                local empty_msg = (watchlist_filter == "updates") and "All caught up — no new episodes or quality upgrades"
+                local empty_msg = (WL.filter == "updates") and "All caught up — no new episodes or quality upgrades"
                     or "Nothing saved here yet"
                 draw_text(out, cx + cw / 2, cy + 52 * s, empty_msg, 14 * s, C.muted, 5, true)
                 draw_text(out, cx + cw / 2, cy + 80 * s, "Click ☆ in Discover, Search (^F), History, or the Right-Click menu while watching", 11.5 * s, C.dim, 5, false)
@@ -2423,7 +2426,7 @@ render = function(menu_type_override)
                 local card_h = poster_h + foot_h
 
                 for slot = 1, card_count do
-                    local it = filtered_wl[watchlist_page + slot]
+                    local it = filtered_wl[WL.page + slot]
                     if it then
                         local card_x = cx + (slot - 1) * (card_w + gap)
                         local cid = "wl_card_" .. slot
@@ -2452,15 +2455,15 @@ render = function(menu_type_override)
                         local sub_p = {}
                         if it.update_badge and it.update_badge ~= "" then
                             sub_p[#sub_p + 1] = tostring(it.update_badge)
-                        elseif prog_map[wl_norm_title(it.title)] then
-                            local p_it = prog_map[wl_norm_title(it.title)]
+                        elseif prog_map[WL.norm_title(it.title)] then
+                            local p_it = prog_map[WL.norm_title(it.title)]
                             sub_p[#sub_p + 1] = p_it.completed and "✓ Done" or (p_it.badge or "Watching")
                         else
                             if it.year and tonumber(it.year) and tonumber(it.year) > 0 then sub_p[#sub_p + 1] = tostring(it.year) end
                             if it.rating and tonumber(it.rating) and tonumber(it.rating) > 0 then sub_p[#sub_p + 1] = string.format("★ %.1f", tonumber(it.rating)) end
                         end
                         local sub_col = (it.update_badge and it.update_badge ~= "") and ((it.update_kind == "quality") and C.badge_q_fg or C.badge_ep_fg)
-                            or (prog_map[wl_norm_title(it.title)] and C.accent or C.muted)
+                            or (prog_map[WL.norm_title(it.title)] and C.accent or C.muted)
                         draw_text(out, card_x + 8 * s, cy + poster_h + 38 * s, table.concat(sub_p, " • "), 10 * s, sub_col, 4, (it.update_badge ~= nil and it.update_badge ~= ""))
 
                         draw_icon_btn(out, s, cid .. "_rm", card_x + card_w - 28 * s, cy + poster_h + 26 * s, 22 * s, 22 * s, "✕", C.close_hover, function()
@@ -2476,7 +2479,7 @@ render = function(menu_type_override)
                 -- Remaining items as compact sleek rows
                 local row_h = 46 * s
                 local rgap = 8 * s
-                local list_start = watchlist_page + card_count + 1
+                local list_start = WL.page + card_count + 1
                 local max_rows = math.max(0, math.min(#filtered_wl - list_start + 1, math.floor((wh - cy - 14 * s) / (row_h + rgap))))
                 for r = 1, max_rows do
                     local it = filtered_wl[list_start + r - 1]
@@ -2591,7 +2594,7 @@ render = function(menu_type_override)
 
         local function is_in_watchlist(it)
             if not it then return false end
-            for _, w in ipairs(watchlist_items) do
+            for _, w in ipairs(WL.items) do
                 if (it.url and w.url == it.url) or (it.title and w.title == it.title and (w.subtype or "") == (it.subtype or "")) then
                     return true
                 end
@@ -2603,7 +2606,7 @@ render = function(menu_type_override)
             if not it then return end
             local kept = {}
             local removed = false
-            for _, w in ipairs(watchlist_items) do
+            for _, w in ipairs(WL.items) do
                 if (it.url and w.url == it.url) or (it.title and w.title == it.title and (w.subtype or "") == (it.subtype or "")) then
                     removed = true
                 else
@@ -2625,8 +2628,8 @@ render = function(menu_type_override)
             else
                 set_notice("info", "Removed from Watchlist: " .. tostring(it.title or ""), 2.5)
             end
-            watchlist_items = kept
-            write_json(watchlist_file, kept)
+            WL.items = kept
+            write_json(WL.file, kept)
             render()
         end
 
@@ -2767,7 +2770,7 @@ render = function(menu_type_override)
             hero.completed = true
             pct = 100
         end
-        local hero_rem = fmt_safe_remaining(hero.pos, hero.dur, hero_is_series)
+        local hero_rem = WL.fmt_remaining(hero.pos, hero.dur, hero_is_series)
         local time_label = hero.completed and "✓"
             or (hero.dur > 0 and string.format("%s / %s  (%s)", fmt_time(hero.pos), fmt_time(hero.dur), hero_rem) or fmt_time(hero.pos))
 
@@ -2829,9 +2832,9 @@ render = function(menu_type_override)
             draw_button(out, s, "hero_archive", rx + 158 * s, cy + 138 * s, 126 * s, 40 * s, "⌕  Archive", false, function()
                 mp.commandv("script-message", "archive-search")
             end, 13)
-            local hero_in_wl = is_item_in_watchlist(hero)
+            local hero_in_wl = WL.is_in(hero)
             draw_icon_btn(out, s, "hero_wl", rx + 294 * s, cy + 138 * s, 40 * s, 40 * s, hero_in_wl and "★" or "☆", C.btn_hover, function()
-                toggle_wl_via_archive(hero)
+                WL.toggle(hero)
             end)
         end
     else
@@ -2890,16 +2893,16 @@ render = function(menu_type_override)
 
             local r_is_ser = (it.season ~= nil or it.episode ~= nil)
             local r_comp = it.completed or (has_rmn_common and rmn_common.is_media_completed and rmn_common.is_media_completed(it.pos, it.dur, r_is_ser))
-            local r_rem = fmt_safe_remaining(it.pos, it.dur, r_is_ser)
+            local r_rem = WL.fmt_remaining(it.pos, it.dur, r_is_ser)
             local t_str = r_comp and "✓"
                 or (it.dur > 0 and string.format("%s (%s)", fmt_time(it.pos), r_rem) or fmt_time(it.pos))
 
             draw_text(out, cx + 58 * s, cy + 20 * s, it.title, 14.5 * s, C.text, 4, true)
             draw_text(out, cx + 58 * s, cy + 39 * s, it.has_new_ep and (it.badge .. "  •  NEW EP") or it.badge, 11 * s, it.has_new_ep and C.accent or C.muted, 4, it.has_new_ep == true)
             draw_text(out, cx + list_w - 152 * s, cy + 28 * s, t_str, 12 * s, r_comp and C.success or C.muted, 6, false)
-            local r_in_wl = is_item_in_watchlist(it)
+            local r_in_wl = WL.is_in(it)
             draw_icon_btn(out, s, rid .. "_wl", cx + list_w - 138 * s, cy + 11 * s, 34 * s, 34 * s, r_in_wl and "★" or "☆", C.btn_hover, function()
-                toggle_wl_via_archive(it)
+                WL.toggle(it)
             end)
             draw_icon_btn(out, s, rid .. "_rm", cx + list_w - 96 * s, cy + 11 * s, 34 * s, 34 * s, "✕", C.close_hover, function()
                 remove_history_item(it)
@@ -2999,7 +3002,7 @@ local function on_wheel(delta)
         return
     end
     if active_tab == "watchlist" then
-        watchlist_scroll = math.max(0, watchlist_scroll + delta)
+        WL.scroll = math.max(0, WL.scroll + delta)
         render()
         return
     end
@@ -3216,14 +3219,14 @@ mp.register_script_message("rmn-go-home", function()
 end)
 
 mp.register_script_message("rmn-watchlist-updated", function()
-    local wl = read_json(watchlist_file)
-    if type(wl) == "table" then watchlist_items = wl end
+    local wl = read_json(WL.file)
+    if type(wl) == "table" then WL.items = wl end
     if active then render() end
 end)
 
 mp.register_script_message("rmn-watchlist-changed", function()
-    local wl = read_json(watchlist_file)
-    if type(wl) == "table" then watchlist_items = wl end
+    local wl = read_json(WL.file)
+    if type(wl) == "table" then WL.items = wl end
     if active then render() end
 end)
 
