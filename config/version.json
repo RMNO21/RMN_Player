@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.26.12",
-  "version_code": 3272,
+  "version": "3.26.13",
+  "version_code": 3273,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Watch Together Safe Typing Mode: include 't' and 'T' in inline auto-chat keys so pressing 't' starts typing directly instead of opening the center chat palette menu.",
+  "changelog": "Watch Together Safe Typing: automatically close the inline chat textbox and hide the chat overlay when the textbox is cleared (empty).",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

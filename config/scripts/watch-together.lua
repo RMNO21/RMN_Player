@@ -2117,10 +2117,19 @@ local function open_chat_input(initial_text)
     if has_init and (not mp.get_property_bool("idle-active", true)) and has_input and mp_input and mp_input.get then
         chat_input_open = true
         render_chat_overlay()
+        local opened_at = mp.get_time() or 0
         mp_input.get({
             prompt = "Chat (" .. display_name .. ") > ",
             default_text = initial_text,
             cursor_position = #initial_text + 1,
+            edited = function(text)
+                if not chat_input_open then return end
+                if (not text or text == "") and ((mp.get_time() or 0) - opened_at) >= 0.04 then
+                    chat_input_open = false
+                    mp_input.terminate()
+                    render_chat_overlay()
+                end
+            end,
             submit = function(text)
                 chat_input_open = false
                 mp_input.terminate()
