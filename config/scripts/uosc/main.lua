@@ -20,7 +20,7 @@ defaults = {
 	timeline_style = 'line',
 	timeline_line_width = 2,
 	timeline_size = 40,
-	progress = 'windowed',
+	progress = 'never',
 	progress_size = 2,
 	progress_line_width = 20,
 	timeline_persistency = '',
@@ -1060,6 +1060,13 @@ function create_default_menu_items()
 	local ab_hint = (ab_a and ab_b) and t('Active') or (ab_a and t('A set') or t('Off'))
 	local sub_delay_hint = (math.abs(cur_sub_delay) >= 0.01) and string.format('%+.1fs', cur_sub_delay) or '0.0s'
 	local audio_delay_hint = (math.abs(cur_audio_delay) >= 0.01) and string.format('%+.1fs', cur_audio_delay) or '0.0s'
+	local cur_progress = options.progress or 'never'
+	local progress_labels = {
+		never = t('Off'),
+		fullscreen = t('Fullscreen'),
+		always = t('Always'),
+		windowed = t('Windowed'),
+	}
 	local has_chapters = (mp.get_property_number('chapter-list/count', 0) or 0) > 0
 	local wt_is_active = get_rmn_str('user-data/rmn/wt-active', 'no') == 'yes'
 	local wt_name = get_rmn_str('user-data/rmn/wt-name', '')
@@ -1196,6 +1203,16 @@ function create_default_menu_items()
 						{title = (cur_ambient_mode == 'off' and '● ' or '') .. t('Normal (Off)'), hint = (cur_ambient_mode == 'off' and 'ACTIVE • ' or '') .. t('Default black bars'), value = 'script-message set-ambient-fill-mode off', active = (cur_ambient_mode == 'off')},
 						{title = (cur_ambient_mode == 'solid' and '● ' or '') .. t('Solid Color'), hint = (cur_ambient_mode == 'solid' and 'ACTIVE • ' or '') .. t('Fullscreen solid fill'), value = 'script-message set-ambient-fill-mode solid', active = (cur_ambient_mode == 'solid')},
 						{title = (cur_ambient_mode == 'ambient' and '● ' or '') .. t('Ambient Glow'), hint = (cur_ambient_mode == 'ambient' and 'ACTIVE • ' or '') .. t('Fullscreen blurred glow'), value = 'script-message set-ambient-fill-mode ambient', active = (cur_ambient_mode == 'ambient')},
+					},
+				},
+				{
+					title = t('Minimal Bottom Timeline'),
+					hint = progress_labels[cur_progress] or t('Off'),
+					icon = 'linear_scale',
+					items = {
+						{title = (cur_progress == 'never' and '● ' or '') .. t('Off (Default)'), value = 'script-message set-minimal-timeline never', active = (cur_progress == 'never')},
+						{title = (cur_progress == 'fullscreen' and '● ' or '') .. t('Fullscreen Only'), hint = (cur_progress == 'fullscreen' and 'ACTIVE • ' or '') .. t('2px watched bar in fullscreen'), value = 'script-message set-minimal-timeline fullscreen', active = (cur_progress == 'fullscreen')},
+						{title = (cur_progress == 'always' and '● ' or '') .. t('Always'), hint = (cur_progress == 'always' and 'ACTIVE • ' or '') .. t('Windowed & Fullscreen'), value = 'script-message set-minimal-timeline always', active = (cur_progress == 'always')},
 					},
 				},
 				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
@@ -2603,6 +2620,46 @@ mp.register_script_message('rmn-uosc-apply-theme', function(theme_name)
 	fg, bg = config.color.foreground, config.color.background
 	fgt, bgt = config.color.foreground_text, config.color.background_text
 	request_render()
+end)
+
+-- Persistent Minimal Bottom Timeline (stored in ui-progress-settings.json, never overwritten by updates)
+local rmn_progress_settings_file = mp.command_native({'expand-path', '~~home/ui-progress-settings.json'})
+local rmn_valid_progress = { never = 'Off', fullscreen = 'Fullscreen Only', always = 'Always', windowed = 'Windowed Only' }
+
+local function apply_minimal_timeline(mode, persist, show_osd)
+	if not rmn_valid_progress[mode] then mode = 'never' end
+	options.progress = mode
+	mp.set_property('user-data/rmn/minimal-timeline', mode)
+	Elements:maybe('timeline', 'decide_progress_size')
+	request_render()
+	if persist then
+		local ok, s = pcall(utils.format_json, { progress = mode })
+		if ok and s then
+			local f = io.open(rmn_progress_settings_file, 'w')
+			if f then f:write(s); f:close() end
+		end
+	end
+	if show_osd then
+		mp.osd_message('Minimal Timeline: ' .. rmn_valid_progress[mode], 2.0)
+	end
+end
+
+do
+	local saved_mode = 'never'
+	local f = io.open(rmn_progress_settings_file, 'r')
+	if f then
+		local raw = f:read('*a')
+		f:close()
+		local ok, d = pcall(utils.parse_json, raw or '')
+		if ok and type(d) == 'table' and rmn_valid_progress[d.progress] then
+			saved_mode = d.progress
+		end
+	end
+	apply_minimal_timeline(saved_mode, false, false)
+end
+
+mp.register_script_message('set-minimal-timeline', function(mode)
+	apply_minimal_timeline(mode, true, true)
 end)
 
 -- Initial commit

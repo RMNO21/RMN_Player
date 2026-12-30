@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.25.3",
-  "version_code": 3253,
+  "version": "3.25.4",
+  "version_code": 3254,
   "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Zero-resource Pause Mode (stops all background periodic timers, subprocess forks, and redundant OLED redraws while paused or idle; keeps decoder & stream cache hot for 0ms instant resume).",
+  "changelog": "Add persistent Minimal Bottom Timeline menu option (Off by default, Fullscreen Only, or Always) stored in ui-progress-settings.json so it persists across restarts and updates.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
