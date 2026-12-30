@@ -1,15 +1,13 @@
--- watch-together.lua — Symmetric Co-Host Realtime Watch Together (v3.19.0)
--- Transport: Persistent TLS MQTT 3.1.1 bridge (broker.emqx.io:8883 <-> broker.hivemq.com:8883)
---   - Zero daily message limits (unlike ntfy.sh 250/day cap).
---   - Zero server cost, zero port forwarding, zero external dependencies.
---   - Native RETAIN=1 so late joiners receive exact stream URL & timestamp in < 100ms.
---   - Cross-platform: pure-stdlib Python3 bridge on Linux/macOS, built-in .NET SslStream on Windows.
---
--- Single-Authority Co-Host Handoff Protocol (v3.18.3 verified 10/10 PASS):
---   - Both peers are equal co-hosts; either can Pause, Play, Seek, change Speed, or switch episodes.
---   - Synchronous authority handoff (`owner_pid`, Lamport clock `clk`) prevents watchdog clobbering.
---   - Exact echo suppression (`expect_pause`, `expect_speed`, `pending_remote_seeks`, `last_remote_url`).
---   - Strict 0.30s watchdog enforces pause/play, paused-frame seek, exact seek (>0.65s), +-5% nudge.
+-- watch-together.lua — Symmetric Co-Host Realtime Watch Together (v3.25.0)
+-- Features:
+--   - Persistent TLS MQTT 3.1.1 bridge (broker.emqx.io:8883 <-> broker.hivemq.com:8883)
+--   - Strict 10s PINGREQ / 8s PINGRESP timeout + MQTT LWT + anti-split-brain broker convergence
+--   - Dashboard-first ON/OFF trigger (no active video required; stays connected in Dashboard)
+--   - Persistent display name, live peer roster, 1-click Save Friend (zero code exchange later)
+--   - End-to-end encrypted Chat Delivery ACK (`chat` + `chat_ack` + retry + real failure error)
+--   - Manual `Check Connection & Sync` (<= 5s OK, > 5s auto-fix immediately)
+--   - Stale retained message guard (3h) + local file playback sync support
+--   - Full live UI snapshot exported to `user-data/rmn/wt-ui-json` for Dashboard (`rmn-home.lua`)
 
 local mp = require("mp")
 local msg = require("mp.msg")
@@ -28,6 +26,43 @@ local function is_windows()
     return mp.get_property_native("platform") == "windows" or package.config:sub(1, 1) == "\\"
 end
 
+local function utf8_truncate(str, max_chars)
+    local s = tostring(str or "")
+    local chars = 0
+    local i = 1
+    local len = #s
+    while i <= len do
+        local b = s:byte(i)
+        local step = 1
+        if b >= 240 then step = 4
+        elseif b >= 224 then step = 3
+        elseif b >= 192 then step = 2 end
+        if chars >= max_chars then
+            return s:sub(1, i - 1)
+        end
+        chars = chars + 1
+        i = i + step
+    end
+    return s
+end
+
+local function sanitize_name(name, fallback)
+    local s = tostring(name or ""):gsub("[\r\n\t]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    s = utf8_truncate(s, 24)
+    if s == "" then return fallback or "Player" end
+    return s
+end
+
+local function sanitize_chat(text)
+    local s = tostring(text or ""):gsub("[\r\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return utf8_truncate(s, 240)
+end
+
+local function get_default_name()
+    local u = os.getenv("USER") or os.getenv("USERNAME") or os.getenv("LOGNAME") or "Player"
+    return sanitize_name(u, "Player")
+end
+
 local config_dir = get_config_dir()
 local wt_crypto = nil
 do
@@ -37,14 +72,18 @@ do
         wt_crypto = mod_c
     end
 end
+
 local settings_file = config_dir .. "/watch-together-settings.json"
 local brokers_csv = "broker.emqx.io,broker.hivemq.com"
 local broker_port = 8883
 local active_broker = ""
+local is_backup_broker = false
 local chat_pos = "top-right" -- "top-right" | "top-center" | "top-left" | "bottom-left" | "bottom-right"
 local safe_typing_mode = true
 local safe_bindings_active = false
-local saved_friends = {} -- { { name = "Ali", code = "XXXX-XXXX-XXXX" }, ... }
+local display_name = get_default_name()
+local my_room_code = nil -- persistent 12-char normalized personal room code
+local saved_friends = {} -- { { name = "Ali", code = "XXXX..." }, ... }
 
 local SAFE_TYPING_KEYS = {
     "a", "b", "c", "d", "e", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "u", "v", "w", "x", "y", "z",
@@ -60,59 +99,6 @@ local VALID_CHAT_POS = {
     ["bottom-left"] = true,
     ["bottom-right"] = true,
 }
-
-local function load_settings()
-    local f = io.open(settings_file, "r")
-    if not f then return end
-    local raw = f:read("*a")
-    f:close()
-    local ok, d = pcall(utils.parse_json, raw or "")
-    if ok and type(d) == "table" then
-        if type(d.brokers) == "string" and d.brokers ~= "" then
-            brokers_csv = d.brokers
-        end
-        local p = tonumber(d.port)
-        if p and p > 0 and p < 65536 then
-            broker_port = math.floor(p)
-        end
-        if type(d.chat_pos) == "string" and VALID_CHAT_POS[d.chat_pos] then
-            chat_pos = d.chat_pos
-        end
-        if type(d.safe_typing) == "boolean" then
-            safe_typing_mode = d.safe_typing
-        end
-        if type(d.friends) == "table" then
-            saved_friends = {}
-            for _, fr in ipairs(d.friends) do
-                if type(fr) == "table" and type(fr.name) == "string" and fr.name ~= "" and type(fr.code) == "string" then
-                    local clean = fr.code:upper():gsub("[^A-Z0-9]", "")
-                    if #clean >= 8 and #clean <= 24 then
-                        saved_friends[#saved_friends + 1] = { name = fr.name, code = clean }
-                    end
-                end
-            end
-        end
-    end
-end
-
-local function save_settings()
-    local payload = {
-        brokers = brokers_csv,
-        port = broker_port,
-        chat_pos = chat_pos,
-        safe_typing = safe_typing_mode,
-        friends = saved_friends,
-    }
-    local ok, s = pcall(utils.format_json, payload)
-    if not ok or not s then return end
-    local tmp = settings_file .. ".tmp"
-    local f = io.open(tmp, "w")
-    if f then
-        f:write(s)
-        f:close()
-        os.rename(tmp, settings_file)
-    end
-end
 
 local ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 local rng_seeded = false
@@ -165,11 +151,6 @@ local function random_token(len)
     return table.concat(t)
 end
 
-local function generate_invite_code()
-    local raw = random_token(12)
-    return raw:sub(1, 4) .. "-" .. raw:sub(5, 8) .. "-" .. raw:sub(9, 12)
-end
-
 local function normalize_code(code)
     if not code then return nil end
     local clean = tostring(code):upper():gsub("[^A-Z0-9]", "")
@@ -183,6 +164,81 @@ local function format_code_display(clean)
         return clean:sub(1, 4) .. "-" .. clean:sub(5, 8) .. "-" .. clean:sub(9, 12)
     end
     return clean
+end
+
+local function generate_invite_code()
+    local raw = random_token(12)
+    return raw:sub(1, 4) .. "-" .. raw:sub(5, 8) .. "-" .. raw:sub(9, 12)
+end
+
+local function get_primary_broker()
+    local first = brokers_csv:match("^%s*([^,%s]+)")
+    return first or "broker.emqx.io"
+end
+
+local function load_settings()
+    local f = io.open(settings_file, "r")
+    if f then
+        local raw = f:read("*a")
+        f:close()
+        local ok, d = pcall(utils.parse_json, raw or "")
+        if ok and type(d) == "table" then
+            if type(d.brokers) == "string" and d.brokers ~= "" then
+                brokers_csv = d.brokers
+            end
+            local p = tonumber(d.port)
+            if p and p > 0 and p < 65536 then
+                broker_port = math.floor(p)
+            end
+            if type(d.chat_pos) == "string" and VALID_CHAT_POS[d.chat_pos] then
+                chat_pos = d.chat_pos
+            end
+            if type(d.safe_typing) == "boolean" then
+                safe_typing_mode = d.safe_typing
+            end
+            if type(d.display_name) == "string" and d.display_name ~= "" then
+                display_name = sanitize_name(d.display_name, display_name)
+            end
+            if type(d.my_room_code) == "string" then
+                my_room_code = normalize_code(d.my_room_code)
+            end
+            if type(d.friends) == "table" then
+                saved_friends = {}
+                for _, fr in ipairs(d.friends) do
+                    if type(fr) == "table" and type(fr.name) == "string" and fr.name ~= "" and type(fr.code) == "string" then
+                        local clean = normalize_code(fr.code)
+                        if clean then
+                            saved_friends[#saved_friends + 1] = { name = sanitize_name(fr.name, "Friend"), code = clean }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not my_room_code then
+        my_room_code = normalize_code(generate_invite_code())
+    end
+end
+
+local function save_settings()
+    local payload = {
+        brokers = brokers_csv,
+        port = broker_port,
+        chat_pos = chat_pos,
+        safe_typing = safe_typing_mode,
+        display_name = display_name,
+        my_room_code = my_room_code,
+        friends = saved_friends,
+    }
+    local ok, s = pcall(utils.format_json, payload)
+    if not ok or not s then return end
+    local tmp = settings_file .. ".tmp"
+    local f = io.open(tmp, "w")
+    if f then
+        f:write(s)
+        f:close()
+        os.rename(tmp, settings_file)
+    end
 end
 
 local function code_to_topic(clean_code)
@@ -270,6 +326,13 @@ local function get_active_online_url()
     return nil
 end
 
+local function get_local_media_name()
+    if mp.get_property_bool("idle-active", true) then return nil end
+    local p = mp.get_property("path") or ""
+    if p == "" or get_active_online_url() then return nil end
+    return mp.get_property("filename") or mp.get_property("media-title") or nil
+end
+
 -- ============================================================================
 -- Symmetric Co-Host State
 -- ============================================================================
@@ -279,16 +342,21 @@ local room_code = nil
 local room_topic = nil
 local room_enc_key = nil
 local room_mac_key = nil
+local active_friend_name = nil
 local session_gen = 0
-local host_code_announced = false
+local room_announced = false
 
 -- Logical clock & authority handoff
 local lamport = 0
 local owner_pid = nil
 local last_sent_ts = 0
 
--- Persistent TLS MQTT bridge IPC
+-- Persistent TLS MQTT bridge IPC & health
 local bridge_handle = nil
+local bridge_connected = false
+local connected_since = 0
+local bridge_restarts = 0
+local bridge_restart_timer = nil
 local outbox_file = nil
 local inbox_file = nil
 local inbox_offset = 0
@@ -296,7 +364,9 @@ local inbox_timer = nil
 local heartbeat_timer = nil
 local broadcast_timer = nil
 local sync_timer = nil
-local srv_clock_offset = nil
+local ui_export_timer = nil
+local last_presence_hb = 0
+local last_hello_reply_ts = 0
 local last_loaded_url = nil
 local pending_stream_url = nil
 local remote_state = nil -- { pause, pos, speed, recv_time, srv_age, clk, pid }
@@ -305,6 +375,9 @@ local applying_remote = false
 local nudge_active = false
 local last_drift = 0
 
+-- Live Peer Roster
+local peers = {} -- peers[pid] = { pid, name, activity, title, pos, pause, broker, last_seen }
+
 -- Exact echo-suppression tracking
 local expect_pause = nil
 local expect_speed = nil
@@ -312,17 +385,100 @@ local pending_remote_seeks = 0
 local last_remote_seek_ts = 0
 local last_remote_url = nil
 
--- RTT ping measurement (seconds, from MQTT PINGREQ/PINGRESP)
+-- RTT ping measurement & manual sync probe state
 local my_rtt = nil
 local join_state = "idle" -- "idle" | "connecting" | "waiting" | "loading" | "error"
 local join_msg = ""
+local pending_probe = nil -- { req_id, sent_at, silent, timer }
+local last_sync_check_msg = ""
+local last_sync_check_level = "info"
+local decrypt_fail_count = 0
+local last_decrypt_warn_ts = 0
 
--- Minimal 2-person chat overlay (top-right, 100% invisible when empty)
+-- Minimal chat state & overlay
 local has_input, mp_input = pcall(require, "mp.input")
 local chat_overlay = mp.create_osd_overlay("ass-events")
-local chat_history = {} -- { { from = "You"|"Friend", text = "...", expires = mp.get_time()+5 } }
+local chat_history = {} -- { mid, kind="me"|"peer"|"sys", sender, text, status="sending"|"delivered"|"failed", err, time_str, expires, retries, acked_by }
+local seen_chat_mids = {}
 local chat_input_open = false
 local chat_render_timer = nil
+local unread_chat = 0
+local ui_export_dirty = false
+local last_ui_export_ts = 0
+
+-- Forward declarations (prevents any FORWARD_REF_WARN in tests/check_lua.lua)
+local apply_safe_typing_keys
+local clear_safe_typing_keys
+local sync_user_data
+local export_ui_snapshot
+local render_chat_overlay
+local start_mqtt_bridge
+local publish_local_state
+local send_presence
+local run_sync_check
+local send_chat_message
+local stop_session
+local start_or_open_room
+
+local function peer_count()
+    local n = 0
+    for _ in pairs(peers) do n = n + 1 end
+    return n
+end
+
+local function is_friend_code_saved(code)
+    local clean = normalize_code(code)
+    if not clean then return false end
+    for _, fr in ipairs(saved_friends) do
+        if fr.code == clean then return true end
+    end
+    return false
+end
+
+local function is_peer_saved(peer_name, code)
+    local clean = normalize_code(code)
+    local lo = tostring(peer_name or ""):lower()
+    for _, fr in ipairs(saved_friends) do
+        if fr.code == clean and fr.name:lower() == lo then
+            return true
+        end
+    end
+    return false
+end
+
+local function touch_peer(pid, name, extra)
+    if not pid or pid == "" or pid == my_pid then return nil end
+    local now = mp.get_time() or 0
+    local p = peers[pid]
+    if not p then
+        p = {
+            pid = pid,
+            name = sanitize_name(name, "Friend"),
+            activity = "dashboard",
+            title = "",
+            pos = 0,
+            pause = false,
+            broker = "",
+            last_seen = now,
+        }
+        peers[pid] = p
+    else
+        p.last_seen = now
+        if name and name ~= "" then
+            p.name = sanitize_name(name, p.name)
+        end
+    end
+    if type(extra) == "table" then
+        if extra.activity == "playing" or extra.activity == "dashboard" then
+            p.activity = extra.activity
+        end
+        if type(extra.title) == "string" then p.title = extra.title end
+        if tonumber(extra.pos) then p.pos = tonumber(extra.pos) end
+        if type(extra.pause) == "boolean" then p.pause = extra.pause end
+        if type(extra.broker) == "string" and extra.broker ~= "" then p.broker = extra.broker end
+    end
+    return p
+end
 
 local function set_join_status(st, text)
     join_state = st or "idle"
@@ -330,6 +486,19 @@ local function set_join_status(st, text)
     mp.set_property("user-data/rmn/wt-join-state", join_state)
     mp.set_property("user-data/rmn/wt-join-msg", join_msg)
     mp.commandv("script-message", "rmn-wt-status-changed", join_state, join_msg)
+end
+
+local function notify_dashboard(level, text, ttl)
+    if not text or text == "" then return end
+    last_sync_check_msg = text
+    last_sync_check_level = level or "info"
+    ui_export_dirty = true
+    if mp.get_property_bool("idle-active", true) then
+        mp.commandv("script-message", "rmn-home-notice", level or "info", text)
+    end
+    if ttl and ttl > 0 then
+        mp.osd_message(text, ttl)
+    end
 end
 
 local function ass_esc(s)
@@ -341,7 +510,6 @@ local function mpv_color_to_ass(col, fallback, fallback_alpha)
     local s = tostring(col)
     local a_hex, r8, g8, b8 = s:match("#(%x%x)(%x%x)(%x%x)(%x%x)")
     if a_hex then
-        -- mpv returns #AARRGGBB (AA=FF opaque -> ASS alpha 00)
         local inv_a = 255 - (tonumber(a_hex, 16) or 255)
         return "&H" .. b8:upper() .. g8:upper() .. r8:upper() .. "&", string.format("&H%02X&", inv_a)
     end
@@ -352,8 +520,8 @@ local function mpv_color_to_ass(col, fallback, fallback_alpha)
     return fallback, fallback_alpha
 end
 
-local function render_chat_overlay()
-    if not active then
+render_chat_overlay = function()
+    if not active or mp.get_property_bool("idle-active", true) then
         chat_overlay.data = ""
         chat_overlay:update()
         return
@@ -383,8 +551,20 @@ local function render_chat_overlay()
 
     local lines = {}
     for _, m in ipairs(visible) do
-        -- Message text only (no sender name prefix)
-        lines[#lines + 1] = ass_esc(m.text)
+        local txt = ass_esc(m.text)
+        if m.kind == "me" then
+            if m.status == "sending" then
+                lines[#lines + 1] = "⏳ " .. txt
+            elseif m.status == "delivered" then
+                lines[#lines + 1] = "✓ " .. txt
+            else
+                lines[#lines + 1] = "{\\1c&H6E6EF0&}✕ Not delivered: " .. txt .. "{\\1c&HFFFFFF&}"
+            end
+        elseif m.kind == "peer" then
+            lines[#lines + 1] = ass_esc(m.sender or "Friend") .. ": " .. txt
+        else
+            lines[#lines + 1] = "{\\1c&HAEA19B&}" .. txt .. "{\\1c&HFFFFFF&}"
+        end
     end
 
     local ow, oh = mp.get_osd_size()
@@ -393,7 +573,6 @@ local function render_chat_overlay()
     chat_overlay.res_x = ow
     chat_overlay.res_y = oh
 
-    -- Match active subtitle font, size, color, border & shadow exactly
     local sub_font = mp.get_property("sub-font") or "Vazirmatn"
     local sub_size = (mp.get_property_number("sub-font-size", 38) or 38) * (mp.get_property_number("sub-scale", 1.0) or 1.0)
     local fs = math.max(14, math.floor(sub_size * (oh / 720.0) + 0.5))
@@ -405,7 +584,6 @@ local function render_chat_overlay()
     local is_bold = mp.get_property_bool("sub-bold", false) and 1 or 0
     local is_italic = mp.get_property_bool("sub-italic", false) and 1 or 0
 
-    -- Keep clear of primary (bottom) and secondary (top) subtitles
     local sec_sid = mp.get_property_native("secondary-sid")
     local has_top_sub = (type(sec_sid) == "number") or (sec_sid ~= nil and sec_sid ~= false and sec_sid ~= "no" and sec_sid ~= "")
     local sub_my = (mp.get_property_number("sub-margin-y", 36) or 36) * (oh / 720.0)
@@ -430,21 +608,29 @@ local function render_chat_overlay()
     chat_overlay:update()
 end
 
-local function push_chat_message(from_label, text)
-    text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if text == "" then return end
-    local now = mp.get_time() or 0
-    -- If a previous message is still visible, shorten its remaining time to max 2.5s
-    for _, m in ipairs(chat_history) do
-        if m.expires and m.expires > (now + 2.5) then
-            m.expires = now + 2.5
-        end
-    end
-    chat_history[#chat_history + 1] = { from = from_label, text = text, expires = now + 5.0 }
-    if #chat_history > 25 then
+local function append_chat_entry(entry)
+    chat_history[#chat_history + 1] = entry
+    if #chat_history > 40 then
         table.remove(chat_history, 1)
     end
+    ui_export_dirty = true
     render_chat_overlay()
+end
+
+local function push_system_message(text, is_alert)
+    text = sanitize_chat(text)
+    if text == "" then return end
+    local now = mp.get_time() or 0
+    append_chat_entry({
+        mid = random_token(6),
+        kind = "sys",
+        sender = is_alert and "Alert" or "System",
+        text = text,
+        status = is_alert and "failed" or "delivered",
+        time_str = os.date("%H:%M"),
+        expires = now + (is_alert and 5.5 or 4.0),
+    })
+    export_ui_snapshot(true)
 end
 
 local function start_chat_timer()
@@ -452,47 +638,120 @@ local function start_chat_timer()
     chat_render_timer = mp.add_periodic_timer(0.35, function()
         if not active then return end
         render_chat_overlay()
+        if ui_export_dirty then
+            export_ui_snapshot(false)
+        end
     end)
 end
 
-local function sync_user_data()
+export_ui_snapshot = function(force)
+    local now = mp.get_time() or 0
+    if (not force) and (now - last_ui_export_ts) < 0.20 then
+        ui_export_dirty = true
+        return
+    end
+    ui_export_dirty = false
+    last_ui_export_ts = now
+
+    local peer_list = {}
+    for _, p in pairs(peers) do
+        peer_list[#peer_list + 1] = {
+            pid = p.pid,
+            name = p.name,
+            activity = p.activity,
+            title = p.title or "",
+            pos_str = (p.activity == "playing") and fmt_clock(p.pos or 0) or "",
+            paused = (p.pause == true),
+            broker = p.broker or "",
+            is_saved = is_peer_saved(p.name, room_code),
+        }
+    end
+    table.sort(peer_list, function(a, b) return a.name:lower() < b.name:lower() end)
+
+    local friends_list = {}
+    for i, fr in ipairs(saved_friends) do
+        friends_list[#friends_list + 1] = {
+            idx = i,
+            name = fr.name,
+            code_disp = format_code_display(fr.code),
+            is_current = (active and room_code ~= nil and fr.code == room_code),
+        }
+    end
+
+    local recent_chat = {}
+    local start_i = math.max(1, #chat_history - 29)
+    for i = start_i, #chat_history do
+        local m = chat_history[i]
+        recent_chat[#recent_chat + 1] = {
+            mid = m.mid or "",
+            kind = m.kind or "sys",
+            sender = m.sender or "",
+            text = m.text or "",
+            status = m.status or "delivered",
+            err = m.err or "",
+            time_str = m.time_str or "",
+        }
+    end
+
+    local snap = {
+        active = active,
+        connected = bridge_connected,
+        join_state = join_state,
+        join_msg = join_msg,
+        broker = active_broker,
+        is_backup = is_backup_broker,
+        rtt_ms = my_rtt and math.floor(my_rtt * 1000 + 0.5) or nil,
+        my_pid = my_pid or "",
+        my_name = display_name,
+        room_code = room_code and format_code_display(room_code) or "",
+        friend_room = active_friend_name or "",
+        unread = unread_chat,
+        sync_msg = last_sync_check_msg,
+        sync_level = last_sync_check_level,
+        peers = peer_list,
+        friends = friends_list,
+        chat = recent_chat,
+    }
+    local ok, j = pcall(utils.format_json, snap)
+    if ok and j then
+        mp.set_property("user-data/rmn/wt-ui-json", j)
+        mp.commandv("script-message", "rmn-wt-ui-updated")
+    end
+end
+
+sync_user_data = function()
     local role_str = active and ((owner_pid == my_pid) and "host" or "guest") or "off"
-    local code_ready = active and room_code and ((owner_pid ~= my_pid) or host_code_announced)
     mp.set_property("user-data/rmn/wt-role", role_str)
-    mp.set_property("user-data/rmn/wt-code", code_ready and format_code_display(room_code) or "")
+    mp.set_property("user-data/rmn/wt-active", active and "yes" or "no")
+    mp.set_property("user-data/rmn/wt-connected", bridge_connected and "yes" or "no")
+    mp.set_property("user-data/rmn/wt-name", display_name)
+    mp.set_property("user-data/rmn/wt-code", (active and room_code) and format_code_display(room_code) or "")
     mp.set_property("user-data/rmn/wt-has-pending-media", pending_stream_url and "yes" or "no")
     mp.set_property("user-data/rmn/wt-chat-pos", chat_pos)
     mp.set_property("user-data/rmn/wt-safe-typing", safe_typing_mode and "yes" or "no")
     if active then
-        if owner_pid == my_pid and not host_code_announced then
-            mp.set_property("user-data/rmn/wt-status", "CONNECTING...")
+        if not bridge_connected then
+            mp.set_property("user-data/rmn/wt-status", "RECONNECTING...")
         else
-            local pos = mp.get_property_number("time-pos", 0) or 0
-            local p = mp.get_property_bool("pause", false)
-            local tag = (owner_pid == my_pid) and "CTRL" or string.format("Δ%.2fs", math.abs(last_drift))
+            local pc = peer_count()
             local ping_s = my_rtt and string.format(" • %dms", math.floor(my_rtt * 1000 + 0.5)) or ""
-            mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s%s) • %s • %s", format_code_display(room_code), tag, ping_s, fmt_clock(pos), p and "⏸" or "▶"))
+            local bkp_s = is_backup_broker and " [BKP]" or ""
+            if mp.get_property_bool("idle-active", true) then
+                mp.set_property("user-data/rmn/wt-status", string.format("%s • %d peer%s%s%s", format_code_display(room_code), pc, pc == 1 and "" or "s", ping_s, bkp_s))
+            else
+                local pos = mp.get_property_number("time-pos", 0) or 0
+                local p = mp.get_property_bool("pause", false)
+                local tag = (owner_pid == my_pid) and "CTRL" or string.format("Δ%.1fs", math.abs(last_drift))
+                mp.set_property("user-data/rmn/wt-status", string.format("SYNC %s (%s%s%s) • %s • %s", format_code_display(room_code), tag, ping_s, bkp_s, fmt_clock(pos), p and "⏸" or "▶"))
+            end
         end
     else
         mp.set_property("user-data/rmn/wt-status", "Off")
     end
+    export_ui_snapshot(false)
 end
 
-local function cleanup_bridge()
-    if bridge_handle and mp.abort_async_command then
-        pcall(mp.abort_async_command, bridge_handle)
-    end
-    bridge_handle = nil
-    if inbox_timer then inbox_timer:kill(); inbox_timer = nil end
-    if outbox_file then pcall(os.remove, outbox_file); outbox_file = nil end
-    if inbox_file then pcall(os.remove, inbox_file); inbox_file = nil end
-    inbox_offset = 0
-    active_broker = ""
-end
-
-local apply_safe_typing_keys
-
-local function clear_safe_typing_keys()
+clear_safe_typing_keys = function()
     if not safe_bindings_active then return end
     for i = 1, #SAFE_TYPING_KEYS do
         pcall(mp.remove_key_binding, "wt_safe_key_" .. i)
@@ -500,17 +759,40 @@ local function clear_safe_typing_keys()
     safe_bindings_active = false
 end
 
-local function write_encrypted_outbox(ch, payload_tbl)
-    if not outbox_file then return false end
+local function cleanup_bridge()
+    if bridge_restart_timer then
+        bridge_restart_timer:kill()
+        bridge_restart_timer = nil
+    end
+    if bridge_handle and mp.abort_async_command then
+        pcall(mp.abort_async_command, bridge_handle)
+    end
+    bridge_handle = nil
+    bridge_connected = false
+    if inbox_timer then inbox_timer:kill(); inbox_timer = nil end
+    if outbox_file then pcall(os.remove, outbox_file); outbox_file = nil end
+    if inbox_file then pcall(os.remove, inbox_file); inbox_file = nil end
+    inbox_offset = 0
+    active_broker = ""
+    is_backup_broker = false
+end
+
+local function encode_encrypted_envelope(ch, payload_tbl)
     local ok, body = pcall(utils.format_json, payload_tbl)
-    if not ok or not body then return false end
-    local wire = body
+    if not ok or not body then return nil end
     if wt_crypto and room_enc_key and room_mac_key then
         local env = wt_crypto.encrypt_envelope(room_enc_key, room_mac_key, ch, body, random_bytes(16))
         local ok_e, env_json = pcall(utils.format_json, env)
-        if not ok_e or not env_json then return false end
-        wire = env_json
+        if not ok_e or not env_json then return nil end
+        return env_json
     end
+    return body
+end
+
+local function write_encrypted_outbox(ch, payload_tbl)
+    if not outbox_file then return false end
+    local wire = encode_encrypted_envelope(ch, payload_tbl)
+    if not wire then return false end
     local f = io.open(outbox_file, "a")
     if not f then return false end
     f:write(wire .. "\n")
@@ -518,34 +800,59 @@ local function write_encrypted_outbox(ch, payload_tbl)
     return true
 end
 
-local function clear_retained_state()
-    if not outbox_file then return end
+local function write_control_outbox(ctrl_json)
+    if not outbox_file then return false end
     local f = io.open(outbox_file, "a")
-    if f then
-        f:write('{"__rmn_clear":true}\n')
-        f:close()
-    end
+    if not f then return false end
+    f:write(ctrl_json .. "\n")
+    f:close()
+    return true
 end
 
-local function send_presence(ev_type)
+local function clear_retained_state()
+    write_control_outbox('{"__rmn_clear":true}')
+end
+
+local function get_my_activity_fields()
+    local is_idle = mp.get_property_bool("idle-active", true)
+    if is_idle then
+        return "dashboard", "", 0, false
+    end
+    local title = mp.get_property("media-title") or mp.get_property("filename") or "Stream"
+    local pos = mp.get_property_number("time-pos", 0) or 0
+    local paused = mp.get_property_bool("pause", false)
+    return "playing", utf8_truncate(title, 48), math.floor(pos * 100) / 100, paused
+end
+
+send_presence = function(ev_type, extra)
     if not outbox_file or not my_pid then return end
+    local act, title, pos, paused = get_my_activity_fields()
     local payload = {
         t = "presence",
         pid = my_pid,
+        name = display_name,
         ev = ev_type,
+        activity = act,
+        title = title,
+        pos = pos,
+        pause = paused,
+        broker = active_broker,
         ts = os.time(),
     }
+    if type(extra) == "table" then
+        for k, v in pairs(extra) do payload[k] = v end
+    end
     write_encrypted_outbox("chat", payload)
 end
 
-local function stop_session(silent)
+stop_session = function(silent)
     local was_active = active
     local leaving_bridge = nil
     local leaving_out = nil
     local leaving_in = nil
-    if was_active and outbox_file and not silent then
+    if was_active and outbox_file and bridge_connected and not silent then
         pcall(send_presence, "leave")
-        if owner_pid == my_pid then
+        if owner_pid == my_pid and get_active_online_url() then
             pcall(clear_retained_state)
         end
         leaving_bridge = bridge_handle
@@ -565,17 +872,21 @@ local function stop_session(silent)
     session_gen = session_gen + 1
     active = false
     clear_safe_typing_keys()
+    if pending_probe and pending_probe.timer then
+        pending_probe.timer:kill()
+    end
+    pending_probe = nil
     room_code = nil
     room_topic = nil
     room_enc_key = nil
     room_mac_key = nil
-    host_code_announced = false
+    active_friend_name = nil
+    room_announced = false
     owner_pid = nil
     lamport = 0
     remote_state = nil
     pending_stream_url = nil
     last_loaded_url = nil
-    srv_clock_offset = nil
     nudge_active = false
     applying_remote = false
     last_drift = 0
@@ -585,8 +896,14 @@ local function stop_session(silent)
     last_remote_seek_ts = 0
     last_remote_url = nil
     my_rtt = nil
+    peers = {}
     chat_history = {}
+    seen_chat_mids = {}
     chat_input_open = false
+    unread_chat = 0
+    last_sync_check_msg = ""
+    bridge_restarts = 0
+    decrypt_fail_count = 0
     if chat_render_timer then chat_render_timer:kill(); chat_render_timer = nil end
     chat_overlay.data = ""
     chat_overlay:update()
@@ -594,20 +911,24 @@ local function stop_session(silent)
     if heartbeat_timer then heartbeat_timer:kill(); heartbeat_timer = nil end
     if broadcast_timer then broadcast_timer:kill(); broadcast_timer = nil end
     if sync_timer then sync_timer:kill(); sync_timer = nil end
+    if ui_export_timer then ui_export_timer:kill(); ui_export_timer = nil end
     set_join_status("idle", "")
     sync_user_data()
+    export_ui_snapshot(true)
     if was_active and not silent then
-        mp.osd_message("Watch Together: Left room", 2.0)
+        mp.osd_message("Watch Together: OFF (Left room)", 2.0)
     end
 end
 
 -- ============================================================================
--- Instant Outbox Writer (Zero Rate Limit, Single Persistent TLS Socket!)
+-- State Broadcasting (Online URL + Local File Sync Support)
 -- ============================================================================
-local function publish_local_state(reason, take_authority)
-    if not active or not room_topic or not outbox_file then return end
+publish_local_state = function(reason, take_authority)
+    if not active or not room_topic or not outbox_file or not bridge_connected then return end
+    if mp.get_property_bool("idle-active", true) then return end
     local stream_url = get_active_online_url()
-    if not stream_url then return end
+    local local_name = (not stream_url) and get_local_media_name() or nil
+    if not stream_url and not local_name then return end
 
     if take_authority then
         lamport = lamport + 1
@@ -624,28 +945,32 @@ local function publish_local_state(reason, take_authority)
     if pos == nil then pos = 0 end
     local paused = mp.get_property_bool("pause", true)
     local speed = mp.get_property_number("speed", 1.0) or 1.0
-    local title = mp.get_property("media-title") or mp.get_property("filename") or "Stream"
+    local title = mp.get_property("media-title") or local_name or mp.get_property("filename") or "Stream"
     local payload = {
         t = "state",
         r = reason or "sync",
         pid = my_pid,
+        name = display_name,
         clk = lamport,
         p = paused,
         pos = math.floor(pos * 1000) / 1000,
         sp = math.floor(speed * 100) / 100,
         rtt = my_rtt and (math.floor(my_rtt * 10000) / 10000) or nil,
         url = stream_url,
-        title = title,
+        local_name = local_name,
+        title = utf8_truncate(title, 64),
         ts = os.time(),
     }
-    if write_encrypted_outbox("state", payload) then
+    -- Note: send local-only sync updates on non-retained chat channel so we don't clobber retained URL
+    local ch = stream_url and "state" or "chat"
+    if write_encrypted_outbox(ch, payload) then
         last_sent_ts = mp.get_time() or 0
     end
     sync_user_data()
 end
 
 local function schedule_local_broadcast(reason)
-    if not active then return end
+    if not active or mp.get_property_bool("idle-active", true) then return end
     if owner_pid ~= my_pid then
         lamport = lamport + 1
         owner_pid = my_pid
@@ -657,7 +982,7 @@ local function schedule_local_broadcast(reason)
         return
     end
     if broadcast_timer then broadcast_timer:kill() end
-    broadcast_timer = mp.add_timeout(0.04, function()
+    broadcast_timer = mp.add_timeout(0.05, function()
         broadcast_timer = nil
         if active then
             publish_local_state(reason, true)
@@ -666,7 +991,7 @@ local function schedule_local_broadcast(reason)
 end
 
 -- ============================================================================
--- Strict Continuous Drift & Pause Watchdog (0.30s)
+-- Continuous Drift & Pause Watchdog (<= 5s smooth nudge, > 5s auto-fix seek!)
 -- ============================================================================
 local function get_extrapolated_pos(rs)
     if not rs or rs.pos == nil then return nil end
@@ -678,6 +1003,7 @@ end
 
 local function enforce_remote_state(force_seek)
     if not active or owner_pid == my_pid or not remote_state or applying_remote then return end
+    if mp.get_property_bool("idle-active", true) then return end
     local rs = remote_state
     local buffering = mp.get_property_bool("paused-for-cache", false)
 
@@ -698,24 +1024,24 @@ local function enforce_remote_state(force_seek)
             last_drift = drift
             local now = mp.get_time() or 0
             local abs_d = math.abs(drift)
-            local can_seek = force_seek or ((now - last_seek_time) >= 0.85)
+            local can_seek = force_seek or ((now - last_seek_time) >= 0.90)
 
             if rs.pause then
                 nudge_active = false
-                if abs_d > 0.40 and can_seek then
+                if abs_d > 0.50 and can_seek then
                     last_seek_time = now
                     pending_remote_seeks = pending_remote_seeks + 1
                     last_remote_seek_ts = now
                     mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
                 end
             else
-                if abs_d > 0.65 and can_seek then
+                if (force_seek and abs_d > 0.80) or (abs_d > 5.0 and can_seek) then
                     nudge_active = false
                     last_seek_time = now
                     pending_remote_seeks = pending_remote_seeks + 1
                     last_remote_seek_ts = now
                     mp.commandv("seek", string.format("%.3f", target_pos), "absolute+exact")
-                elseif abs_d > 0.20 and abs_d <= 0.65 then
+                elseif abs_d > 0.55 and abs_d <= 5.0 then
                     nudge_active = true
                     desired_speed = (rs.speed or 1.0) * ((drift > 0) and 1.05 or 0.95)
                 elseif nudge_active then
@@ -739,7 +1065,163 @@ local function enforce_remote_state(force_seek)
 end
 
 -- ============================================================================
--- Incoming MQTT Message Handler (Lamport Clock + Tie-Breaker)
+-- Manual Connection & Sync Health Check (`<= 5s OK`, `> 5s Auto-Fix`)
+-- ============================================================================
+local function handle_sync_pong(cmd)
+    if not pending_probe or cmd.req_id ~= pending_probe.req_id then return end
+    local pr = pending_probe
+    pending_probe = nil
+    if pr.timer then pr.timer:kill() end
+
+    local now = mp.get_time() or 0
+    local peer_rtt = math.max(0.005, math.min(6.0, now - pr.sent_at))
+    local rtt_ms = math.floor(peer_rtt * 1000 + 0.5)
+    local peer_name = sanitize_name(cmd.name, "Friend")
+    touch_peer(cmd.pid, peer_name, {
+        activity = cmd.activity,
+        title = cmd.title,
+        pos = cmd.pos,
+        pause = cmd.p,
+        broker = cmd.broker,
+    })
+
+    if pr.silent then
+        export_ui_snapshot(true)
+        return
+    end
+
+    local my_act, my_title, my_pos, my_pause = get_my_activity_fields()
+    local my_speed = mp.get_property_number("speed", 1.0) or 1.0
+    local my_url = get_active_online_url()
+    local peer_act = cmd.activity or "dashboard"
+    local peer_url = (type(cmd.url) == "string" and cmd.url:match("^https?://")) and cmd.url or nil
+
+    if my_act == "dashboard" and peer_act == "dashboard" then
+        notify_dashboard("info", string.format("✓ Connected with %s • Both in Dashboard (RTT %dms)", peer_name, rtt_ms), 3.8)
+        return
+    end
+    if peer_url and my_url ~= peer_url then
+        last_loaded_url = peer_url
+        last_remote_url = peer_url
+        pending_stream_url = peer_url
+        owner_pid = cmd.pid
+        lamport = math.max(lamport, tonumber(cmd.clk) or lamport)
+        remote_state = {
+            pause = (cmd.p == true),
+            pos = tonumber(cmd.pos) or 0,
+            speed = tonumber(cmd.sp) or 1.0,
+            recv_time = now,
+            srv_age = peer_rtt * 0.5,
+            clk = lamport,
+            pid = cmd.pid,
+        }
+        notify_dashboard("info", string.format("⟳ Connected with %s — Loading '%s' to sync...", peer_name, tostring(cmd.title or "stream")), 3.5)
+        mp.commandv("script-message", "rmn-leave-home-for-wt")
+        mp.commandv("loadfile", peer_url, "replace")
+        return
+    end
+    if my_url and peer_act == "dashboard" then
+        publish_local_state("media", true)
+        notify_dashboard("info", string.format("✓ Connected with %s — Re-sent current stream!", peer_name), 3.5)
+        return
+    end
+
+    -- Both playing same online/local media: compare RTT-compensated position
+    local p_sp = tonumber(cmd.sp) or 1.0
+    local peer_pos = (cmd.p == true) and (tonumber(cmd.pos) or 0) or ((tonumber(cmd.pos) or 0) + (peer_rtt * 0.5) * p_sp)
+    local drift = math.abs(peer_pos - my_pos)
+    local pause_mismatch = (cmd.p == true) ~= (my_pause == true)
+    -- Ignore small +-5% drift-nudge speed adjustments when checking for intentional user speed mismatch
+    local speed_mismatch = math.abs(p_sp - my_speed) >= 0.12
+
+    if drift <= 5.0 and (not pause_mismatch) and (not speed_mismatch) then
+        notify_dashboard("info", string.format("✓ All Good! Synced with %s (Δ %.1fs ≤ 5s • RTT %dms)", peer_name, drift, rtt_ms), 4.0)
+    else
+        -- Auto-fix immediately without corrupting Lamport clock order!
+        if owner_pid == my_pid and my_url then
+            lamport = lamport + 1
+            publish_local_state("force_sync", false)
+            notify_dashboard("info", string.format("✓ Auto-Fixed! Drift was %.1fs — Re-synced %s to you (RTT %dms)", drift, peer_name, rtt_ms), 4.2)
+        else
+            lamport = math.max(lamport, tonumber(cmd.clk) or lamport)
+            owner_pid = cmd.pid
+            remote_state = {
+                pause = (cmd.p == true),
+                pos = tonumber(cmd.pos) or 0,
+                speed = p_sp,
+                recv_time = now,
+                srv_age = peer_rtt * 0.5,
+                clk = lamport,
+                pid = cmd.pid,
+            }
+            enforce_remote_state(true)
+            notify_dashboard("info", string.format("✓ Auto-Fixed! Drift was %.1fs — Synced with %s (RTT %dms)", drift, peer_name, rtt_ms), 4.2)
+        end
+    end
+end
+
+run_sync_check = function(silent)
+    if not active then
+        if not silent then mp.osd_message("Watch Together is OFF", 2.0) end
+        return
+    end
+    if not bridge_connected then
+        if not silent then
+            notify_dashboard("warn", "✕ Disconnected from server — Reconnecting...", 3.5)
+        end
+        if not bridge_handle then
+            start_mqtt_bridge(session_gen)
+        else
+            write_control_outbox('{"__rmn_reprobe_primary":true}')
+        end
+        return
+    end
+    if pending_probe and pending_probe.timer then
+        pending_probe.timer:kill()
+        pending_probe = nil
+    end
+    local req_id = random_token(6)
+    local my_act, my_title, my_pos, my_pause = get_my_activity_fields()
+    local probe = {
+        t = "sync_probe",
+        req_id = req_id,
+        pid = my_pid,
+        name = display_name,
+        activity = my_act,
+        title = my_title,
+        url = get_active_online_url(),
+        local_name = get_local_media_name(),
+        pos = my_pos,
+        p = my_pause,
+        sp = mp.get_property_number("speed", 1.0) or 1.0,
+        broker = active_broker,
+        ts = os.time(),
+    }
+    if not silent then
+        notify_dashboard("info", "⟳ Checking connection & sync with peer...", 4.5)
+    end
+    write_encrypted_outbox("chat", probe)
+    local my_gen = session_gen
+    local timer = mp.add_timeout(4.5, function()
+        if my_gen ~= session_gen or not pending_probe or pending_probe.req_id ~= req_id then return end
+        local was_silent = pending_probe.silent
+        pending_probe = nil
+        local rtt_s = my_rtt and (tostring(math.floor(my_rtt * 1000 + 0.5)) .. "ms") or "?"
+        if not was_silent then
+            local msg_t = string.format("⚠ Server OK (%s), but NO peer responded (friend offline or disconnected)", rtt_s)
+            notify_dashboard("warn", msg_t, 4.5)
+            push_system_message("Sync check: No peer responded (offline/disconnected)", true)
+        end
+        if is_backup_broker and peer_count() == 0 then
+            write_control_outbox('{"__rmn_reprobe_primary":true}')
+        end
+        export_ui_snapshot(true)
+    end)
+    pending_probe = { req_id = req_id, sent_at = mp.get_time() or 0, silent = silent, timer = timer }
+end
+
+-- ============================================================================
+-- Incoming MQTT Message Handler
 -- ============================================================================
 local function is_newer_cmd(cmd)
     if not cmd or type(cmd.pid) ~= "string" then return false end
@@ -751,17 +1233,28 @@ local function is_newer_cmd(cmd)
 end
 
 local function apply_remote_cmd(cmd)
-    if not cmd or not is_newer_cmd(cmd) then return end
-    lamport = tonumber(cmd.clk) or lamport
+    if not cmd then return end
+    -- Guard against yesterday's stale retained state reopening old movies in permanent friend rooms
+    local cmd_ts = tonumber(cmd.ts)
+    if cmd_ts and peers[cmd.pid] == nil and math.abs(os.time() - cmd_ts) > 10800 then
+        msg.info("Watch Together: Ignored stale retained state (age=" .. tostring(os.time() - cmd_ts) .. "s)")
+        return
+    end
+    if not is_newer_cmd(cmd) and cmd.r ~= "force_sync" then return end
+    lamport = math.max(lamport, tonumber(cmd.clk) or lamport)
     owner_pid = cmd.pid
+    touch_peer(cmd.pid, cmd.name, { activity = "playing", title = cmd.title, pos = cmd.pos, pause = cmd.p })
 
     if cmd.t == "state" or cmd.t == "media" then
         local u = cmd.url
-        if type(u) == "string" and u:match("^https?://") then
+        local is_online = (type(u) == "string" and u:match("^https?://") ~= nil)
+        local is_local = (not is_online) and (type(cmd.local_name) == "string" and cmd.local_name ~= "")
+
+        if is_online then
             pending_stream_url = u
             last_remote_url = u
             local cur_online = get_active_online_url()
-            local is_file_switch = (cmd.r == "file" or cmd.r == "media")
+            local is_file_switch = (cmd.r == "file" or cmd.r == "media" or cmd.r == "welcome")
             if cur_online ~= u and (is_file_switch or last_loaded_url ~= u) then
                 last_loaded_url = u
                 set_join_status("loading", "Loading " .. tostring(cmd.title or "stream") .. "...")
@@ -769,11 +1262,21 @@ local function apply_remote_cmd(cmd)
                 mp.commandv("loadfile", u, "replace")
                 mp.osd_message("Watch Together: Loading " .. tostring(cmd.title or "stream") .. "...", 2.8)
             end
+        elseif is_local then
+            local my_local = get_local_media_name()
+            if my_local ~= cmd.local_name and cmd.r == "file" then
+                local pname = sanitize_name(cmd.name, "Friend")
+                notify_dashboard("warn", pname .. " opened local file '" .. cmd.local_name .. "' (open same file to sync)", 4.5)
+            end
         end
+
         if cmd.t == "state" then
-            -- RTT-based one-way network latency compensation (zero client clock skew!)
+            -- Skip time-sync if peer is on a different local file
+            if is_local and get_local_media_name() ~= cmd.local_name then
+                return
+            end
             local sender_rtt = tonumber(cmd.rtt)
-            local net_delay = 0.30 -- safe fallback before first PINGRESP
+            local net_delay = 0.30
             if sender_rtt and my_rtt then
                 net_delay = (sender_rtt + my_rtt) * 0.5
             elseif my_rtt then
@@ -784,7 +1287,8 @@ local function apply_remote_cmd(cmd)
             if net_delay < 0 then net_delay = 0 elseif net_delay > 2.0 then net_delay = 2.0 end
 
             local prev_pos = remote_state and remote_state.pos or nil
-            local is_seek = (cmd.r == "seek" or cmd.r == "start") or (prev_pos ~= nil and math.abs((tonumber(cmd.pos) or 0) - prev_pos) > 1.2)
+            local is_seek = (cmd.r == "seek" or cmd.r == "start" or cmd.r == "force_sync")
+                or (prev_pos ~= nil and math.abs((tonumber(cmd.pos) or 0) - prev_pos) > 1.2)
             remote_state = {
                 pause = (cmd.p == true),
                 pos = tonumber(cmd.pos) or 0,
@@ -800,6 +1304,135 @@ local function apply_remote_cmd(cmd)
             enforce_remote_state(is_seek)
         end
     end
+end
+
+local function handle_chat_packet(cmd)
+    local sender_name = sanitize_name(cmd.name, "Friend")
+    touch_peer(cmd.pid, sender_name)
+    -- Always send immediate delivery ACK back to sender!
+    if type(cmd.mid) == "string" and cmd.mid ~= "" then
+        write_encrypted_outbox("chat", {
+            t = "chat_ack",
+            mid = cmd.mid,
+            to_pid = cmd.pid,
+            pid = my_pid,
+            name = display_name,
+            ts = os.time(),
+        })
+        if seen_chat_mids[cmd.mid] then
+            return -- duplicate retry ignored cleanly
+        end
+        seen_chat_mids[cmd.mid] = true
+    end
+    local now = mp.get_time() or 0
+    append_chat_entry({
+        mid = cmd.mid or random_token(6),
+        kind = "peer",
+        sender = sender_name,
+        text = sanitize_chat(cmd.text),
+        status = "delivered",
+        time_str = os.date("%H:%M"),
+        expires = now + 5.5,
+    })
+    if mp.get_property_bool("idle-active", true) then
+        unread_chat = unread_chat + 1
+    end
+    export_ui_snapshot(true)
+end
+
+local function handle_chat_ack(cmd)
+    if cmd.to_pid and cmd.to_pid ~= my_pid then return end
+    local ack_name = sanitize_name(cmd.name, "Friend")
+    touch_peer(cmd.pid, ack_name)
+    local mid = cmd.mid
+    if type(mid) ~= "string" then return end
+    local now = mp.get_time() or 0
+    for i = #chat_history, 1, -1 do
+        local m = chat_history[i]
+        if m.kind == "me" and m.mid == mid then
+            m.status = "delivered"
+            m.err = nil
+            m.acked_by = ack_name
+            m.expires = now + 4.5
+            render_chat_overlay()
+            export_ui_snapshot(true)
+            return
+        end
+    end
+end
+
+local function handle_presence_packet(cmd)
+    local ev = cmd.ev
+    local pname = sanitize_name(cmd.name, "Friend")
+    local existed = (peers[cmd.pid] ~= nil)
+    if ev == "join" then
+        touch_peer(cmd.pid, pname, { activity = cmd.activity, title = cmd.title, pos = cmd.pos, pause = cmd.pause, broker = cmd.broker })
+        if not existed then
+            push_system_message(pname .. " joined the room", false)
+            mp.osd_message("Watch Together: " .. pname .. " joined", 2.2)
+        end
+        local now = mp.get_time() or 0
+        if (now - last_hello_reply_ts) >= 1.5 then
+            last_hello_reply_ts = now
+            send_presence("hello")
+        end
+        if owner_pid == my_pid and get_active_online_url() and not mp.get_property_bool("idle-active", true) then
+            publish_local_state("welcome", false)
+        end
+        sync_user_data()
+    elseif ev == "hello" then
+        touch_peer(cmd.pid, pname, { activity = cmd.activity, title = cmd.title, pos = cmd.pos, pause = cmd.pause, broker = cmd.broker })
+        if not existed then
+            push_system_message(pname .. " is in the room", false)
+        end
+        sync_user_data()
+    elseif ev == "hb" or ev == "status" then
+        touch_peer(cmd.pid, pname, { activity = cmd.activity, title = cmd.title, pos = cmd.pos, pause = cmd.pause, broker = cmd.broker })
+        ui_export_dirty = true
+    elseif ev == "rename" then
+        local old_name = (peers[cmd.pid] and peers[cmd.pid].name) or sanitize_name(cmd.old_name, "Friend")
+        touch_peer(cmd.pid, pname)
+        if old_name ~= pname then
+            push_system_message(old_name .. " changed name to " .. pname, false)
+        end
+    elseif ev == "leave" then
+        if existed then
+            push_system_message(pname .. " left the room", false)
+            mp.osd_message("Watch Together: " .. pname .. " left", 2.2)
+        end
+        peers[cmd.pid] = nil
+        sync_user_data()
+    elseif ev == "drop" then
+        if existed then
+            push_system_message("⚠ " .. pname .. " lost connection", true)
+            mp.osd_message("⚠ Watch Together: " .. pname .. " lost connection", 3.5)
+        end
+        peers[cmd.pid] = nil
+        sync_user_data()
+    end
+end
+
+local function handle_sync_probe(cmd)
+    touch_peer(cmd.pid, cmd.name, { activity = cmd.activity, title = cmd.title, pos = cmd.pos, pause = cmd.p, broker = cmd.broker })
+    local my_act, my_title, my_pos, my_pause = get_my_activity_fields()
+    write_encrypted_outbox("chat", {
+        t = "sync_pong",
+        req_id = cmd.req_id,
+        to_pid = cmd.pid,
+        pid = my_pid,
+        name = display_name,
+        activity = my_act,
+        title = my_title,
+        url = get_active_online_url(),
+        local_name = get_local_media_name(),
+        pos = my_pos,
+        p = my_pause,
+        sp = mp.get_property_number("speed", 1.0) or 1.0,
+        owner = owner_pid,
+        clk = lamport,
+        broker = active_broker,
+        ts = os.time(),
+    })
 end
 
 local function tail_inbox(my_gen)
@@ -821,26 +1454,38 @@ local function tail_inbox(my_gen)
         local ok, env = pcall(utils.parse_json, line)
         if ok and type(env) == "table" then
             if env.event == "open" then
+                bridge_connected = true
+                bridge_restarts = 0
+                connected_since = mp.get_time() or 0
                 active_broker = tostring(env.broker or "")
-                if tonumber(env.time) then
-                    srv_clock_offset = tonumber(env.time) - (mp.get_time() or 0)
-                end
-                msg.info("Watch Together MQTT connected: " .. active_broker)
-                if owner_pid == my_pid then
-                    publish_local_state("start", false)
-                    if not host_code_announced and room_code then
-                        host_code_announced = true
-                        local disp = format_code_display(room_code)
-                        set_clipboard(disp)
-                        mp.osd_message("Watch Together ROOM: " .. disp .. "\n(Connected • Code copied)", 4.5)
-                        msg.info("Watch Together MQTT room live (code=" .. disp .. ", broker=" .. active_broker .. ")")
-                        set_join_status("idle", "")
-                    end
-                    sync_user_data()
-                else
-                    set_join_status("waiting", "Connected • Waiting for stream...")
-                end
+                is_backup_broker = (env.is_backup == true) or (active_broker ~= "" and active_broker ~= get_primary_broker())
+                msg.info("Watch Together MQTT connected: " .. active_broker .. (is_backup_broker and " (BACKUP)" or " (PRIMARY)"))
+                set_join_status("idle", "")
                 send_presence("join")
+                if not room_announced and room_code then
+                    room_announced = true
+                    local disp = format_code_display(room_code)
+                    if active_friend_name then
+                        mp.osd_message("Watch Together ON • " .. active_friend_name .. " (" .. disp .. ")", 3.0)
+                    else
+                        set_clipboard(disp)
+                        mp.osd_message("Watch Together ON • Room: " .. disp .. "\n(Code copied to clipboard)", 4.0)
+                    end
+                end
+                if owner_pid == my_pid and not mp.get_property_bool("idle-active", true) then
+                    publish_local_state("start", false)
+                end
+                sync_user_data()
+                export_ui_snapshot(true)
+            elseif env.event == "disconnected" then
+                if bridge_connected then
+                    bridge_connected = false
+                    push_system_message("⚠ Connection lost (" .. tostring(env.error or "network") .. ") — Reconnecting...", true)
+                end
+                bridge_connected = false
+                set_join_status("connecting", "Reconnecting to server...")
+                sync_user_data()
+                export_ui_snapshot(true)
             elseif env.event == "rtt" and tonumber(env.rtt) then
                 my_rtt = tonumber(env.rtt)
                 sync_user_data()
@@ -853,6 +1498,13 @@ local function tail_inbox(my_gen)
                         if pt then
                             local ok3, dec = pcall(utils.parse_json, pt)
                             if ok3 and type(dec) == "table" then cmd = dec end
+                        else
+                            decrypt_fail_count = decrypt_fail_count + 1
+                            local now_d = mp.get_time() or 0
+                            if (now_d - last_decrypt_warn_ts) > 15.0 then
+                                last_decrypt_warn_ts = now_d
+                                msg.warn("Watch Together: Ignored packet with invalid HMAC/key (" .. tostring(decrypt_fail_count) .. ")")
+                            end
                         end
                     else
                         cmd = raw_obj
@@ -860,12 +1512,16 @@ local function tail_inbox(my_gen)
                 end
                 if type(cmd) == "table" and cmd.pid ~= my_pid then
                     if cmd.t == "chat" and type(cmd.text) == "string" then
-                        push_chat_message("Friend", cmd.text)
+                        handle_chat_packet(cmd)
+                    elseif cmd.t == "chat_ack" then
+                        handle_chat_ack(cmd)
                     elseif cmd.t == "presence" then
-                        if cmd.ev == "join" then
-                            push_chat_message("System", "Someone joined")
-                        elseif cmd.ev == "leave" then
-                            push_chat_message("System", "Someone left")
+                        handle_presence_packet(cmd)
+                    elseif cmd.t == "sync_probe" then
+                        handle_sync_probe(cmd)
+                    elseif cmd.t == "sync_pong" then
+                        if (not cmd.to_pid) or cmd.to_pid == my_pid then
+                            handle_sync_pong(cmd)
                         end
                     else
                         cmd._rx_time = tonumber(env.time)
@@ -877,9 +1533,9 @@ local function tail_inbox(my_gen)
                     end
                 end
             elseif env.event == "error" then
-                msg.warn("Watch Together MQTT reconnect (" .. tostring(env.broker) .. "): " .. tostring(env.error))
-                if join_state == "connecting" then
-                    set_join_status("connecting", "Retrying backup server (" .. tostring(env.broker) .. ")...")
+                msg.warn("Watch Together MQTT error (" .. tostring(env.broker) .. "): " .. tostring(env.error))
+                if not bridge_connected then
+                    set_join_status("connecting", "Retrying server (" .. tostring(env.broker) .. ")...")
                 end
             end
         end
@@ -889,7 +1545,7 @@ local function tail_inbox(my_gen)
     end
 end
 
-local function start_mqtt_bridge(my_gen)
+start_mqtt_bridge = function(my_gen)
     cleanup_bridge()
     local tmp_dir = is_windows() and (os.getenv("TEMP") or config_dir) or "/tmp"
     local tag = my_pid .. "_" .. tostring(my_gen)
@@ -898,6 +1554,14 @@ local function start_mqtt_bridge(my_gen)
     inbox_offset = 0
     local fo = io.open(outbox_file, "w"); if fo then fo:close() end
     local fi = io.open(inbox_file, "w"); if fi then fi:close() end
+
+    local lwt_wire = encode_encrypted_envelope("chat", {
+        t = "presence",
+        pid = my_pid,
+        name = display_name,
+        ev = "drop",
+        ts = os.time(),
+    }) or ""
 
     local cid = "rmn_" .. my_pid
     local args
@@ -914,6 +1578,7 @@ local function start_mqtt_bridge(my_gen)
             "-OutboxPath", out_win,
             "-InboxPath", in_win,
             "-ClientId", cid,
+            "-LwtPayload", lwt_wire,
         }
     else
         local py_path = config_dir .. "/script-modules/wt_mqtt_bridge.py"
@@ -925,6 +1590,7 @@ local function start_mqtt_bridge(my_gen)
             outbox_file,
             inbox_file,
             cid,
+            lwt_wire,
         }
     end
 
@@ -936,14 +1602,26 @@ local function start_mqtt_bridge(my_gen)
     }, function(success, res)
         bridge_handle = nil
         if my_gen == session_gen and active then
+            bridge_connected = false
             local status = res and tostring(res.status) or "unknown"
             local err = res and tostring(res.stderr or ""):gsub("%s+$", "") or ""
-            msg.warn("Watch Together MQTT bridge exited unexpectedly (success=" .. tostring(success) .. ", status=" .. status .. (err ~= "" and ("): " .. err) or ")"))
-            if (not success) or (res and res.status and res.status ~= 0) then
-                set_join_status("error", "Sync bridge failed (exit " .. status .. ")")
-                if owner_pid == my_pid and not host_code_announced then
-                    mp.osd_message("Watch Together: Connection failed (exit " .. status .. ")", 3.5)
-                end
+            msg.warn("Watch Together MQTT bridge exited (success=" .. tostring(success) .. ", status=" .. status .. (err ~= "" and ("): " .. err) or ")"))
+            bridge_restarts = bridge_restarts + 1
+            if bridge_restarts <= 6 then
+                local delay = math.min(10.0, 1.5 * bridge_restarts)
+                set_join_status("connecting", string.format("Sync bridge dropped — Restarting (%d/6)...", bridge_restarts))
+                sync_user_data()
+                bridge_restart_timer = mp.add_timeout(delay, function()
+                    bridge_restart_timer = nil
+                    if my_gen == session_gen and active then
+                        start_mqtt_bridge(my_gen)
+                    end
+                end)
+            else
+                set_join_status("error", "Sync bridge failed — check network/firewall on port " .. tostring(broker_port))
+                push_system_message("✕ Sync bridge failed (check python3/network/port " .. tostring(broker_port) .. ")", true)
+                mp.osd_message("✕ Watch Together: Sync bridge failed (exit " .. status .. ")", 4.0)
+                sync_user_data()
             end
         end
     end)
@@ -957,49 +1635,80 @@ local function start_room_timers()
     if heartbeat_timer then heartbeat_timer:kill() end
     heartbeat_timer = mp.add_periodic_timer(2.0, function()
         if not active then return end
-        if owner_pid == my_pid then
-            local now = mp.get_time() or 0
+        local now = mp.get_time() or 0
+
+        -- 1. Application-level presence heartbeat every 10s (both Dashboard & Video!)
+        if bridge_connected and (now - last_presence_hb) >= 10.0 then
+            last_presence_hb = now
+            send_presence("hb")
+        end
+
+        -- 2. Expire silent/dropped peers after 28s
+        local expired = {}
+        for pid, p in pairs(peers) do
+            if (now - (p.last_seen or 0)) > 28.0 then
+                expired[#expired + 1] = { pid = pid, name = p.name }
+            end
+        end
+        for _, ep in ipairs(expired) do
+            peers[ep.pid] = nil
+            push_system_message("⚠ " .. ep.name .. " disconnected (timeout)", true)
+            mp.osd_message("⚠ Watch Together: " .. ep.name .. " disconnected", 3.2)
+            sync_user_data()
+        end
+
+        -- 3. Anti-Split-Brain: if stranded alone on backup broker for 25s, reprobe primary
+        if bridge_connected and is_backup_broker and peer_count() == 0 and (now - connected_since) >= 25.0 then
+            connected_since = now
+            write_control_outbox('{"__rmn_reprobe_primary":true}')
+        end
+
+        -- 4. Video playback state heartbeat
+        if bridge_connected and owner_pid == my_pid and not mp.get_property_bool("idle-active", true) then
             local gap = mp.get_property_bool("pause", false) and 5.0 or 2.5
             if (now - last_sent_ts) >= gap then
                 publish_local_state("hb", false)
-            else
-                sync_user_data()
             end
         end
     end)
 
     if sync_timer then sync_timer:kill() end
-    sync_timer = mp.add_periodic_timer(0.30, function()
-        if active and owner_pid ~= my_pid and remote_state then
+    sync_timer = mp.add_periodic_timer(0.35, function()
+        if active and bridge_connected and owner_pid ~= my_pid and remote_state and not mp.get_property_bool("idle-active", true) then
             enforce_remote_state(false)
         end
     end)
+
+    if ui_export_timer then ui_export_timer:kill() end
+    ui_export_timer = mp.add_periodic_timer(1.5, function()
+        if active then sync_user_data() end
+    end)
 end
 
-local function create_room(existing_code)
-    if not get_active_online_url() then
-        mp.osd_message("Watch Together: Play an online stream first", 3.0)
-        return
-    end
+start_or_open_room = function(existing_code, friend_label)
+    local clean = normalize_code(existing_code) or my_room_code or normalize_code(generate_invite_code())
     stop_session(true)
-    local clean = normalize_code(existing_code) or normalize_code(generate_invite_code())
     active = true
     my_pid = random_token(8)
     room_code = clean
+    active_friend_name = friend_label
     if wt_crypto then
         room_topic, room_enc_key, room_mac_key = wt_crypto.derive_room(clean)
     else
         room_topic = code_to_topic(clean)
         room_enc_key, room_mac_key = nil, nil
     end
-    host_code_announced = false
+    room_announced = false
     lamport = 1
     owner_pid = my_pid
+    last_presence_hb = 0
+    bridge_restarts = 0
     set_join_status("connecting", "Connecting to server...")
     sync_user_data()
+    export_ui_snapshot(true)
 
-    mp.osd_message("Watch Together: Connecting to server...", 3.0)
-    msg.info("Watch Together connecting E2EE MQTT room (pid=" .. my_pid .. ")")
+    mp.osd_message("Watch Together: Connecting...", 2.5)
+    msg.info("Watch Together connecting E2EE MQTT room (code=" .. format_code_display(clean) .. ", pid=" .. my_pid .. ")")
 
     start_mqtt_bridge(session_gen)
     start_room_timers()
@@ -1007,44 +1716,146 @@ local function create_room(existing_code)
     apply_safe_typing_keys()
 end
 
-local function join_room(invite_code)
-    local clean = normalize_code(invite_code)
-    if not clean then
-        set_join_status("error", "Copy a valid room code first")
-        mp.osd_message("Invalid invite code (copy room code first)", 2.8)
-        mp.add_timeout(3.0, function()
-            if not active and join_state == "error" then set_join_status("idle", "") end
-        end)
+-- ============================================================================
+-- End-to-End Chat Delivery ACK (`chat` -> `chat_ack` + Retry + Hard Failure)
+-- ============================================================================
+local function dispatch_chat_attempt(m, is_retry)
+    if not active then return end
+    local payload = {
+        t = "chat",
+        mid = m.mid,
+        pid = my_pid,
+        name = display_name,
+        text = m.text,
+        ts = os.time(),
+    }
+    if not write_encrypted_outbox("chat", payload) then
+        m.status = "failed"
+        m.err = "Outbox write error"
+        m.expires = (mp.get_time() or 0) + 5.5
+        mp.osd_message("✕ Message NOT sent: " .. m.err, 3.2)
+        render_chat_overlay()
+        export_ui_snapshot(true)
         return
     end
-    stop_session(true)
-    active = true
-    my_pid = random_token(8)
-    room_code = clean
-    if wt_crypto then
-        room_topic, room_enc_key, room_mac_key = wt_crypto.derive_room(clean)
-    else
-        room_topic = code_to_topic(clean)
-        room_enc_key, room_mac_key = nil, nil
+    local my_gen = session_gen
+    local mid = m.mid
+    if not is_retry then
+        local no_peers = (peer_count() == 0)
+        mp.add_timeout(no_peers and 2.0 or 3.0, function()
+            if my_gen ~= session_gen or not active then return end
+            for i = #chat_history, 1, -1 do
+                local cm = chat_history[i]
+                if cm.kind == "me" and cm.mid == mid and cm.status == "sending" then
+                    if bridge_connected then
+                        cm.retries = (cm.retries or 0) + 1
+                        dispatch_chat_attempt(cm, true)
+                    end
+                    break
+                end
+            end
+        end)
+        mp.add_timeout(no_peers and 3.8 or 6.5, function()
+            if my_gen ~= session_gen or not active then return end
+            for i = #chat_history, 1, -1 do
+                local cm = chat_history[i]
+                if cm.kind == "me" and cm.mid == mid and cm.status == "sending" then
+                    cm.status = "failed"
+                    cm.err = (not bridge_connected) and "Disconnected from server"
+                        or ((peer_count() == 0) and "No peer connected in room" or "No delivery receipt from peer")
+                    cm.expires = (mp.get_time() or 0) + 6.0
+                    mp.osd_message("✕ Message NOT delivered: " .. cm.err, 3.8)
+                    render_chat_overlay()
+                    export_ui_snapshot(true)
+                    if bridge_connected and peer_count() > 0 then
+                        run_sync_check(true)
+                    end
+                    break
+                end
+            end
+        end)
     end
-    lamport = 0
-    owner_pid = nil
-    set_join_status("connecting", "Connecting to room " .. format_code_display(clean) .. "...")
-    sync_user_data()
+end
 
-    local disp = format_code_display(clean)
-    mp.osd_message("Watch Together: Connecting to " .. disp .. "...\n(Press T to chat • Safe Typing ON)", 3.2)
-    msg.info("Watch Together joined MQTT room (code=" .. disp .. ", pid=" .. my_pid .. ")")
+send_chat_message = function(text, reuse_mid)
+    text = sanitize_chat(text)
+    if text == "" then return end
+    if not active then
+        mp.osd_message("Turn Watch Together ON first", 2.0)
+        return
+    end
+    local now = mp.get_time() or 0
+    if not bridge_connected or not outbox_file then
+        append_chat_entry({
+            mid = reuse_mid or random_token(8),
+            kind = "me",
+            sender = display_name,
+            text = text,
+            status = "failed",
+            err = "Disconnected from server",
+            time_str = os.date("%H:%M"),
+            expires = now + 5.5,
+            retries = 0,
+        })
+        mp.osd_message("✕ Message NOT sent — Disconnected from server", 3.5)
+        export_ui_snapshot(true)
+        return
+    end
 
-    start_mqtt_bridge(session_gen)
-    start_room_timers()
-    start_chat_timer()
-    apply_safe_typing_keys()
+    local mid = reuse_mid or random_token(8)
+    local entry = nil
+    if reuse_mid then
+        for i = #chat_history, 1, -1 do
+            if chat_history[i].kind == "me" and chat_history[i].mid == reuse_mid then
+                entry = chat_history[i]
+                entry.status = "sending"
+                entry.err = nil
+                entry.expires = now + 6.5
+                entry.retries = 0
+                break
+            end
+        end
+    end
+    if not entry then
+        entry = {
+            mid = mid,
+            kind = "me",
+            sender = display_name,
+            text = text,
+            status = "sending",
+            err = nil,
+            time_str = os.date("%H:%M"),
+            expires = now + 6.5,
+            retries = 0,
+        }
+        append_chat_entry(entry)
+    else
+        render_chat_overlay()
+        export_ui_snapshot(true)
+    end
+    dispatch_chat_attempt(entry, false)
 end
 
 -- ============================================================================
 -- Property & Event Observers
 -- ============================================================================
+mp.observe_property("idle-active", "bool", function()
+    if not active then return end
+    apply_safe_typing_keys()
+    render_chat_overlay()
+    if bridge_connected then
+        send_presence("status")
+    end
+    sync_user_data()
+    export_ui_snapshot(true)
+end)
+
+mp.observe_property("media-title", "string", function()
+    if active and bridge_connected and not mp.get_property_bool("idle-active", true) then
+        send_presence("status")
+    end
+end)
+
 mp.observe_property("pause", "bool", function(_, val)
     if not active or val == nil then return end
     if expect_pause ~= nil and val == expect_pause then
@@ -1079,23 +1890,27 @@ mp.register_event("seek", function()
 end)
 
 local function broadcast_loaded_file(retry_left)
-    if not active then return end
+    if not active or mp.get_property_bool("idle-active", true) then return end
     local cur_url = get_active_online_url()
-    if not cur_url then
+    local local_name = (not cur_url) and get_local_media_name() or nil
+    if not cur_url and not local_name then
         if retry_left and retry_left > 0 then
             mp.add_timeout(0.7, function() broadcast_loaded_file(retry_left - 1) end)
         end
         return
     end
-    if last_remote_url and cur_url == last_remote_url then
+    if cur_url and last_remote_url and cur_url == last_remote_url then
         set_join_status("idle", "")
-        mp.add_timeout(0.15, function() enforce_remote_state(true) end)
-        mp.add_timeout(0.80, function() enforce_remote_state(false) end)
+        mp.add_timeout(0.20, function() enforce_remote_state(true) end)
+        mp.add_timeout(0.85, function() enforce_remote_state(false) end)
         return
     end
     last_remote_url = nil
     last_loaded_url = cur_url
-    publish_local_state("file", true)
+    if bridge_connected then
+        publish_local_state("file", true)
+        send_presence("status")
+    end
 end
 
 mp.register_event("file-loaded", function()
@@ -1104,7 +1919,7 @@ mp.register_event("file-loaded", function()
 end)
 
 mp.register_event("playback-restart", function()
-    if active and owner_pid ~= my_pid and remote_state then
+    if active and owner_pid ~= my_pid and remote_state and not mp.get_property_bool("idle-active", true) then
         mp.add_timeout(0.05, function() enforce_remote_state(false) end)
     end
 end)
@@ -1114,103 +1929,85 @@ mp.register_event("shutdown", function()
 end)
 
 -- ============================================================================
--- Script Messages
+-- Input Prompts & Menus
 -- ============================================================================
-mp.register_script_message("wt-host-start", function(code)
-    create_room(code)
-end)
-
-mp.register_script_message("wt-copy-code", function()
-    if room_code and (owner_pid ~= my_pid or host_code_announced) then
-        local disp = format_code_display(room_code)
-        set_clipboard(disp)
-        mp.osd_message("Invite code copied: " .. disp, 2.2)
-    elseif active and owner_pid == my_pid then
-        mp.osd_message("Not connected yet — waiting for server...", 2.2)
-    else
-        mp.osd_message("Not in a Watch Together room", 2.0)
+local function open_uosc_palette(menu_type, title, footnote, on_msg, items, suggestion)
+    local payload = {
+        type = menu_type,
+        title = title,
+        footnote = footnote or "",
+        search_style = "palette",
+        search_debounce = "submit",
+        search_suggestion = suggestion or "",
+        on_search = { "script-message", on_msg },
+        on_paste = { "script-message", on_msg },
+        items = items or {},
+        keep_open = false,
+    }
+    local ok, json = pcall(utils.format_json, payload)
+    if ok and json then
+        mp.commandv("script-message-to", "uosc", "open-menu", json)
+        return true
     end
-end)
-
-mp.register_script_message("wt-share-media", function()
-    if not active then
-        mp.osd_message("Create or Join a Watch Together room first", 2.5)
-        return
-    end
-    if not get_active_online_url() then
-        mp.osd_message("Only online HTTP/HTTPS streams can be shared", 2.5)
-        return
-    end
-    publish_local_state("media", true)
-    mp.osd_message("Shared current stream & exact timestamp!", 2.2)
-end)
-
-local function prompt_join_code()
-    if not has_input or not mp_input or not mp_input.get then
-        set_join_status("error", "Copy a valid room code first")
-        mp.osd_message("Invalid invite code (copy room code first)", 2.8)
-        mp.add_timeout(3.0, function()
-            if not active and join_state == "error" then set_join_status("idle", "") end
-        end)
-        return
-    end
-    set_join_status("idle", "")
-    mp_input.get({
-        prompt = "Enter Watch Together Code > ",
-        submit = function(text)
-            mp_input.terminate()
-            local clean = normalize_code(text)
-            if clean then
-                join_room(clean)
-            else
-                set_join_status("error", "Invalid code format")
-                mp.osd_message("Invalid invite code format (e.g. A7K9-M2P5-X8Q4)", 2.8)
-                mp.add_timeout(3.0, function()
-                    if not active and join_state == "error" then set_join_status("idle", "") end
-                end)
-            end
-        end,
-        closed = function()
-            if not active then set_join_status("idle", "") end
-        end,
-    })
+    return false
 end
 
-mp.register_script_message("wt-join-clipboard", function()
-    local clip = get_clipboard()
-    if normalize_code(clip) then
-        join_room(clip)
-    else
-        prompt_join_code()
-    end
-end)
+local function close_uosc_menu(menu_type)
+    mp.commandv("script-message-to", "uosc", "close-menu", menu_type)
+end
 
-local function open_join_menu()
+local function prompt_edit_name()
+    local items = {
+        {
+            title = "Current name: " .. display_name,
+            hint = "Type new name above & press Enter",
+            icon = "badge",
+            selectable = false,
+            muted = true,
+        },
+    }
+    if not open_uosc_palette(
+        "rmn-wt-name",
+        "Set Your Display Name",
+        "Type your name and press Enter • Esc to cancel",
+        "wt-set-name",
+        items,
+        display_name
+    ) then
+        mp.osd_message("Could not open name editor", 2.0)
+    end
+end
+
+local function prompt_join_code()
     local clip = get_clipboard()
-    local clip_valid = (normalize_code(clip) ~= nil)
+    local clip_clean = normalize_code(clip)
     local items = {}
+    if clip_clean then
+        items[#items + 1] = {
+            title = "Paste & Join: " .. format_code_display(clip_clean),
+            hint = "From clipboard",
+            icon = "content_paste",
+            value = "script-message wt-join-code " .. clip_clean,
+        }
+    end
     if #saved_friends > 0 then
         for i, fr in ipairs(saved_friends) do
             items[#items + 1] = {
-                title = "Connect to " .. fr.name,
-                hint = "Private E2EE",
+                title = fr.name,
+                hint = (active and room_code == fr.code) and "ACTIVE" or "1-click connect",
                 icon = "person",
+                active = (active and room_code == fr.code),
                 value = "script-message wt-join-friend " .. tostring(i),
+                separator = (i == 1 and clip_clean ~= nil),
             }
         end
     end
     items[#items + 1] = {
-        title = "Enter Code Manually",
-        hint = "Type or paste",
-        icon = "keyboard",
-        value = "script-message wt-join-prompt",
-        separator = (#saved_friends > 0),
-    }
-    items[#items + 1] = {
-        title = "Paste from Clipboard",
-        hint = clip_valid and format_code_display(normalize_code(clip)) or "Clipboard empty",
-        icon = "content_paste",
-        value = "script-message wt-join-clipboard",
+        title = "Generate New Room Code",
+        hint = "Starts a fresh room",
+        icon = "refresh",
+        value = "script-message wt-new-code",
+        separator = (#items > 0),
     }
     if active and room_code then
         items[#items + 1] = {
@@ -1218,7 +2015,6 @@ local function open_join_menu()
             hint = format_code_display(room_code),
             icon = "person_add",
             value = "script-message wt-save-friend",
-            separator = true,
         }
     end
     if #saved_friends > 0 then
@@ -1228,49 +2024,56 @@ local function open_join_menu()
             value = "script-message wt-remove-friend-menu",
         }
     end
-    local ok, json = pcall(utils.format_json, {
-        type = "rmn-wt-join",
-        title = "Join Watch Together Room",
-        footnote = "Local saved friends & E2EE invite code",
-        items = items,
-        keep_open = false,
-    })
-    if ok and json then
-        mp.commandv("script-message-to", "uosc", "open-menu", json)
-    else
-        prompt_join_code()
+    open_uosc_palette(
+        "rmn-wt-join",
+        "Join Room or Connect to Friend",
+        "Type/paste a room code & press Enter, or click a saved friend",
+        "wt-join-code",
+        items,
+        clip_clean and format_code_display(clip_clean) or ""
+    )
+end
+
+local function upsert_friend(name, code)
+    local clean = normalize_code(code)
+    local sname = sanitize_name(name, "")
+    if not clean or sname == "" then return false end
+    local updated = false
+    for _, fr in ipairs(saved_friends) do
+        if fr.name:lower() == sname:lower() then
+            fr.name = sname
+            fr.code = clean
+            updated = true
+            break
+        end
     end
+    if not updated then
+        saved_friends[#saved_friends + 1] = { name = sname, code = clean }
+    end
+    save_settings()
+    export_ui_snapshot(true)
+    return true
 end
 
 local function save_current_as_friend()
-    local target_code = (active and room_code) or normalize_code(generate_invite_code())
-    if not has_input or not mp_input or not mp_input.get then
-        mp.osd_message("Friend name input requires mpv input module", 2.2)
-        return
-    end
-    mp_input.get({
-        prompt = "Friend Name > ",
-        submit = function(name)
-            mp_input.terminate()
-            name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
-            if name == "" then return end
-            local updated = false
-            for _, fr in ipairs(saved_friends) do
-                if fr.name:lower() == name:lower() then
-                    fr.code = target_code
-                    updated = true
-                    break
-                end
-            end
-            if not updated then
-                saved_friends[#saved_friends + 1] = { name = name, code = target_code }
-            end
-            save_settings()
-            local disp = format_code_display(target_code)
-            set_clipboard(disp)
-            mp.osd_message("Saved friend '" .. name .. "'!\nKey copied once: " .. disp, 4.0)
-        end,
-    })
+    local target_code = (active and room_code) or my_room_code or normalize_code(generate_invite_code())
+    local items = {
+        {
+            title = "Room code: " .. format_code_display(target_code),
+            hint = "Type friend's name above & press Enter",
+            icon = "person_add",
+            selectable = false,
+            muted = true,
+        },
+    }
+    open_uosc_palette(
+        "rmn-wt-save-friend",
+        "Save Friend",
+        "Type a name for this room and press Enter (saves permanently)",
+        "wt-save-friend-named",
+        items,
+        ""
+    )
 end
 
 local function open_remove_friend_menu()
@@ -1298,6 +2101,213 @@ local function open_remove_friend_menu()
     end
 end
 
+local function open_join_menu()
+    prompt_join_code()
+end
+
+local function open_chat_input(initial_text)
+    if not active then
+        mp.osd_message("Turn Watch Together ON first", 2.0)
+        return
+    end
+    local has_init = (type(initial_text) == "string" and initial_text ~= "")
+    -- Use instant inline mp.input ONLY for in-video Safe Typing (pre-filled letter)
+    if has_init and (not mp.get_property_bool("idle-active", true)) and has_input and mp_input and mp_input.get then
+        chat_input_open = true
+        render_chat_overlay()
+        mp_input.get({
+            prompt = "Chat (" .. display_name .. ") > ",
+            default_text = initial_text,
+            cursor_position = #initial_text + 1,
+            submit = function(text)
+                chat_input_open = false
+                mp_input.terminate()
+                send_chat_message(text)
+                render_chat_overlay()
+            end,
+            closed = function()
+                chat_input_open = false
+                render_chat_overlay()
+            end,
+        })
+        return
+    end
+
+    -- Everywhere else (Dashboard & menu/T), use uosc centered palette so Dashboard never blocks typing!
+    local items = {}
+    local start_i = math.max(1, #chat_history - 5)
+    for i = start_i, #chat_history do
+        local m = chat_history[i]
+        if m then
+            local prefix = ""
+            local icon = "chat_bubble"
+            if m.kind == "me" then
+                prefix = "You: "
+                if m.status == "delivered" then icon = "done_all"
+                elseif m.status == "sending" then icon = "schedule"
+                else icon = "error_outline" end
+            elseif m.kind == "peer" then
+                prefix = tostring(m.sender or "Friend") .. ": "
+            else
+                icon = "info"
+            end
+            items[#items + 1] = {
+                title = prefix .. tostring(m.text or ""),
+                hint = (m.kind == "me" and m.status == "failed") and "Failed" or tostring(m.time_str or ""),
+                icon = icon,
+                selectable = false,
+                muted = (m.kind == "sys"),
+            }
+        end
+    end
+    if #items == 0 then
+        items[#items + 1] = {
+            title = "Type your message above and press Enter",
+            icon = "chat",
+            selectable = false,
+            muted = true,
+        }
+    end
+    open_uosc_palette(
+        "rmn-wt-chat",
+        "Chat (" .. display_name .. ")",
+        "Type message and press Enter • Esc to close",
+        "wt-send-chat-from-menu",
+        items,
+        ""
+    )
+end
+
+apply_safe_typing_keys = function()
+    clear_safe_typing_keys()
+    if not active or not safe_typing_mode or mp.get_property_bool("idle-active", true) then
+        return
+    end
+    for i, key in ipairs(SAFE_TYPING_KEYS) do
+        local k = key
+        mp.add_forced_key_binding(k, "wt_safe_key_" .. i, function()
+            open_chat_input(k)
+        end)
+    end
+    safe_bindings_active = true
+end
+
+-- ============================================================================
+-- Script Messages
+-- ============================================================================
+mp.register_script_message("wt-toggle", function()
+    if active then
+        stop_session(false)
+    else
+        start_or_open_room(my_room_code, nil)
+    end
+end)
+
+mp.register_script_message("wt-host-start", function(code)
+    local target = normalize_code(code) or my_room_code
+    start_or_open_room(target, nil)
+end)
+
+mp.register_script_message("wt-new-code", function()
+    my_room_code = normalize_code(generate_invite_code())
+    save_settings()
+    start_or_open_room(my_room_code, nil)
+    local disp = format_code_display(my_room_code)
+    set_clipboard(disp)
+    mp.osd_message("New Room Code: " .. disp .. " (copied)", 3.0)
+end)
+
+mp.register_script_message("wt-copy-code", function()
+    local target = (active and room_code) or my_room_code
+    if target then
+        local disp = format_code_display(target)
+        set_clipboard(disp)
+        mp.osd_message("Room code copied: " .. disp, 2.2)
+    else
+        mp.osd_message("Watch Together is OFF", 2.0)
+    end
+end)
+
+mp.register_script_message("wt-edit-name", prompt_edit_name)
+
+mp.register_script_message("wt-set-name", function(...)
+    local raw = table.concat({ ... }, " ")
+    local new_name = sanitize_name(raw, "")
+    close_uosc_menu("rmn-wt-name")
+    if new_name == "" then
+        mp.osd_message("Name cannot be empty", 2.0)
+        return
+    end
+    if new_name == display_name then return end
+    local old_name = display_name
+    display_name = new_name
+    save_settings()
+    if active and bridge_connected then
+        send_presence("rename", { old_name = old_name })
+        push_system_message("You changed your name to " .. new_name, false)
+    end
+    sync_user_data()
+    export_ui_snapshot(true)
+    mp.osd_message("Your name: " .. new_name, 2.2)
+end)
+
+mp.register_script_message("wt-save-friend-named", function(...)
+    local raw = table.concat({ ... }, " ")
+    local name = sanitize_name(raw, "")
+    close_uosc_menu("rmn-wt-save-friend")
+    if name == "" then return end
+    local target_code = (active and room_code) or my_room_code or normalize_code(generate_invite_code())
+    if upsert_friend(name, target_code) then
+        local disp = format_code_display(target_code)
+        set_clipboard(disp)
+        mp.osd_message("★ Saved '" .. name .. "'! Code copied once: " .. disp, 3.5)
+    end
+end)
+
+mp.register_script_message("wt-send-chat-from-menu", function(...)
+    local raw = table.concat({ ... }, " ")
+    close_uosc_menu("rmn-wt-chat")
+    send_chat_message(raw)
+end)
+
+mp.register_script_message("wt-check-sync", function()
+    run_sync_check(false)
+end)
+
+mp.register_script_message("wt-clear-unread", function()
+    if unread_chat ~= 0 then
+        unread_chat = 0
+        export_ui_snapshot(true)
+    end
+end)
+
+mp.register_script_message("wt-share-media", function()
+    if not active then
+        mp.osd_message("Turn Watch Together ON first", 2.5)
+        return
+    end
+    if not get_active_online_url() then
+        mp.osd_message("Only online HTTP/HTTPS streams can be shared", 2.5)
+        return
+    end
+    publish_local_state("media", true)
+    mp.osd_message("Shared current stream & exact timestamp!", 2.2)
+end)
+
+mp.register_script_message("wt-join-clipboard", function()
+    local clip = get_clipboard()
+    local clean = normalize_code(clip)
+    if clean then
+        local fname = nil
+        for _, fr in ipairs(saved_friends) do
+            if fr.code == clean then fname = fr.name; break end
+        end
+        start_or_open_room(clean, fname)
+    else
+        prompt_join_code()
+    end
+end)
+
 mp.register_script_message("wt-join-friend", function(idx_s)
     local idx = tonumber(idx_s)
     local fr = idx and saved_friends[idx]
@@ -1305,7 +2315,20 @@ mp.register_script_message("wt-join-friend", function(idx_s)
         mp.osd_message("Friend entry not found", 2.0)
         return
     end
-    join_room(fr.code)
+    start_or_open_room(fr.code, fr.name)
+end)
+
+mp.register_script_message("wt-save-peer", function(pid)
+    local p = pid and peers[pid]
+    if not p or not room_code then
+        mp.osd_message("Peer not found in current room", 2.0)
+        return
+    end
+    if upsert_friend(p.name, room_code) then
+        active_friend_name = p.name
+        mp.osd_message("★ Saved '" .. p.name .. "' (1-click connect ready!)", 3.0)
+        export_ui_snapshot(true)
+    end
 end)
 
 mp.register_script_message("wt-save-friend", save_current_as_friend)
@@ -1315,16 +2338,29 @@ mp.register_script_message("wt-remove-friend", function(idx_s)
     local fr = idx and saved_friends[idx]
     if not fr then return end
     local removed_name = fr.name
+    if active_friend_name == removed_name then active_friend_name = nil end
     table.remove(saved_friends, idx)
     save_settings()
+    export_ui_snapshot(true)
     mp.osd_message("Removed friend '" .. removed_name .. "'", 2.0)
 end)
 
 mp.register_script_message("wt-open-join-menu", open_join_menu)
 mp.register_script_message("wt-join-prompt", prompt_join_code)
 
-mp.register_script_message("wt-join-code", function(code)
-    join_room(code)
+mp.register_script_message("wt-join-code", function(...)
+    local raw = table.concat({ ... }, " ")
+    local clean = normalize_code(raw)
+    if clean then
+        close_uosc_menu("rmn-wt-join")
+        local fname = nil
+        for _, fr in ipairs(saved_friends) do
+            if fr.code == clean then fname = fr.name; break end
+        end
+        start_or_open_room(clean, fname)
+    else
+        mp.osd_message("Invalid room code (example: A7K9-M2P5-X8Q4)", 2.5)
+    end
 end)
 
 mp.register_script_message("wt-open-shared-media", function()
@@ -1340,56 +2376,16 @@ mp.register_script_message("wt-open-shared-media", function()
     end
 end)
 
-local function send_chat_message(text)
-    text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if text == "" or not active or not outbox_file then return end
-    local payload = {
-        t = "chat",
-        pid = my_pid,
-        text = text,
-        ts = os.time(),
-    }
-    if write_encrypted_outbox("chat", payload) then
-        push_chat_message("You", text)
+mp.register_script_message("wt-retry-chat", function(mid)
+    if type(mid) ~= "string" then return end
+    for i = #chat_history, 1, -1 do
+        local m = chat_history[i]
+        if m.kind == "me" and m.mid == mid then
+            send_chat_message(m.text, mid)
+            return
+        end
     end
-end
-
-local function open_chat_input(initial_text)
-    if not active then return end
-    if not has_input or not mp_input or not mp_input.get then
-        mp.osd_message("Chat input requires mpv input module", 2.0)
-        return
-    end
-    chat_input_open = true
-    render_chat_overlay()
-    mp_input.get({
-        prompt = "Chat > ",
-        default_text = (type(initial_text) == "string") and initial_text or "",
-        cursor_position = (type(initial_text) == "string") and (#initial_text + 1) or 1,
-        submit = function(text)
-            chat_input_open = false
-            mp_input.terminate()
-            send_chat_message(text)
-            render_chat_overlay()
-        end,
-        closed = function()
-            chat_input_open = false
-            render_chat_overlay()
-        end,
-    })
-end
-
-apply_safe_typing_keys = function()
-    clear_safe_typing_keys()
-    if not active or not safe_typing_mode then return end
-    for i, key in ipairs(SAFE_TYPING_KEYS) do
-        local k = key
-        mp.add_forced_key_binding(k, "wt_safe_key_" .. i, function()
-            open_chat_input(k)
-        end)
-    end
-    safe_bindings_active = true
-end
+end)
 
 mp.register_script_message("wt-toggle-safe-typing", function()
     safe_typing_mode = not safe_typing_mode
@@ -1418,6 +2414,11 @@ mp.register_script_message("wt-stop", function()
     stop_session(false)
 end)
 
+mp.register_script_message("wt-request-ui-sync", function()
+    export_ui_snapshot(true)
+end)
+
 load_settings()
 sync_user_data()
-msg.info("watch-together.lua v3.19.0 initialized (TLS MQTT: " .. brokers_csv .. ":" .. tostring(broker_port) .. ")")
+export_ui_snapshot(true)
+msg.info("watch-together.lua v3.25.0 initialized (TLS MQTT: " .. brokers_csv .. ":" .. tostring(broker_port) .. ", name=" .. display_name .. ")")

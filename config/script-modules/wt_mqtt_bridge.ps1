@@ -1,10 +1,11 @@
-param(
+﻿param(
   [string]$BrokersCsv,
   [int]$Port,
   [string]$Topic,
   [string]$OutboxPath,
   [string]$InboxPath,
-  [string]$ClientId
+  [string]$ClientId,
+  [string]$LwtPayload = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,14 +36,23 @@ function Build-Packet([byte]$header, [byte[]]$body) {
   return ,$ms.ToArray()
 }
 
-function Build-Connect([string]$cid, [int]$keepalive) {
+function Build-Connect([string]$cid, [int]$keepalive, [string]$lwtTopic, [string]$lwtBody) {
   $ms = New-Object System.IO.MemoryStream
   Write-MqttStr $ms "MQTT"
   $ms.WriteByte(0x04) # MQTT 3.1.1
-  $ms.WriteByte(0x02) # Clean session
+  $useLwt = (-not [string]::IsNullOrEmpty($lwtTopic)) -and (-not [string]::IsNullOrEmpty($lwtBody))
+  if ($useLwt) {
+    $ms.WriteByte(0x06) # CleanSession (0x02) | WillFlag (0x04)
+  } else {
+    $ms.WriteByte(0x02) # Clean session
+  }
   $ms.WriteByte([byte](($keepalive -shr 8) -band 0xFF))
   $ms.WriteByte([byte]($keepalive -band 0xFF))
   Write-MqttStr $ms $cid
+  if ($useLwt) {
+    Write-MqttStr $ms $lwtTopic
+    Write-MqttStr $ms $lwtBody
+  }
   return ,(Build-Packet 0x10 $ms.ToArray())
 }
 
@@ -77,18 +87,31 @@ function Json-Esc([string]$s) {
   return $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '').Replace("`n", ' ')
 }
 
+function Test-ChatLikeLine([string]$ln) {
+  return $ln.Contains('"ch":"chat"') -or $ln.Contains('"ch": "chat"') -or
+    $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"') -or
+    $ln.Contains('"t":"chat_ack"') -or $ln.Contains('"t": "chat_ack"') -or
+    $ln.Contains('"t":"presence"') -or $ln.Contains('"t": "presence"') -or
+    $ln.Contains('"t":"sync_probe"') -or $ln.Contains('"t": "sync_probe"') -or
+    $ln.Contains('"t":"sync_pong"') -or $ln.Contains('"t": "sync_pong"')
+}
+
 if (-not (Test-Path $OutboxPath)) { [System.IO.File]::WriteAllText($OutboxPath, "", $utf8) }
 if (-not (Test-Path $InboxPath))  { [System.IO.File]::WriteAllText($InboxPath, "", $utf8) }
 
 $brokers = $BrokersCsv.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+if ($brokers.Count -eq 0) { exit 2 }
 $bIdx = 0
+$primaryTries = 0
 $outOffset = 0L
 $rttEwma = $null
 
 while ($true) {
-  $broker = $brokers[$bIdx % $brokers.Count]
+  $curIdx = $bIdx % $brokers.Count
+  $broker = $brokers[$curIdx]
   $tcp = $null
   $ssl = $null
+  $reprobePrimary = $false
   try {
     $tcp = New-Object System.Net.Sockets.TcpClient
     $tcp.NoDelay = $true
@@ -99,7 +122,9 @@ while ($true) {
     $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false)
     $ssl.AuthenticateAsClient($broker, $null, $tls12, $false)
 
-    $connPkt = Build-Connect $ClientId 30
+    $chatTopic = $Topic + "/chat"
+    $useLwt = -not [string]::IsNullOrEmpty($LwtPayload)
+    $connPkt = Build-Connect $ClientId 25 $(if ($useLwt) { $chatTopic } else { "" }) $(if ($useLwt) { $LwtPayload } else { "" })
     $ssl.Write($connPkt, 0, $connPkt.Length); $ssl.Flush()
 
     $ssl.ReadTimeout = 7000
@@ -111,15 +136,41 @@ while ($true) {
       $got += $r
     }
     if ($ack[0] -ne 0x20 -or $ack[3] -ne 0x00) {
-      throw ("Bad CONNACK: " + [BitConverter]::ToString($ack))
+      if ($useLwt) {
+        $ssl.Dispose(); $tcp.Close()
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $tcp.NoDelay = $true
+        $ar = $tcp.BeginConnect($broker, $Port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne(7000, $false)) { throw "Connect timeout" }
+        $tcp.EndConnect($ar)
+        $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false)
+        $ssl.AuthenticateAsClient($broker, $null, $tls12, $false)
+        $connPkt = Build-Connect $ClientId 25 "" ""
+        $ssl.Write($connPkt, 0, $connPkt.Length); $ssl.Flush()
+        $ssl.ReadTimeout = 7000
+        $got = 0
+        while ($got -lt 4) {
+          $r = $ssl.Read($ack, $got, 4 - $got)
+          if ($r -le 0) { throw "EOF waiting for CONNACK" }
+          $got += $r
+        }
+        if ($ack[0] -ne 0x20 -or $ack[3] -ne 0x00) {
+          throw ("Bad CONNACK: " + [BitConverter]::ToString($ack))
+        }
+        $useLwt = $false
+      } else {
+        throw ("Bad CONNACK: " + [BitConverter]::ToString($ack))
+      }
     }
 
-    $chatTopic = $Topic + "/chat"
     $subPkt = Build-Subscribe @($Topic, $chatTopic) 1
     $ssl.Write($subPkt, 0, $subPkt.Length); $ssl.Flush()
 
+    $primaryTries = 0
+    $isBackupStr = if ($curIdx -ne 0) { "true" } else { "false" }
+    $lwtStr = if ($useLwt) { "true" } else { "false" }
     $nowUnix = [Math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0), 3)
-    Append-Inbox ('{"event":"open","broker":"' + (Json-Esc $broker) + '","time":' + $nowUnix + '}')
+    Append-Inbox ('{"event":"open","broker":"' + (Json-Esc $broker) + '","is_backup":' + $isBackupStr + ',"lwt":' + $lwtStr + ',"time":' + $nowUnix + '}')
 
     $ssl.ReadTimeout = 60
     $rx = New-Object System.Collections.Generic.List[byte]
@@ -131,6 +182,7 @@ while ($true) {
 
     while ($true) {
       if (-not (Test-Path $OutboxPath)) { break }
+      $pendingLines = New-Object System.Collections.Generic.List[object]
       $fs = New-Object System.IO.FileStream($OutboxPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
       try {
         if ($fs.Length -gt $outOffset) {
@@ -139,25 +191,13 @@ while ($true) {
           $buf = New-Object byte[] $rem
           $read = $fs.Read($buf, 0, $rem)
           if ($read -gt 0) {
-            $text = $utf8.GetString($buf, 0, $read)
-            $nl = $text.LastIndexOf("`n")
-            if ($nl -ge 0) {
-              $complete = $text.Substring(0, $nl + 1)
-              $outOffset += $utf8.GetByteCount($complete)
-              foreach ($ln in ($complete -split "`n")) {
-                $ln = $ln.Trim()
-                if ($ln -ne '') {
-                  $isClear = $ln.Contains('"__rmn_clear":true') -or $ln.Contains('"__rmn_clear": true')
-                  $isChat = $ln.Contains('"ch":"chat"') -or $ln.Contains('"ch": "chat"') -or $ln.Contains('"t":"chat"') -or $ln.Contains('"t": "chat"') -or $ln.Contains('"t":"presence"') -or $ln.Contains('"t": "presence"')
-                  if ($isClear) {
-                    $pPkt = Build-Publish $Topic "" $true
-                  } elseif ($isChat) {
-                    $pPkt = Build-Publish $chatTopic $ln $false
-                  } else {
-                    $pPkt = Build-Publish $Topic $ln $true
-                  }
-                  $ssl.Write($pPkt, 0, $pPkt.Length); $ssl.Flush()
-                }
+            $start = 0
+            for ($i = 0; $i -lt $read; $i++) {
+              if ($buf[$i] -eq 0x0A) {
+                $len = $i - $start + 1
+                $lnText = $utf8.GetString($buf, $start, $len).Trim()
+                $pendingLines.Add(@{ len = $len; text = $lnText })
+                $start = $i + 1
               }
             }
           }
@@ -166,7 +206,41 @@ while ($true) {
         $fs.Close()
       }
 
-      if ($null -eq $pingSentAt -and ([DateTime]::UtcNow - $lastPing).TotalSeconds -ge 15) {
+      # Zero-loss line-by-line flush: advance outOffset ONLY after Write/Flush succeeds
+      foreach ($item in $pendingLines) {
+        $ln = $item.text
+        $blen = [long]$item.len
+        if ($ln -eq '') {
+          $outOffset += $blen
+          continue
+        }
+        $isReprobe = $ln.Contains('"__rmn_reprobe_primary":true') -or $ln.Contains('"__rmn_reprobe_primary": true')
+        if ($isReprobe) {
+          $outOffset += $blen
+          $reprobePrimary = $true
+          $bIdx = 0
+          $primaryTries = 0
+          break
+        }
+        $isClear = $ln.Contains('"__rmn_clear":true') -or $ln.Contains('"__rmn_clear": true')
+        $isChat = Test-ChatLikeLine $ln
+        if ($isClear) {
+          $pPkt = Build-Publish $Topic "" $true
+        } elseif ($isChat) {
+          $pPkt = Build-Publish $chatTopic $ln $false
+        } else {
+          $pPkt = Build-Publish $Topic $ln $true
+        }
+        $ssl.Write($pPkt, 0, $pPkt.Length); $ssl.Flush()
+        $outOffset += $blen
+      }
+      if ($reprobePrimary) { break }
+
+      # Strict PINGRESP timeout (fixes silent half-open TCP disconnects)
+      if ($null -ne $pingSentAt -and ([DateTime]::UtcNow - $pingSentAt).TotalSeconds -ge 8) {
+        throw "PINGRESP timeout (8s) — connection lost"
+      }
+      if ($null -eq $pingSentAt -and ([DateTime]::UtcNow - $lastPing).TotalSeconds -ge 10) {
         $ssl.Write($pingBytes, 0, 2); $ssl.Flush()
         $pingSentAt = [DateTime]::UtcNow
         $lastPing = $pingSentAt
@@ -197,7 +271,7 @@ while ($true) {
             if ($null -ne $pingSentAt) {
               $sample = ([DateTime]::UtcNow - $pingSentAt).TotalSeconds
               if ($sample -lt 0.005) { $sample = 0.005 }
-              if ($sample -gt 3.0) { $sample = 3.0 }
+              if ($sample -gt 5.0) { $sample = 5.0 }
               $pingSentAt = $null
               if ($null -eq $rttEwma) { $rttEwma = $sample } else { $rttEwma = $rttEwma * 0.65 + $sample * 0.35 }
               $tNow = [Math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0), 3)
@@ -220,12 +294,24 @@ while ($true) {
         }
       }
     }
+    if ($reprobePrimary) {
+      $tNow = [Math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0), 3)
+      Append-Inbox ('{"event":"disconnected","broker":"' + (Json-Esc $broker) + '","error":"Reprobing primary broker","time":' + $tNow + '}')
+      continue
+    }
   } catch {
     $tNow = [Math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0), 3)
     $errMsg = Json-Esc ($_.Exception.Message)
+    Append-Inbox ('{"event":"disconnected","broker":"' + (Json-Esc $broker) + '","error":"' + $errMsg + '","time":' + $tNow + '}')
     Append-Inbox ('{"event":"error","broker":"' + (Json-Esc $broker) + '","error":"' + $errMsg + '","time":' + $tNow + '}')
-    $bIdx++
-    Start-Sleep -Milliseconds 1500
+    if ($curIdx -eq 0 -and $primaryTries -lt 1) {
+      $primaryTries++
+      Start-Sleep -Milliseconds 1000
+    } else {
+      $primaryTries = 0
+      $bIdx++
+      Start-Sleep -Milliseconds 1500
+    }
   } finally {
     if ($ssl) { try { $ssl.Dispose() } catch {} }
     if ($tcp) { try { $tcp.Close() } catch {} }

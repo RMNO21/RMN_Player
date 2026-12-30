@@ -926,8 +926,8 @@ local function get_subtitle_style_items()
 				{title = 'Large (125%)', value = 'set sub-scale 1.25; show-text "Subtitle Size: 125%"', active = math.abs(cur_scale - 1.25) < 0.05},
 				{title = 'Extra Large (150%)', value = 'set sub-scale 1.5; show-text "Subtitle Size: 150%"', active = math.abs(cur_scale - 1.5) < 0.05},
 				{title = 'Huge (175%)', value = 'set sub-scale 1.75; show-text "Subtitle Size: 175%"', active = math.abs(cur_scale - 1.75) < 0.05, separator = true},
-				{title = 'Increase Size (+10%)', value = 'add sub-scale 0.1; show-text "Subtitle Size: +10%"'},
-				{title = 'Decrease Size (-10%)', value = 'add sub-scale -0.1; show-text "Subtitle Size: -10%"'},
+				{title = 'Increase Size (+10%)', value = 'add sub-scale 0.1; show-text "Subtitle Size: +10%"', keep_open = true},
+				{title = 'Decrease Size (-10%)', value = 'add sub-scale -0.1; show-text "Subtitle Size: -10%"', keep_open = true},
 				{title = 'Reset Size (100%)', value = 'set sub-scale 1.0; show-text "Subtitle Size: Reset (100%)"'},
 			},
 		},
@@ -1034,6 +1034,34 @@ function create_default_menu_items()
 		['ramp_2_3']  = '2.0x → 3.0x',
 		['ramp_2_4']  = '2.0x → 4.0x',
 	}
+	local cur_ambient_mode = get_rmn_str('user-data/rmn/ambient-fill-mode', 'off')
+	local ambient_labels = {
+		off = t('Normal (Off)'),
+		solid = t('Solid Color'),
+		ambient = t('Ambient Glow'),
+	}
+	local cur_oled_guard = get_rmn_str('user-data/rmn/oled-guard-mins', '0')
+	local oled_guard_label = (cur_oled_guard == '0') and t('Off') or (cur_oled_guard .. 'm')
+	local cur_sleep_status = get_rmn_str('user-data/rmn/sleep-timer-status', 'Off')
+	local cur_cache_mode = get_rmn_str('user-data/rmn/stream-cache-mode', 'network_saving')
+	local cur_autoload = get_rmn_str('user-data/rmn/stream-autoload', 'yes') == 'yes'
+	local cur_loop = get_rmn_str('user-data/loop-mode', 'off')
+	local loop_labels = { off = t('Off'), playlist = t('Playlist'), file = t('Episode') }
+	local cur_sub_delay = mp.get_property_number('sub-delay', 0) or 0
+	local cur_audio_delay = mp.get_property_number('audio-delay', 0) or 0
+	local cur_sub_pos = math.floor((mp.get_property_number('sub-pos', 100) or 100) + 0.5)
+	local cur_zoom = mp.get_property_number('video-zoom', 0) or 0
+	local cur_rotate = math.floor((mp.get_property_number('video-rotate', 0) or 0) + 0.5) % 360
+	local cur_vol = math.floor((mp.get_property_number('volume', 100) or 100) + 0.5)
+	local cur_ontop = mp.get_property_bool('ontop', false)
+	local cur_fs = mp.get_property_bool('fullscreen', false)
+	local ab_a = mp.get_property_number('ab-loop-a', nil)
+	local ab_b = mp.get_property_number('ab-loop-b', nil)
+	local ab_hint = (ab_a and ab_b) and t('Active') or (ab_a and t('A set') or t('Off'))
+	local sub_delay_hint = (math.abs(cur_sub_delay) >= 0.01) and string.format('%+.1fs', cur_sub_delay) or '0.0s'
+	local audio_delay_hint = (math.abs(cur_audio_delay) >= 0.01) and string.format('%+.1fs', cur_audio_delay) or '0.0s'
+	local wt_is_active = get_rmn_str('user-data/rmn/wt-active', 'no') == 'yes'
+	local wt_name = get_rmn_str('user-data/rmn/wt-name', '')
 	local cur_aspect = mp.get_property('video-aspect-override') or '-1'
 	local cur_speed = mp.get_property_number('speed', 1.0) or 1.0
 	local cur_deint = mp.get_property_bool('deinterlace', false)
@@ -1045,6 +1073,8 @@ function create_default_menu_items()
 		-- 1. Discovery & Quick Open
 		{title = t('Home Dashboard'), hint = 'Home', value = 'script-message rmn-go-home', icon = 'home'},
 		{title = t('Online Archive Search'), hint = '^F', value = 'script-message archive-search', icon = 'search'},
+		{title = t('Playlist'), hint = 'F8', value = 'script-binding uosc/items', icon = 'playlist_play'},
+		{title = t('Chapters'), hint = 'F9', value = 'script-binding uosc/chapters', icon = 'bookmarks'},
 		{title = t('Recently Played'), hint = t('Local & Online'), items = get_recent_files_items(), icon = 'history'},
 		{title = t('Open File'), hint = 'O', value = 'script-binding uosc/open-file', icon = 'folder_open', separator = true},
 
@@ -1060,8 +1090,8 @@ function create_default_menu_items()
 					icon = 'contrast',
 					items = {
 						{title = (cur_video_preset == 'neutral' and '● ' or '') .. t('Neutral / Reference'), hint = (cur_video_preset == 'neutral' and 'ACTIVE • ' or '') .. t('0 / 0 • HDR safe'), value = 'script-message set-video-preset neutral', active = (cur_video_preset == 'neutral')},
-						{title = (cur_video_preset == 'balanced' and '● ' or '') .. t('Balanced / Cinema'), hint = (cur_video_preset == 'balanced' and 'ACTIVE • ' or '') .. t('Contrast +5, Brightness -2'), value = 'script-message set-video-preset balanced', active = (cur_video_preset == 'balanced')},
-						{title = (cur_video_preset == 'oled_punch' and '● ' or '') .. t('OLED Punch (Default)'), hint = (cur_video_preset == 'oled_punch' and 'ACTIVE • ' or '') .. t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
+						{title = (cur_video_preset == 'balanced' and '● ' or '') .. t('Balanced / Cinema (Default)'), hint = (cur_video_preset == 'balanced' and 'ACTIVE • ' or '') .. t('Contrast +5, Brightness -2'), value = 'script-message set-video-preset balanced', active = (cur_video_preset == 'balanced')},
+						{title = (cur_video_preset == 'oled_punch' and '● ' or '') .. t('OLED Punch'), hint = (cur_video_preset == 'oled_punch' and 'ACTIVE • ' or '') .. t('Contrast +10, Brightness -4'), value = 'script-message set-video-preset oled_punch', active = (cur_video_preset == 'oled_punch')},
 					},
 				},
 				{
@@ -1127,8 +1157,47 @@ function create_default_menu_items()
 						{title = (cur_anime_mode == 'off' and '● ' or '') .. t('Off'), hint = (cur_anime_mode == 'off' and 'ACTIVE • ' or '') .. t('Never apply'), value = 'script-message set-anime-mode off', active = (cur_anime_mode == 'off')},
 					},
 				},
+				{
+					title = t('Zoom & Rotate'),
+					hint = string.format('%.0f%% • %d°', math.pow(2, cur_zoom) * 100, cur_rotate),
+					icon = 'crop_rotate',
+					items = {
+						{title = t('Zoom In (+5%)'), value = 'add video-zoom 0.05; show-text "Zoom: +5%"', keep_open = true},
+						{title = t('Zoom Out (-5%)'), value = 'add video-zoom -0.05; show-text "Zoom: -5%"', keep_open = true},
+						{title = t('Fill / Crop 21:9'), value = 'set video-zoom 0.35; show-text "Zoom: Fill 21:9"'},
+						{title = t('Reset Zoom (100%)'), value = 'set video-zoom 0; show-text "Zoom: Reset (100%)"', separator = true},
+						{title = (cur_rotate == 0 and '● ' or '') .. '0°', value = 'set video-rotate 0; show-text "Rotate: 0°"', active = (cur_rotate == 0)},
+						{title = (cur_rotate == 90 and '● ' or '') .. '90°', value = 'set video-rotate 90; show-text "Rotate: 90°"', active = (cur_rotate == 90)},
+						{title = (cur_rotate == 180 and '● ' or '') .. '180°', value = 'set video-rotate 180; show-text "Rotate: 180°"', active = (cur_rotate == 180)},
+						{title = (cur_rotate == 270 and '● ' or '') .. '270°', value = 'set video-rotate 270; show-text "Rotate: 270°"', active = (cur_rotate == 270)},
+					},
+				},
+				{title = t('Fullscreen'), hint = cur_fs and 'ON • Enter' or 'Enter', icon = 'fullscreen', value = 'cycle fullscreen', active = cur_fs},
 				{title = t('Mini-Player / PiP'), hint = '^P', icon = 'picture_in_picture_alt', value = 'script-message toggle-mini-player'},
-				{title = t('Fullscreen Ambilight'), hint = 'B', value = 'script-message cycle-ambient-fill'},
+				{title = t('Pin Window (Always on Top)'), hint = cur_ontop and 'ON' or 'OFF', icon = 'push_pin', value = 'cycle ontop', active = cur_ontop},
+				{
+					title = t('OLED Burn-in Guard'),
+					hint = (cur_video_preset == 'oled_punch') and oled_guard_label or (oled_guard_label .. ' • OLED only'),
+					icon = 'brightness_2',
+					items = {
+						{title = (cur_oled_guard == '0' and '● ' or '') .. t('Off (Default)'), value = 'script-message set-oled-guard 0', active = (cur_oled_guard == '0')},
+						{title = (cur_oled_guard == '1' and '● ' or '') .. t('1 minute'), value = 'script-message set-oled-guard 1', active = (cur_oled_guard == '1')},
+						{title = (cur_oled_guard == '3' and '● ' or '') .. t('3 minutes'), value = 'script-message set-oled-guard 3', active = (cur_oled_guard == '3')},
+						{title = (cur_oled_guard == '5' and '● ' or '') .. t('5 minutes'), value = 'script-message set-oled-guard 5', active = (cur_oled_guard == '5')},
+						{title = (cur_oled_guard == '10' and '● ' or '') .. t('10 minutes'), value = 'script-message set-oled-guard 10', active = (cur_oled_guard == '10'), separator = true},
+						{title = t('Dim Screen Now (OLED Rest)'), icon = 'dark_mode', value = 'script-message trigger-oled-rest'},
+					},
+				},
+				{
+					title = t('Background Effects'),
+					hint = (ambient_labels[cur_ambient_mode] or t('Normal (Off)')) .. ' • B',
+					icon = 'wallpaper',
+					items = {
+						{title = (cur_ambient_mode == 'off' and '● ' or '') .. t('Normal (Off)'), hint = (cur_ambient_mode == 'off' and 'ACTIVE • ' or '') .. t('Default black bars'), value = 'script-message set-ambient-fill-mode off', active = (cur_ambient_mode == 'off')},
+						{title = (cur_ambient_mode == 'solid' and '● ' or '') .. t('Solid Color'), hint = (cur_ambient_mode == 'solid' and 'ACTIVE • ' or '') .. t('Fullscreen solid fill'), value = 'script-message set-ambient-fill-mode solid', active = (cur_ambient_mode == 'solid')},
+						{title = (cur_ambient_mode == 'ambient' and '● ' or '') .. t('Ambient Glow'), hint = (cur_ambient_mode == 'ambient' and 'ACTIVE • ' or '') .. t('Fullscreen blurred glow'), value = 'script-message set-ambient-fill-mode ambient', active = (cur_ambient_mode == 'ambient')},
+					},
+				},
 				{title = t('Deinterlace'), hint = cur_deint and 'ON' or 'OFF', value = 'cycle deinterlace', active = cur_deint, separator = true},
 				{title = t('Video Tracks'), value = 'script-binding uosc/video'},
 				{title = t('Stream Quality'), value = 'script-binding uosc/stream-quality'},
@@ -1149,22 +1218,38 @@ function create_default_menu_items()
 		},
 		{
 			title = t('Subtitles & Sync'),
-			hint = cur_sub_vis and 'ON • C / V / Z' or 'OFF • C / V / Z',
+			hint = (cur_sub_vis and 'ON' or 'OFF') .. ((math.abs(cur_sub_delay) >= 0.01) and (' • ' .. sub_delay_hint) or ''),
 			icon = 'subtitles',
 			items = {
 				{title = t('Subtitle Tracks'), hint = 'C', value = 'script-binding uosc/subtitles'},
+				{title = t('Load Subtitle File'), icon = 'folder_open', value = 'script-binding uosc/load-subtitles'},
 				{title = t('Download Persian Subtitle'), icon = 'download', value = 'script-message download-subtitles'},
 				{title = t('Dual Subtitle (FA + EN)'), hint = 'Alt+D', icon = 'translate', value = 'script-message toggle-dual-subtitles'},
+				{title = t('Refresh Subtitle'), hint = 'Alt+S', icon = 'refresh', value = 'script-message refresh-active-subtitle', separator = true},
+				{
+					title = t('Timing & Position'),
+					hint = sub_delay_hint .. ' • pos ' .. tostring(cur_sub_pos),
+					icon = 'schedule',
+					items = {
+						{title = t('Delay -0.1s'), hint = 'Z', value = 'add sub-delay -0.1', keep_open = true},
+						{title = t('Delay +0.1s'), hint = 'Shift+Z', value = 'add sub-delay 0.1', keep_open = true},
+						{title = t('Delay -0.5s'), value = 'add sub-delay -0.5', keep_open = true},
+						{title = t('Delay +0.5s'), value = 'add sub-delay 0.5', keep_open = true},
+						{title = t('Reset Subtitle Delay'), hint = sub_delay_hint, value = 'set sub-delay 0', separator = true},
+						{title = t('Move Up'), hint = 'Alt+↑', value = 'add sub-pos -2', keep_open = true},
+						{title = t('Move Down'), hint = 'Alt+↓', value = 'add sub-pos 2', keep_open = true},
+						{title = t('Reset Position (Bottom)'), value = 'set sub-pos 100', separator = true},
+						{title = t('Size +5%'), hint = 'Alt+=', value = 'add sub-scale 0.05', keep_open = true},
+						{title = t('Size -5%'), hint = 'Alt+-', value = 'add sub-scale -0.05', keep_open = true},
+					},
+				},
 				{title = t('Subtitle Appearance & Style'), items = get_subtitle_style_items(), separator = true},
 				{title = t('Toggle Subtitle Visibility'), hint = cur_sub_vis and 'ON • V' or 'OFF • V', value = 'cycle sub-visibility', active = cur_sub_vis},
-				{title = t('Subtitle Delay (-0.1s)'), hint = 'Z', value = 'add sub-delay -0.1'},
-				{title = t('Subtitle Delay (+0.1s)'), hint = 'Shift+Z', value = 'add sub-delay 0.1'},
-				{title = t('Reset Subtitle Delay'), value = 'set sub-delay 0'},
 			},
 		},
 		{
 			title = t('Audio & Volume'),
-			hint = audio_preset_labels[cur_audio_preset] or t('Studio Clarity'),
+			hint = (audio_preset_labels[cur_audio_preset] or t('Studio Clarity')) .. ((math.abs(cur_audio_delay) >= 0.01) and (' • ' .. audio_delay_hint) or ''),
 			icon = 'graphic_eq',
 			items = {
 				{
@@ -1178,7 +1263,20 @@ function create_default_menu_items()
 					},
 				},
 				{title = t('Audio Tracks'), hint = 'A', value = 'script-binding uosc/audio', separator = true},
-				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device', separator = true},
+				{title = t('Audio Output Devices'), value = 'script-binding uosc/audio-device'},
+				{
+					title = t('Volume & Boost'),
+					hint = cur_mute and 'MUTED' or (tostring(cur_vol) .. '%'),
+					icon = 'volume_up',
+					items = {
+						{title = '50%', value = 'set volume 50; show-text "Volume: 50%"', active = (math.abs(cur_vol - 50) <= 2)},
+						{title = '100% (' .. t('Normal') .. ')', value = 'set volume 100; show-text "Volume: 100%"', active = (math.abs(cur_vol - 100) <= 2)},
+						{title = '150%', value = 'set volume 150; show-text "Volume: 150%"', active = (math.abs(cur_vol - 150) <= 2)},
+						{title = '200%', value = 'set volume 200; show-text "Volume: 200%"', active = (math.abs(cur_vol - 200) <= 2)},
+						{title = '300% (' .. t('Boost') .. ')', value = 'set volume 300; show-text "Volume: 300%"', active = (math.abs(cur_vol - 300) <= 2), separator = true},
+						{title = t('Toggle Mute'), hint = cur_mute and 'MUTED • M' or 'M', value = 'cycle mute', active = cur_mute},
+					},
+				},
 				{
 					title = t('Bluetooth Auto A/V Sync'),
 					hint = cur_bt_enabled and ('ON • ' .. cur_bt_value .. 's') or 'OFF',
@@ -1191,15 +1289,21 @@ function create_default_menu_items()
 						{title = (cur_bt_enabled and cur_bt_value == '-0.35' and '● ' or '') .. '-0.35s', value = 'script-message set-bt-delay -0.35', active = (cur_bt_enabled and cur_bt_value == '-0.35')},
 					},
 				},
-				{title = t('Toggle Mute'), hint = cur_mute and 'MUTED • M' or 'M', value = 'cycle mute', active = cur_mute},
-				{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1'},
-				{title = t('Audio Delay (+0.1s)'), hint = 'Shift+X', value = 'add audio-delay 0.1'},
-				{title = t('Reset Audio Delay'), value = 'set audio-delay 0'},
+				{
+					title = t('Audio Delay'),
+					hint = audio_delay_hint,
+					icon = 'schedule',
+					items = {
+						{title = t('Audio Delay (-0.1s)'), hint = 'X', value = 'add audio-delay -0.1', keep_open = true},
+						{title = t('Audio Delay (+0.1s)'), hint = 'Shift+X', value = 'add audio-delay 0.1', keep_open = true},
+						{title = t('Reset Audio Delay'), hint = audio_delay_hint, value = 'set audio-delay 0', separator = true},
+					},
+				},
 			},
 		},
 		{
 			title = t('Playback & Loop'),
-			hint = string.format('%.2gx • L', cur_speed),
+			hint = string.format('%.2gx • %s', cur_speed, loop_labels[cur_loop] or t('Off')),
 			icon = 'speed',
 			items = {
 				{
@@ -1216,8 +1320,6 @@ function create_default_menu_items()
 						{title = t('Reset speed (1.0x)'), value = 'set speed 1.0; show-text "Speed: 1.0x"'},
 					},
 				},
-				{title = t('Auto-Skip Intro / Outro'), hint = cur_chapter_skip and 'ON' or 'OFF', icon = 'skip_next', value = 'script-message toggle-chapter-skip', active = cur_chapter_skip},
-				{title = t('Reload Stream'), hint = '^R', icon = 'refresh', value = 'script-message stream-reconnect'},
 				{
 					title = t('Hold-F Fast Forward'),
 					hint = ff_labels[cur_ff_mode] or '2.0x → 3.0x',
@@ -1232,35 +1334,49 @@ function create_default_menu_items()
 						{title = (cur_ff_mode == 'ramp_2_4' and '● ' or '') .. '2.0x → 4.0x (' .. t('Ramp') .. ')', value = 'script-message set-ff-mode ramp_2_4', active = (cur_ff_mode == 'ramp_2_4')},
 					},
 				},
-				{title = t('Cycle Loop (Off / Playlist / Episode)'), hint = 'L', value = 'script-message cycle-loop'},
+				{title = t('Cycle Loop'), hint = (loop_labels[cur_loop] or t('Off')) .. ' • L', icon = 'repeat', value = 'script-message cycle-loop'},
+				{title = t('A-B Repeat Loop'), hint = ab_hint, icon = 'repeat_on', value = 'ab-loop', active = (ab_a ~= nil)},
+				{title = t('Auto-Skip Intro / Outro'), hint = cur_chapter_skip and 'ON' or 'OFF', icon = 'skip_next', value = 'script-message toggle-chapter-skip', active = cur_chapter_skip},
+				{title = t('Skip Current Chapter'), icon = 'fast_forward', value = 'script-message skip-current-chapter'},
+				{
+					title = t('Episode Tracker'),
+					icon = 'tv',
+					items = {
+						{title = t('Episode Tracker Menu'), value = 'script-message episode-tracker-menu'},
+						{title = t('Episode Status'), value = 'script-message episode-tracker-ep-status'},
+						{title = t('TV Show Status'), value = 'script-message episode-tracker-tv-status', separator = true},
+						{title = t('Mark as Watched'), icon = 'check_circle', value = 'script-message mark-watched'},
+						{title = t('Mark as Unwatched'), icon = 'radio_button_unchecked', value = 'script-message mark-unwatched'},
+					},
+				},
 				{title = t('Shuffle'), hint = cur_shuffle and 'ON' or 'OFF', value = 'cycle shuffle', active = cur_shuffle, separator = true},
 				{title = t('Next'), value = 'script-binding uosc/next'},
 				{title = t('Prev'), value = 'script-binding uosc/prev'},
 				{title = t('First File'), value = 'script-binding uosc/first'},
-				{title = t('Last File'), value = 'script-binding uosc/last', separator = true},
-				{title = t('Delete File & Next'), value = 'script-binding uosc/delete-file-next'},
-				{title = t('Delete File & Prev'), value = 'script-binding uosc/delete-file-prev'},
-				{title = t('Delete File & Quit'), value = 'script-binding uosc/delete-file-quit'},
+				{title = t('Last File'), value = 'script-binding uosc/last'},
 			},
 		},
 		{
 			title = t('Stream & Cache'),
-			hint = 'U / ^R',
+			hint = (cur_cache_mode == 'space_saving') and t('Space Saving') or t('Network Saving'),
 			icon = 'cached',
 			items = {
 				{title = t('Open URL / Stream Online'), hint = 'U', value = 'script-message open-url-menu'},
-				{title = t('Import Archive Sources'), hint = 'archive-sources.json', icon = 'folder_open', value = 'script-message archive-import-sources'},
-				{title = t('Reconnect Stream'), hint = '^R', value = 'script-message stream-reconnect', separator = true},
+				{title = t('Paste & Play Stream'), hint = '^V', icon = 'content_paste', value = 'script-message paste-and-play-stream'},
+				{title = t('Reconnect Stream'), hint = '^R', icon = 'refresh', value = 'script-message stream-reconnect', separator = true},
 				{
 					title = t('Stream Cache Mode'),
+					hint = (cur_cache_mode == 'space_saving') and t('Space Saving') or t('Network Saving'),
 					icon = 'data_saver_on',
 					items = {
-						{title = t('Network Saving (Default)'), hint = t('Keep current episode, auto-clean watched'), value = 'script-message stream-set-cache-mode network_saving'},
-						{title = t('Space Saving'), hint = t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving'},
+						{title = (cur_cache_mode ~= 'space_saving' and '● ' or '') .. t('Network Saving (Default)'), hint = (cur_cache_mode ~= 'space_saving' and 'ACTIVE • ' or '') .. t('Keep current episode, auto-clean watched'), value = 'script-message stream-set-cache-mode network_saving', active = (cur_cache_mode ~= 'space_saving')},
+						{title = (cur_cache_mode == 'space_saving' and '● ' or '') .. t('Space Saving'), hint = (cur_cache_mode == 'space_saving' and 'ACTIVE • ' or '') .. t('RAM only — clear disk cache'), value = 'script-message stream-set-cache-mode space_saving', active = (cur_cache_mode == 'space_saving')},
 					},
 				},
+				{title = t('Autoload Next Episodes'), hint = cur_autoload and 'ON' or 'OFF', icon = 'playlist_add', value = 'script-message open-url-toggle-autoload', active = cur_autoload},
 				{title = t('Stream Cache Size'), icon = 'storage', value = 'script-message open-url-cache-status'},
-				{title = t('Clear Stream Disk Cache'), value = 'script-message open-url-purge-cache'},
+				{title = t('Clear Stream Disk Cache'), value = 'script-message open-url-purge-cache', separator = true},
+				{title = t('Import Archive Sources'), hint = 'archive-sources.json', icon = 'folder_open', value = 'script-message archive-import-sources'},
 			},
 		},
 		{
@@ -1268,14 +1384,16 @@ function create_default_menu_items()
 			hint = get_rmn_str('user-data/rmn/wt-status', t('Off')),
 			icon = 'groups',
 			items = {
-				{title = t('Start Hosting (Create Invite Code)'), icon = 'person_add', value = 'script-message wt-host-start'},
-				{title = t('Copy Invite Code'), icon = 'content_copy', value = 'script-message wt-copy-code', active = (get_rmn_str('user-data/rmn/wt-role', 'off') == 'host')},
-				{title = t('Share Current Stream Link'), icon = 'share', value = 'script-message wt-share-media', separator = true},
+				{title = wt_is_active and t('Watch Together: ON (Turn Off)') or t('Watch Together: OFF (Turn On)'), icon = 'power_settings_new', value = 'script-message wt-toggle', active = wt_is_active},
+				{title = t('Check Connection & Sync'), hint = '≤5s OK • Auto-fix', icon = 'sync', value = 'script-message wt-check-sync', active = wt_is_active},
+				{title = t('Set Display Name'), hint = wt_name, icon = 'badge', value = 'script-message wt-edit-name'},
+				{title = t('Copy Room Code'), hint = get_rmn_str('user-data/rmn/wt-code', ''), icon = 'content_copy', value = 'script-message wt-copy-code', active = wt_is_active, separator = true},
 				{title = t('Join Room (Friends / Code)'), icon = 'login', value = 'script-message wt-open-join-menu'},
-				{title = t('Save Current Room as Friend'), icon = 'person_add_alt', value = 'script-message wt-save-friend'},
+				{title = t('Save Friend / Channel'), icon = 'person_add_alt', value = 'script-message wt-save-friend'},
 				{title = t('Remove Saved Friend'), icon = 'person_remove', value = 'script-message wt-remove-friend-menu'},
-				{title = t('Open Stream Shared by Host'), icon = 'play_arrow', value = 'script-message wt-open-shared-media', active = (get_rmn_str('user-data/rmn/wt-has-pending-media', 'no') == 'yes'), separator = true},
-				{title = t('Send Chat Message'), hint = 'T', icon = 'chat', value = 'script-message wt-open-chat'},
+				{title = t('Share Current Stream Link'), icon = 'share', value = 'script-message wt-share-media', separator = true},
+				{title = t('Open Stream Shared by Friend'), icon = 'play_arrow', value = 'script-message wt-open-shared-media', active = (get_rmn_str('user-data/rmn/wt-has-pending-media', 'no') == 'yes')},
+				{title = t('Send Chat Message'), hint = 'T', icon = 'chat', value = 'script-message wt-open-chat', separator = true},
 				{title = t('Safe Typing Mode (Auto-Chat)'), hint = (get_rmn_str('user-data/rmn/wt-safe-typing', 'yes') == 'yes') and 'ON' or 'OFF', icon = 'keyboard', value = 'script-message wt-toggle-safe-typing', active = (get_rmn_str('user-data/rmn/wt-safe-typing', 'yes') == 'yes')},
 				{
 					title = t('Chat Position'),
@@ -1289,17 +1407,19 @@ function create_default_menu_items()
 						{title = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right' and '● ' or '') .. t('Bottom Right (Above Sub)'), value = 'script-message wt-set-chat-pos bottom-right', active = (get_rmn_str('user-data/rmn/wt-chat-pos', 'top-right') == 'bottom-right')},
 					},
 				},
-				{title = t('Leave / Stop Watch Together'), icon = 'logout', value = 'script-message wt-stop', active = (get_rmn_str('user-data/rmn/wt-role', 'off') ~= 'off')},
+				{title = t('Turn Off / Leave Room'), icon = 'logout', value = 'script-message wt-stop', active = wt_is_active},
 			},
 		},
 		{
-			title = t('Power, Sleep & Updates'),
-			hint = 'Shift+U',
-			icon = 'power_settings_new',
+			title = t('Tools & Settings'),
+			hint = (cur_sleep_status ~= 'Off') and cur_sleep_status or 'Shift+U',
+			icon = 'settings',
 			items = {
+				{title = t('Media Info / Stats'), hint = 'I', icon = 'info', value = 'script-binding stats/display-stats-toggle', separator = true},
 				{title = t('Low Battery Mode'), hint = cur_low_battery and 'ON' or 'OFF', icon = 'battery_saver', value = 'script-message toggle-low-battery-mode', active = cur_low_battery},
 				{
 					title = t('Sleep Timer'),
+					hint = cur_sleep_status,
 					icon = 'bedtime',
 					items = {
 						{title = t('Sleep in 15 min'), value = 'script-message sleep-timer-set sleep 15'},
@@ -1315,18 +1435,6 @@ function create_default_menu_items()
 						{title = t('Cancel Timer'), icon = 'cancel', value = 'script-message sleep-timer-cancel'},
 					},
 				},
-				{title = t('Check for Updates'), hint = 'Shift+U', icon = 'update', value = 'script-message check-rmn-update', separator = true},
-				{
-					title = t('Cross-Device Sync'),
-					icon = 'sync',
-					items = {
-						{title = t('Sync Now (Merge)'), icon = 'sync', value = 'script-message rmn-sync-now'},
-						{title = t('Export History & Watchlist'), icon = 'upload', value = 'script-message rmn-sync-export'},
-						{title = t('Import & Merge Bundle'), icon = 'download', value = 'script-message rmn-sync-import'},
-					},
-				},
-				{title = t('Pin Window (Always on Top)'), value = 'cycle ontop'},
-				{title = t('Reset Video & Playback Defaults'), icon = 'restart_alt', value = 'script-message reset-rmn-defaults', separator = true},
 				{
 					title = t('UI Theme'),
 					hint = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light') and t('Light') or t('Dark'),
@@ -1336,25 +1444,32 @@ function create_default_menu_items()
 						{title = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light' and '● ' or '') .. t('Light'), value = 'script-message rmn-set-theme light', active = (get_rmn_str('user-data/rmn/ui-theme', 'dark') == 'light')},
 					},
 				},
+				{
+					title = t('Cross-Device Sync'),
+					icon = 'sync',
+					items = {
+						{title = t('Sync Now (Merge)'), icon = 'sync', value = 'script-message rmn-sync-now'},
+						{title = t('Export History & Watchlist'), icon = 'upload', value = 'script-message rmn-sync-export'},
+						{title = t('Import & Merge Bundle'), icon = 'download', value = 'script-message rmn-sync-import'},
+					},
+				},
+				{title = t('Check for Updates'), hint = 'Shift+U', icon = 'update', value = 'script-message check-rmn-update'},
+				{title = t('Reset Video & Playback Defaults'), icon = 'restart_alt', value = 'script-message reset-rmn-defaults', separator = true},
 				{title = t('Key Bindings'), value = 'script-binding uosc/keybinds'},
-				{title = t('Show in Directory'), value = 'script-binding uosc/show-in-directory'},
 				{title = t('Open Config Folder'), value = 'script-binding uosc/open-config-directory'},
+				{
+					title = t('File Actions'),
+					icon = 'folder',
+					separator = true,
+					items = {
+						{title = t('Show in Directory'), icon = 'folder_open', value = 'script-binding uosc/show-in-directory', separator = true},
+						{title = t('Delete File & Next'), icon = 'delete', value = 'script-binding uosc/delete-file-next'},
+						{title = t('Delete File & Prev'), icon = 'delete', value = 'script-binding uosc/delete-file-prev'},
+						{title = t('Delete File & Quit'), icon = 'delete_forever', value = 'script-binding uosc/delete-file-quit'},
+					},
+				},
 			},
-		},
-		{
-			title = t('Chapters & Playlist'),
-			hint = 'F9 / F8',
-			icon = 'playlist_play',
 			separator = true,
-			items = {
-				{title = t('Playlist'), hint = 'F8', value = 'script-binding uosc/items'},
-				{title = t('Chapters'), hint = 'F9', value = 'script-binding uosc/chapters'},
-				{title = t('Editions'), value = 'script-binding uosc/editions', separator = true},
-				{title = t('Episode Status'), value = 'script-message episode-tracker-ep-status'},
-				{title = t('TV Show Status'), value = 'script-message episode-tracker-tv-status'},
-				{title = t('Mark as Watched'), value = 'script-message mark-watched'},
-				{title = t('Mark as Unwatched'), value = 'script-message mark-unwatched'},
-			},
 		},
 
 		-- 3. Quit
@@ -1995,6 +2110,17 @@ bind_command('playlist', create_self_updating_menu_opener({
 					max_season = s_num
 					last_series_url = item.filename
 				end
+			end
+		end
+		if not max_season then
+			local as_url = mp.get_property_native('user-data/rmn/active-series-url')
+			local as_s = mp.get_property_native('user-data/rmn/active-series-season')
+			if type(as_url) == 'string' then as_url = as_url:gsub('^"(.*)"$', '%1') end
+			if type(as_s) == 'string' then as_s = as_s:gsub('^"(.*)"$', '%1') end
+			local sn = tonumber(as_s)
+			if as_url and as_url ~= '' and sn and sn >= 1 then
+				max_season = sn
+				last_series_url = as_url
 			end
 		end
 		if max_season and last_series_url then

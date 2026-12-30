@@ -4,6 +4,7 @@
 local function list_lua_files()
     return {
         "config/script-modules/rmn_common.lua",
+        "config/script-modules/wt_crypto.lua",
         "config/scripts/ambient-fill.lua",
         "config/scripts/auto-load-last.lua",
         "config/scripts/autoload.lua",
@@ -20,6 +21,7 @@ local function list_lua_files()
         "config/scripts/sub-persister.lua",
         "config/scripts/thumbfast.lua",
         "config/scripts/volume-persister.lua",
+        "config/scripts/watch-together.lua",
         "config/scripts/uosc/main.lua",
     }
 end
@@ -37,6 +39,7 @@ local critical_files = {
     "config/scripts/open-url.lua",
     "config/scripts/power-tools.lua",
     "config/scripts/sub-downloader.lua",
+    "config/scripts/watch-together.lua",
 }
 for _, path in ipairs(critical_files) do
     local fh = assert(io.open(path, "r"))
@@ -102,5 +105,18 @@ assert(pick({e10, e9_long}) == "E09" and pick({e9_long, e10}) == "E09", "FAIL ba
 
 local e9_short = { id = "E09", season = 1, episode = 9, completed = false, position = 20, updated_at = 200 }
 assert(pick({e10, e9_short}) == "E10" and pick({e9_short, e10}) == "E10", "FAIL peek <5m E10->E09")
+
+-- 4. Unit tests on wt_crypto.lua (E2EE room derivation, encrypt/decrypt, tamper rejection)
+local wt_crypto = assert(require("wt_crypto"), "Failed to load wt_crypto")
+local topic, ek, mk = wt_crypto.derive_room("A7K9M2P5X8Q4")
+assert(type(topic) == "string" and topic:match("^rmnplayer/wt/v2/[0-9a-f]+$"), "FAIL derive_room topic")
+local nonce = "1234567890abcdef"
+local env = wt_crypto.encrypt_envelope(ek, mk, "chat", '{"t":"chat","text":"سلام"}', nonce)
+local pt = wt_crypto.decrypt_envelope(ek, mk, env)
+assert(pt == '{"t":"chat","text":"سلام"}', "FAIL decrypt_envelope UTF-8")
+local tampered = { v = env.v, ch = env.ch, n = env.n, c = env.c, mac = "00000000000000000000000000000000" }
+assert(wt_crypto.decrypt_envelope(ek, mk, tampered) == nil, "FAIL tamper rejection")
+local _, ek2, mk2 = wt_crypto.derive_room("ZZZZZZZZZZZZ")
+assert(wt_crypto.decrypt_envelope(ek2, mk2, env) == nil, "FAIL wrong key rejection")
 
 print("CHECK_LUA_ALL_PASS")

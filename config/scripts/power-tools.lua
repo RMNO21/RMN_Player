@@ -39,6 +39,7 @@ local state = {
     icc_auto = false,
     chroma_enhance = true,       -- JointBilateral luma-guided chroma upscaler for 4:2:0 streams
     anime_mode = "auto",         -- "auto" | "on" | "off"
+    oled_guard_mins = 0,         -- 0 = Off (default) | 1 | 3 | 5 | 10 minutes
 }
 
 local anime_cache_file = config_dir .. "/archive_cache/anime_detect_cache.json"
@@ -254,6 +255,8 @@ end
 
 local apply_sharpen_mode
 local apply_deband_level
+local wake_oled_rest
+local update_sleep_timer_status
 
 refresh_auto_video_settings = function()
     if state.sharpen_mode == "auto" and apply_sharpen_mode then
@@ -288,6 +291,9 @@ local function apply_video_preset(preset, show_osd)
     end
     state.video_preset = preset
     mp.set_property("user-data/rmn/video-preset", preset)
+    if preset ~= "oled_punch" and wake_oled_rest then
+        wake_oled_rest(true)
+    end
 end
 
 apply_sharpen_mode = function(mode, show_osd)
@@ -594,6 +600,10 @@ local function load_settings()
         if data.anime_mode == "auto" or data.anime_mode == "on" or data.anime_mode == "off" then
             state.anime_mode = data.anime_mode
         end
+        local og = tonumber(data.oled_guard_mins)
+        if og == 0 or og == 1 or og == 3 or og == 5 or og == 10 then
+            state.oled_guard_mins = og
+        end
     end
 end
 
@@ -719,10 +729,31 @@ local function clear_sleep_timer(silent)
     sleep_timer.action = nil
     sleep_timer.on_eof = false
     sleep_timer.target_time = 0
+    if update_sleep_timer_status then update_sleep_timer_status() end
     if had and not silent then
         mp.osd_message("Sleep timer cancelled", 2)
     end
 end
+
+update_sleep_timer_status = function()
+    if not sleep_timer.action then
+        mp.set_property("user-data/rmn/sleep-timer-status", "Off")
+        return
+    end
+    local label = (sleep_timer.action == "shutdown") and "Shutdown" or "Sleep"
+    if sleep_timer.on_eof then
+        mp.set_property("user-data/rmn/sleep-timer-status", label .. " after EP")
+    elseif sleep_timer.target_time > 0 then
+        local rem = math.max(1, math.ceil((sleep_timer.target_time - os.time()) / 60))
+        mp.set_property("user-data/rmn/sleep-timer-status", string.format("%s (%dm)", label, rem))
+    else
+        mp.set_property("user-data/rmn/sleep-timer-status", label)
+    end
+end
+
+mp.add_periodic_timer(30, function()
+    if sleep_timer.action then update_sleep_timer_status() end
+end)
 
 local function execute_power_action(action)
     clear_sleep_timer(true)
@@ -808,6 +839,7 @@ local function set_sleep_timer(action, mode)
         sleep_timer.action = action
         if mode == "end" then
             sleep_timer.on_eof = true
+            update_sleep_timer_status()
             mp.osd_message(label .. " after current episode", 2.5)
         else
             local mins = tonumber(mode)
@@ -817,6 +849,7 @@ local function set_sleep_timer(action, mode)
             sleep_timer.handle = mp.add_timeout(mins * 60, function()
                 execute_power_action(action)
             end)
+            update_sleep_timer_status()
             mp.osd_message(string.format("%s in %d min", label, mins), 2.5)
         end
     end
@@ -891,6 +924,196 @@ mp.register_script_message("set-anime-mode", function(mode)
     save_settings()
 end)
 
+-- ============================================================================
+-- OLED Burn-in Guard (Two-Stage Pre-Dim + True-Black Pixel-Orbiting Rest)
+-- Active ONLY when Picture Profile is `oled_punch` and `oled_guard_mins > 0`.
+-- ============================================================================
+local oled_overlay = mp.create_osd_overlay("ass-events")
+oled_overlay.z = 999
+local oled_paused_since = nil
+local oled_stage = 0 -- 0 = off, 1 = pre-dim warning, 2 = full true-black rest
+local oled_orbit_x = 0.5
+local oled_orbit_y = 0.5
+local oled_last_orbit = 0
+local oled_last_mx = nil
+local oled_last_my = nil
+local oled_rng_seeded = false
+
+local function fmt_oled_clock(sec)
+    sec = math.max(0, math.floor((tonumber(sec) or 0) + 0.5))
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    local s = sec % 60
+    if h > 0 then return string.format("%d:%02d:%02d", h, m, s) end
+    return string.format("%02d:%02d", m, s)
+end
+
+local function render_oled_guard(rem_sec)
+    local ww, wh = mp.get_osd_size()
+    if not ww or ww <= 0 then ww = 1280 end
+    if not wh or wh <= 0 then wh = 720 end
+    oled_overlay.res_x = ww
+    oled_overlay.res_y = wh
+    if oled_stage == 1 then
+        local rect = string.format("m 0 0 l %d 0 %d %d 0 %d", ww, ww, wh, wh)
+        local bg = string.format("{\\an7\\pos(0,0)\\p1\\c&H000000&\\1a&H90&\\bord0\\shad0}%s{\\p0}", rect)
+        local txt = string.format("{\\an5\\pos(%d,%d)\\fnVazirmatn\\fs20\\c&H999999&\\bord0\\shad0}OLED Burn-in Guard: Dimming screen in %ds (move mouse or unpause to cancel)",
+            math.floor(ww / 2), math.floor(wh / 2), math.max(1, math.floor(rem_sec or 0)))
+        oled_overlay.data = bg .. "\n" .. txt
+        oled_overlay:update()
+    elseif oled_stage == 2 then
+        -- Deep cinema dim (~84% dark veil): drastically cuts OLED pixel power while keeping video faintly visible
+        local rect = string.format("m 0 0 l %d 0 %d %d 0 %d", ww, ww, wh, wh)
+        local bg = string.format("{\\an7\\pos(0,0)\\p1\\c&H000000&\\1a&H28&\\bord0\\shad0}%s{\\p0}", rect)
+        local pos_s = fmt_oled_clock(mp.get_property_number("time-pos", 0) or 0)
+        local tx = math.floor(ww * oled_orbit_x)
+        local ty = math.floor(wh * oled_orbit_y)
+        local txt = string.format("{\\an5\\pos(%d,%d)\\fnVazirmatn\\fs15\\c&H404040&\\bord0\\shad0}OLED Rest  •  Paused %s", tx, ty, pos_s)
+        oled_overlay.data = bg .. "\n" .. txt
+        oled_overlay:update()
+    end
+end
+
+local function enter_oled_rest()
+    if mp.get_property_bool("idle-active", true) then return end
+    if not oled_rng_seeded then
+        oled_rng_seeded = true
+        math.randomseed(os.time() + math.floor((os.clock() or 0) * 10000))
+    end
+    oled_stage = 2
+    oled_last_orbit = mp.get_time() or 0
+    oled_orbit_x = 0.20 + math.random() * 0.60
+    oled_orbit_y = 0.20 + math.random() * 0.60
+    mp.set_property("user-data/rmn/oled-rest-active", "yes")
+    mp.commandv("script-message-to", "uosc", "disable-elements", "oled-guard",
+        "controls,volume,timeline,speed,top_bar,pause_indicator,buffering_indicator,idle_indicator")
+    render_oled_guard(0)
+end
+
+wake_oled_rest = function(clear_timer)
+    if oled_stage > 0 then
+        oled_stage = 0
+        oled_overlay.data = ""
+        oled_overlay:remove()
+        mp.set_property("user-data/rmn/oled-rest-active", "no")
+        mp.commandv("script-message-to", "uosc", "disable-elements", "oled-guard", "")
+    end
+    if clear_timer then
+        oled_paused_since = nil
+    elseif mp.get_property_bool("pause", false) and not mp.get_property_bool("idle-active", true) then
+        oled_paused_since = mp.get_time() or 0
+    end
+end
+
+local function sync_oled_guard_prop()
+    mp.set_property("user-data/rmn/oled-guard-mins", tostring(state.oled_guard_mins or 0))
+end
+
+mp.register_script_message("set-oled-guard", function(mins_s)
+    local m = tonumber(mins_s)
+    if m ~= 0 and m ~= 1 and m ~= 3 and m ~= 5 and m ~= 10 then return end
+    state.oled_guard_mins = m
+    sync_oled_guard_prop()
+    save_settings()
+    if m == 0 then
+        wake_oled_rest(true)
+        mp.osd_message("OLED Burn-in Guard: Off", 2.0)
+    else
+        if mp.get_property_bool("pause", false) and not mp.get_property_bool("idle-active", true) then
+            oled_paused_since = mp.get_time() or 0
+        end
+        mp.osd_message(string.format("OLED Burn-in Guard: %d min (active in OLED Punch)", m), 2.5)
+    end
+end)
+
+mp.register_script_message("trigger-oled-rest", function()
+    if mp.get_property_bool("idle-active", true) then
+        mp.osd_message("Play a video first to test OLED Rest", 2.0)
+        return
+    end
+    enter_oled_rest()
+end)
+
+mp.observe_property("pause", "bool", function(_, is_paused)
+    if is_paused then
+        if not mp.get_property_bool("idle-active", true) then
+            oled_paused_since = mp.get_time() or 0
+        end
+    else
+        wake_oled_rest(true)
+    end
+end)
+
+mp.observe_property("idle-active", "bool", function(_, is_idle)
+    if is_idle then wake_oled_rest(true) end
+end)
+
+mp.observe_property("user-data/uosc/menu/type", "native", function(_, menu_type)
+    if menu_type and menu_type ~= "" then
+        wake_oled_rest(false)
+    end
+end)
+
+mp.observe_property("mouse-pos", "native", function(_, pos)
+    if type(pos) ~= "table" then return end
+    local mx, my = tonumber(pos.x) or 0, tonumber(pos.y) or 0
+    if oled_last_mx ~= nil and (math.abs(mx - oled_last_mx) > 6 or math.abs(my - oled_last_my) > 6) then
+        if oled_stage > 0 then
+            wake_oled_rest(false)
+        elseif mp.get_property_bool("pause", false) then
+            oled_paused_since = mp.get_time() or 0
+        end
+    end
+    oled_last_mx, oled_last_my = mx, my
+end)
+
+mp.register_event("seek", function() wake_oled_rest(false) end)
+mp.register_event("file-loaded", function() wake_oled_rest(true) end)
+
+mp.add_periodic_timer(2.0, function()
+    if state.video_preset ~= "oled_punch" or (state.oled_guard_mins or 0) <= 0 then
+        if oled_stage > 0 then wake_oled_rest(true) end
+        return
+    end
+    if mp.get_property_bool("idle-active", true) or not mp.get_property_bool("pause", false) then
+        if oled_stage > 0 then wake_oled_rest(true) end
+        return
+    end
+    local menu_open = mp.get_property_native("user-data/uosc/menu/type")
+    if menu_open and menu_open ~= "" then
+        oled_paused_since = mp.get_time() or 0
+        if oled_stage > 0 then wake_oled_rest(false) end
+        return
+    end
+    local now = mp.get_time() or 0
+    if not oled_paused_since then
+        oled_paused_since = now
+        return
+    end
+    local target_sec = state.oled_guard_mins * 60
+    local dim_start = math.max(15, target_sec - 30)
+    local elapsed = now - oled_paused_since
+
+    if oled_stage == 2 then
+        -- Pixel-orbit the ultra-dim label every 20 seconds so zero pixels stay lit
+        if (now - oled_last_orbit) >= 20.0 then
+            oled_last_orbit = now
+            oled_orbit_x = 0.20 + math.random() * 0.60
+            oled_orbit_y = 0.20 + math.random() * 0.60
+        end
+        render_oled_guard(0)
+    elseif elapsed >= target_sec then
+        enter_oled_rest()
+    elseif elapsed >= dim_start then
+        oled_stage = 1
+        render_oled_guard(target_sec - elapsed)
+    end
+end)
+
+mp.set_property("user-data/rmn/oled-rest-active", "no")
+sync_oled_guard_prop()
+update_sleep_timer_status()
+
 mp.register_script_message("reset-rmn-defaults", function()
     state.video_preset = "balanced"
     state.gamma_mode = "normal"
@@ -899,6 +1122,9 @@ mp.register_script_message("reset-rmn-defaults", function()
     state.deband_level = "auto"
     state.tone_mapping = "auto"
     state.chroma_enhance = true
+    state.oled_guard_mins = 0
+    wake_oled_rest(true)
+    sync_oled_guard_prop()
     apply_video_preset("balanced", false)
     apply_gamma_mode("normal", false)
     apply_audio_preset("studio", false)
@@ -940,6 +1166,8 @@ end)
 
 -- Initialize on startup
 load_settings()
+sync_oled_guard_prop()
+update_sleep_timer_status()
 load_anime_cache()
 apply_video_preset(state.video_preset, false)
 apply_audio_preset(state.audio_preset, false)

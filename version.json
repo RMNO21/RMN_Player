@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.24.0",
-  "version_code": 3240,
-  "release_date": "2026-12-27",
+  "version": "3.25.0",
+  "version_code": 3250,
+  "release_date": "2026-12-30",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Remove bundled third-party streaming URLs from the public repository, preserve existing local archive-sources.json on all updates, add Import Archive Sources file picker, and display contact link (https://t.me/RMNT21) when no source is configured.",
+  "changelog": "Watch Together v3.25 (E2EE delivery ACK, MQTT LWT & PINGRESP timeout, anti-split-brain failover, manual <=5s Check Sync & auto-fix, Dashboard Room & Chat with uosc modals and 1-click Saved Friends), OLED Burn-in Dim Guard (default Off), Background Effects submenu & upgraded right-click menu UX, ultra-fast SHA delta updater with seamless auto-relaunch and strict archive-sources.json protection, and Next Season architecture fix.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

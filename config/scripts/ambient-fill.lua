@@ -5,7 +5,19 @@
 
 local mp = require("mp")
 local msg = require("mp.msg")
+local utils = require("mp.utils")
 local ffi_loaded, ffi = pcall(require, "ffi")
+
+local function get_config_dir()
+    local ok, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
+    if ok and dir and dir ~= "" then return (dir:gsub("[/\\]+$", "")) end
+    local appdata = os.getenv("APPDATA")
+    if appdata and appdata ~= "" then return appdata .. "/RMN-Player" end
+    local xdg = os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") and (os.getenv("HOME") .. "/.config"))
+    return xdg and (xdg .. "/RMN-Player") or "."
+end
+
+local settings_file = get_config_dir() .. "/ambient-settings.json"
 
 if ffi_loaded and ffi.os == "Windows" then
     pcall(function()
@@ -165,12 +177,46 @@ local function apply_effect()
     end
 end
 
+local function sync_mode_prop()
+    local mode = MODES[current_mode] or MODES[1]
+    mp.set_property("user-data/rmn/ambient-fill-mode", mode.id)
+end
+
+local function load_ambient_settings()
+    local f = io.open(settings_file, "r")
+    if not f then return end
+    local raw = f:read("*a")
+    f:close()
+    local ok, d = pcall(utils.parse_json, raw or "")
+    if ok and type(d) == "table" and type(d.mode) == "string" then
+        for i, m in ipairs(MODES) do
+            if m.id == d.mode then
+                current_mode = i
+                break
+            end
+        end
+    end
+end
+
+local function save_ambient_settings()
+    local mode = MODES[current_mode] or MODES[1]
+    local ok, s = pcall(utils.format_json, { mode = mode.id })
+    if not ok or not s then return end
+    local f = io.open(settings_file, "w")
+    if f then
+        f:write(s)
+        f:close()
+    end
+end
+
 local function cycle_ambient_fill()
     current_mode = current_mode + 1
     if current_mode > #MODES then current_mode = 1 end
 
     local is_fs = mp.get_property_bool("fullscreen", false)
     local mode_info = MODES[current_mode]
+    sync_mode_prop()
+    save_ambient_settings()
     apply_effect()
 
     if not is_fs and current_mode > 1 then
@@ -184,7 +230,15 @@ local function set_ambient_fill_mode(mode_id)
     for i, m in ipairs(MODES) do
         if m.id == mode_id then
             current_mode = i
+            local is_fs = mp.get_property_bool("fullscreen", false)
+            sync_mode_prop()
+            save_ambient_settings()
             apply_effect()
+            if not is_fs and current_mode > 1 then
+                mp.osd_message(string.format("Background: %s (Active in Fullscreen)", m.label), 2.5)
+            else
+                mp.osd_message(string.format("Background: %s", m.label), 2.5)
+            end
             return
         end
     end
@@ -204,6 +258,9 @@ mp.register_event("file-loaded", function()
 end)
 mp.observe_property("fullscreen", "bool", apply_effect)
 mp.observe_property("video-params", "native", apply_effect)
+load_ambient_settings()
+sync_mode_prop()
 set_ambient_active(false)
+apply_effect()
 
 msg.info("ambient-fill.lua initialized (100% GPU shaders, hwdec preserved).")

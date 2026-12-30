@@ -116,7 +116,9 @@ local pressed_id = nil
 local recent_items = {}
 local scroll_offset = 0
 local selected_row = 0 -- 0 = Hero card, 1..N = Recent History rows
-local active_tab = "home"       -- "home" | "discover" | "watchlist"
+local active_tab = "home"       -- "home" | "discover" | "watchlist" | "wt"
+local wt_ui = { active = false, connected = false, peers = {}, friends = {}, chat = {}, unread = 0 }
+local wt_chat_scroll = 0
 local discover_cat = "featured" -- "featured" | "imdb_movies" | "imdb_series" | "movies" | "series"
 local discover_year = "all"     -- "all" | "2026" | "2025" | "2024"
 local discover_page = 0
@@ -170,7 +172,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.24.0"
+local app_version = "3.25.0"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -1392,6 +1394,101 @@ local function draw_icon_btn(out, s, id, x, y, w, h, symbol, hover_fill, fn)
     add_hitbox(id, x, y, w, h, fn)
 end
 
+local function read_wt_ui_snapshot()
+    local raw = mp.get_property_native("user-data/rmn/wt-ui-json")
+    local s = nil
+    if type(raw) == "string" then
+        s = raw
+        if s:sub(1, 1) == '"' and s:sub(-1) == '"' then
+            local ok_u, unq = pcall(utils.parse_json, s)
+            if ok_u and type(unq) == "string" then s = unq end
+        end
+    elseif type(raw) == "table" then
+        raw.peers = (type(raw.peers) == "table") and raw.peers or {}
+        raw.friends = (type(raw.friends) == "table") and raw.friends or {}
+        raw.chat = (type(raw.chat) == "table") and raw.chat or {}
+        raw.unread = tonumber(raw.unread) or 0
+        wt_ui = raw
+        return
+    end
+    if s and s ~= "" then
+        local ok, d = pcall(utils.parse_json, s)
+        if ok and type(d) == "table" then
+            d.peers = (type(d.peers) == "table") and d.peers or {}
+            d.friends = (type(d.friends) == "table") and d.friends or {}
+            d.chat = (type(d.chat) == "table") and d.chat or {}
+            d.unread = tonumber(d.unread) or 0
+            wt_ui = d
+            return
+        end
+    end
+    wt_ui = { active = false, connected = false, peers = {}, friends = {}, chat = {}, unread = 0 }
+end
+
+local function is_wt_active()
+    return wt_ui and wt_ui.active == true
+end
+
+local function get_wt_room_label()
+    if not is_wt_active() then return "" end
+    local fr = tostring(wt_ui.friend_room or "")
+    local code = tostring(wt_ui.room_code or "")
+    if fr ~= "" then
+        return fr .. (code ~= "" and (" (" .. code .. ")") or "")
+    end
+    return code
+end
+
+local function wt_status_color()
+    if not is_wt_active() then return C.dim end
+    if wt_ui.connected then
+        return (wt_ui.is_backup and C.warn or C.success)
+    end
+    if wt_ui.join_state == "error" then return C.err end
+    return C.warn
+end
+
+local function draw_wt_top_strip(out, s, cx, cy, cw, hair)
+    local h = 34 * s
+    local scol = wt_status_color()
+    draw_box(out, cx, cy, cw, h, C.card, wt_ui.connected and C.border or scol, 5 * s, hair)
+    draw_box(out, cx + 12 * s, cy + 13 * s, 8 * s, 8 * s, scol, nil, 4 * s)
+
+    local names = { tostring(wt_ui.my_name or "You") }
+    for _, p in ipairs(wt_ui.peers or {}) do
+        names[#names + 1] = tostring(p.name or "Friend")
+    end
+    local rlabel = get_wt_room_label()
+    local status_prefix = wt_ui.connected and ("Current Room: " .. rlabel)
+        or ((wt_ui.join_state == "error") and "Disconnected" or "Reconnecting...")
+    local rtt_txt = (wt_ui.connected and wt_ui.rtt_ms) and ("  •  " .. tostring(wt_ui.rtt_ms) .. "ms") or ""
+    local bkp_txt = (wt_ui.connected and wt_ui.is_backup) and " [Backup]" or ""
+    local summary = status_prefix .. "  •  Joined: " .. table.concat(names, ", ") .. rtt_txt .. bkp_txt
+    if #summary > 86 then summary = summary:sub(1, 83) .. "..." end
+    draw_text(out, cx + 28 * s, cy + h / 2, summary, 11 * s, C.text, 4, true)
+
+    local btn_h = 24 * s
+    local by = cy + 5 * s
+    local bx = cx + cw - 92 * s
+    local unread = tonumber(wt_ui.unread) or 0
+    local open_lbl = (unread > 0) and ("Room (" .. unread .. ")") or "Room & Chat"
+    draw_button(out, s, "wt_strip_open", bx, by, 84 * s, btn_h, open_lbl, unread > 0, function()
+        active_tab = "wt"
+        wt_chat_scroll = 0
+        mp.commandv("script-message", "wt-clear-unread")
+        render()
+    end, 10.0)
+    bx = bx - 84 * s
+    draw_button(out, s, "wt_strip_sync", bx, by, 78 * s, btn_h, "✓ Sync", false, function()
+        mp.commandv("script-message", "wt-check-sync")
+    end, 10.0)
+    bx = bx - 64 * s
+    draw_button(out, s, "wt_strip_copy", bx, by, 58 * s, btn_h, "Copy", false, function()
+        mp.commandv("script-message", "wt-copy-code")
+    end, 10.0)
+    return cy + h + 10 * s
+end
+
 render = function(menu_type_override)
     if not active then return end
     local menu_open = menu_type_override
@@ -1465,6 +1562,12 @@ render = function(menu_type_override)
 
     -- Minimal icon-first left rail
     local ry = top_h + 24 * s
+    read_wt_ui_snapshot()
+    if not is_wt_active() and active_tab == "wt" then
+        active_tab = "home"
+    end
+    local wt_on = is_wt_active()
+    local wt_unread = tonumber(wt_ui.unread) or 0
     local nav_items = {
         { id = "nav_home",     label = "⌂   Home",     hint = "",   active = (active_tab == "home"), fn = function()
             active_tab = "home"
@@ -1498,22 +1601,6 @@ render = function(menu_type_override)
         { id = "nav_url",      label = "☁   Stream",   hint = "U",  active = false, fn = function() mp.commandv("script-message", "open-url-menu") end },
         { id = "nav_file",     label = "▤   Open",     hint = "O",  active = false, fn = function() mp.commandv("script-binding", "uosc/open-file") end },
     }
-    -- Watch Together Join button state (rendered cleanly below Open, clear of bottom rail)
-    local wt_js = tostring(mp.get_property_native("user-data/rmn/wt-join-state") or "idle"):gsub('^"(.*)"$', '%1')
-    local wt_btn_lbl = "⇄  Join Room"
-    local wt_primary = false
-    if wt_js == "connecting" then
-        wt_btn_lbl = "⟳ Connecting..."
-        wt_primary = true
-    elseif wt_js == "waiting" then
-        wt_btn_lbl = "⟳ Waiting..."
-        wt_primary = true
-    elseif wt_js == "loading" then
-        wt_btn_lbl = "⟳ Loading..."
-        wt_primary = true
-    elseif wt_js == "error" then
-        wt_btn_lbl = "! No Code"
-    end
     for _, n in ipairs(nav_items) do
         local is_h = (hover_id == n.id)
         if n.active or is_h then
@@ -1526,11 +1613,49 @@ render = function(menu_type_override)
         add_hitbox(n.id, 12 * s, ry, rail_w - 24 * s, 38 * s, n.fn)
         ry = ry + 44 * s
     end
-    -- Compact Join Room button directly below Open (zero overlap with Battery/Theme)
-    draw_button(out, s, "nav_wt_join_btn", 14 * s, ry + 8 * s, rail_w - 28 * s, 30 * s, wt_btn_lbl, wt_primary, function()
-        mp.commandv("script-message", "wt-open-join-menu")
-        render()
-    end, 10.5)
+
+    -- Single Watch Together rail item:
+    --   OFF -> click turns ON & opens room.
+    --   ON  -> click ALWAYS opens room (never accidentally disconnects); small ⏻ button on right turns OFF.
+    local wt_trig_y = ry + 8 * s
+    local wt_trig_h = 38 * s
+    local wt_act = (active_tab == "wt" and wt_on)
+    local is_wt_th = (hover_id == "nav_wt_toggle")
+    local wt_dot_c = wt_status_color()
+    draw_box(out, 12 * s, wt_trig_y, rail_w - 24 * s, wt_trig_h,
+        wt_act and C.card or (is_wt_th and C.btn_hover or (wt_on and C.accent_dim or C.card)),
+        wt_act and wt_dot_c or (wt_on and wt_dot_c or C.border), 4 * s, hair)
+    draw_box(out, 22 * s, wt_trig_y + (wt_trig_h - 8 * s) / 2, 8 * s, 8 * s,
+        wt_on and wt_dot_c or C.dim, nil, 4 * s)
+    draw_text(out, 36 * s, wt_trig_y + wt_trig_h / 2, "Watch Together", 12 * s,
+        wt_on and C.text or C.muted, 4, wt_on or wt_act)
+    if wt_on then
+        if wt_unread > 0 then
+            draw_text(out, rail_w - 44 * s, wt_trig_y + wt_trig_h / 2, tostring(wt_unread), 10 * s, C.accent, 6, true)
+        end
+        draw_icon_btn(out, s, "nav_wt_power", rail_w - 40 * s, wt_trig_y + 5 * s, 26 * s, 28 * s, "⏻", C.close_hover, function()
+            active_tab = "home"
+            mp.commandv("script-message", "wt-stop")
+            render()
+        end)
+        add_hitbox("nav_wt_toggle", 12 * s, wt_trig_y, rail_w - 56 * s, wt_trig_h, function()
+            active_tab = "wt"
+            wt_chat_scroll = 0
+            remove_thumb_overlay()
+            remove_all_poster_overlays()
+            mp.commandv("script-message", "wt-clear-unread")
+            render()
+        end)
+    else
+        add_hitbox("nav_wt_toggle", 12 * s, wt_trig_y, rail_w - 24 * s, wt_trig_h, function()
+            active_tab = "wt"
+            wt_chat_scroll = 0
+            remove_thumb_overlay()
+            remove_all_poster_overlays()
+            mp.commandv("script-message", "wt-toggle")
+            render()
+        end)
+    end
 
     -- Theme toggle cleanly stacked above Battery toggle (zero overlap!)
     local t_btn_y = wh - 134 * s
@@ -1590,6 +1715,246 @@ render = function(menu_type_override)
             set_notice(nil, nil)
         end)
         cy = cy + bh_n + 10 * s
+    end
+
+    -- Compact live WT status strip on Home/Discover/Watchlist ONLY when Watch Together is ON
+    if wt_on and active_tab ~= "wt" then
+        cy = draw_wt_top_strip(out, s, cx, cy, cw, hair)
+    end
+
+    if active_tab == "wt" and wt_on then
+        remove_thumb_overlay()
+        remove_all_poster_overlays()
+
+        local peer_list = wt_ui.peers or {}
+        local fr_list = wt_ui.friends or {}
+        local scol = wt_status_color()
+        local r_code = tostring(wt_ui.room_code or "")
+        local f_name = tostring(wt_ui.friend_room or "")
+
+        -- 1. Clean Single-Row Header Card (Room Code + Clickable Name Pill + 3 Primary Actions + Off Icon)
+        local hdr_h = 72 * s
+        draw_box(out, cx, cy, cw, hdr_h, C.card, wt_ui.connected and C.border or scol, 6 * s, hair)
+        draw_box(out, cx + 18 * s, cy + 21 * s, 10 * s, 10 * s, scol, nil, 5 * s)
+
+        local room_title = (f_name ~= "") and (f_name .. "  •  " .. r_code)
+            or (r_code ~= "" and ("Room  " .. r_code) or "Starting room...")
+        local room_hover = (hover_id == "wt_hdr_code")
+        draw_text(out, cx + 36 * s, cy + 26 * s, room_title, 17 * s, room_hover and C.accent or C.text, 4, true)
+        add_hitbox("wt_hdr_code", cx + 32 * s, cy + 10 * s, 260 * s, 28 * s, function()
+            mp.commandv("script-message", "wt-copy-code")
+        end)
+
+        -- Subtle connection status + clickable Display Name pill
+        local status_txt
+        if wt_ui.connected then
+            local rtt_s = wt_ui.rtt_ms and (" • " .. tostring(wt_ui.rtt_ms) .. "ms") or ""
+            status_txt = "Connected" .. (wt_ui.is_backup and " (Backup)" or "") .. rtt_s
+        elseif wt_ui.join_state == "error" then
+            status_txt = "Disconnected"
+        else
+            status_txt = "Connecting..."
+        end
+        draw_text(out, cx + 36 * s, cy + 50 * s, status_txt, 11 * s, wt_ui.connected and C.success or scol, 4, false)
+
+        local my_name_s = tostring(wt_ui.my_name or "Player")
+        local name_pill_x = cx + 185 * s
+        local name_pill_w = math.max(92 * s, math.min(180 * s, (#my_name_s * 7.8 + 42) * s))
+        draw_button(out, s, "wt_btn_name", name_pill_x, cy + 39 * s, name_pill_w, 22 * s, "✎  " .. my_name_s, false, function()
+            mp.commandv("script-message", "wt-edit-name")
+        end, 10.5)
+
+        -- Right: 3 roomy primary buttons + crisp power-off icon
+        local by_h = cy + 19 * s
+        local bh_a = 34 * s
+        local rx_end = cx + cw - 14 * s
+        draw_icon_btn(out, s, "wt_btn_off", rx_end - 34 * s, by_h, 34 * s, bh_a, "⏻", C.close_hover, function()
+            active_tab = "home"
+            mp.commandv("script-message", "wt-stop")
+            render()
+        end)
+        local ax = rx_end - 42 * s
+        draw_button(out, s, "wt_btn_sync", ax - 78 * s, by_h, 78 * s, bh_a, "✓ Sync", false, function()
+            mp.commandv("script-message", "wt-check-sync")
+        end, 11.5)
+        ax = ax - 86 * s
+        draw_button(out, s, "wt_btn_join", ax - 122 * s, by_h, 122 * s, bh_a, "⇄ Join / Friends", false, function()
+            mp.commandv("script-message", "wt-open-join-menu")
+        end, 11.5)
+        ax = ax - 130 * s
+        draw_button(out, s, "wt_btn_copy", ax - 112 * s, by_h, 112 * s, bh_a, "⧉ Copy Code", (#peer_list == 0), function()
+            mp.commandv("script-message", "wt-copy-code")
+        end, 11.5)
+
+        cy = cy + hdr_h + 16 * s
+        local body_h = math.max(240 * s, wh - cy - 18 * s)
+        local left_w = math.floor(cw * 0.32)
+        local right_x = cx + left_w + 16 * s
+        local right_w = cw - left_w - 16 * s
+
+        -- 2. Left Column: Single Clean "People" Card (Online + Saved Friends)
+        draw_box(out, cx, cy, left_w, body_h, C.card, C.border, 6 * s, hair)
+        draw_text(out, cx + 16 * s, cy + 22 * s, "Online (" .. tostring(1 + #peer_list) .. ")", 13 * s, C.text, 4, true)
+        draw_box(out, cx + 14 * s, cy + 40 * s, left_w - 28 * s, hair, C.border, nil, 0)
+
+        local py_row = cy + 50 * s
+        -- Self row
+        draw_box(out, cx + 14 * s, py_row, left_w - 28 * s, 42 * s, C.btn, C.border, 5 * s, hair)
+        draw_box(out, cx + 25 * s, py_row + 17 * s, 8 * s, 8 * s, C.success, nil, 4 * s)
+        draw_text(out, cx + 40 * s, py_row + 15 * s, my_name_s .. " (You)", 12 * s, C.text, 4, true)
+        draw_text(out, cx + 40 * s, py_row + 31 * s, "In Dashboard", 10 * s, C.muted, 4, false)
+        py_row = py_row + 48 * s
+
+        if #peer_list == 0 then
+            draw_text(out, cx + left_w / 2, py_row + 20 * s, "Waiting for someone to join...", 11 * s, C.dim, 5, false)
+            py_row = py_row + 46 * s
+        else
+            for i, p in ipairs(peer_list) do
+                if py_row + 42 * s > cy + body_h * 0.56 then break end
+                draw_box(out, cx + 14 * s, py_row, left_w - 28 * s, 42 * s, C.rail, C.border, 5 * s, hair)
+                draw_box(out, cx + 25 * s, py_row + 17 * s, 8 * s, 8 * s, C.success, nil, 4 * s)
+                draw_text(out, cx + 40 * s, py_row + 15 * s, tostring(p.name or "Friend"), 12 * s, C.text, 4, true)
+                local act_str = "In Dashboard"
+                if p.activity == "playing" then
+                    local t_s = tostring(p.title or "Video")
+                    if #t_s > 18 then t_s = t_s:sub(1, 16) .. ".." end
+                    act_str = (p.paused and "Paused • " or "Watching • ") .. t_s
+                end
+                draw_text(out, cx + 40 * s, py_row + 31 * s, act_str, 10 * s, C.muted, 4, false)
+                if p.is_saved then
+                    draw_text(out, cx + left_w - 26 * s, py_row + 21 * s, "★", 13 * s, C.warn, 5, true)
+                else
+                    local target_pid = p.pid
+                    draw_button(out, s, "wt_save_peer_" .. i, cx + left_w - 76 * s, py_row + 9 * s, 54 * s, 24 * s, "★ Save", false, function()
+                        mp.commandv("script-message", "wt-save-peer", tostring(target_pid))
+                    end, 9.5)
+                end
+                py_row = py_row + 48 * s
+            end
+        end
+
+        -- Saved Friends divider & list inside same People card
+        local fy = math.max(py_row + 10 * s, cy + math.floor(body_h * 0.50))
+        draw_box(out, cx + 14 * s, fy, left_w - 28 * s, hair, C.border, nil, 0)
+        draw_text(out, cx + 16 * s, fy + 22 * s, "Saved Friends", 13 * s, C.text, 4, true)
+        draw_button(out, s, "wt_add_friend", cx + left_w - 74 * s, fy + 9 * s, 60 * s, 24 * s, "+ Save", false, function()
+            mp.commandv("script-message", "wt-save-friend")
+        end, 10.0)
+        local fy_row = fy + 44 * s
+
+        if #fr_list == 0 then
+            draw_text(out, cx + left_w / 2, fy_row + 24 * s, "No saved friends yet", 11 * s, C.dim, 5, false)
+            draw_text(out, cx + left_w / 2, fy_row + 44 * s, "Save once for 1-click join later", 10 * s, C.dim, 5, false)
+        else
+            for _, fr in ipairs(fr_list) do
+                if fy_row + 40 * s > cy + body_h - 10 * s then break end
+                local fid = "wt_fr_" .. tostring(fr.idx)
+                local is_fh = (hover_id == fid)
+                local is_cur = (fr.is_current == true)
+                draw_box(out, cx + 14 * s, fy_row, left_w - 28 * s, 38 * s,
+                    is_cur and C.accent_dim or (is_fh and C.btn_hover or C.rail),
+                    is_cur and C.accent or C.border, 5 * s, hair)
+                draw_text(out, cx + 26 * s, fy_row + 19 * s, "●  " .. tostring(fr.name or "Friend"), 12 * s,
+                    is_cur and C.accent or C.text, 4, is_cur)
+                if is_cur then
+                    draw_text(out, cx + left_w - 48 * s, fy_row + 19 * s, "Active", 9.5 * s, C.accent, 6, true)
+                end
+                local f_idx = tostring(fr.idx)
+                draw_icon_btn(out, s, fid .. "_rm", cx + left_w - 44 * s, fy_row + 7 * s, 24 * s, 24 * s, "✕", C.close_hover, function()
+                    mp.commandv("script-message", "wt-remove-friend", f_idx)
+                end)
+                add_hitbox(fid, cx + 14 * s, fy_row, left_w - 64 * s, 38 * s, function()
+                    mp.commandv("script-message", "wt-join-friend", f_idx)
+                end)
+                fy_row = fy_row + 44 * s
+            end
+        end
+
+        -- 3. Right Column: Big, Airy Chat Card
+        draw_box(out, right_x, cy, right_w, body_h, C.card, C.border, 6 * s, hair)
+        draw_text(out, right_x + 18 * s, cy + 22 * s, "Chat", 13.5 * s, C.text, 4, true)
+        draw_box(out, right_x + 14 * s, cy + 40 * s, right_w - 28 * s, hair, C.border, nil, 0)
+
+        local chat_top = cy + 50 * s
+        local input_h = 46 * s
+        local chat_bot = cy + body_h - input_h - 14 * s
+        local chat_avail = math.max(80 * s, chat_bot - chat_top)
+        local msg_h = 48 * s
+        local msg_gap = 8 * s
+        local max_msgs = math.max(1, math.floor(chat_avail / (msg_h + msg_gap)))
+        local msgs = wt_ui.chat or {}
+        local max_wt_scroll = math.max(0, #msgs - max_msgs)
+        if wt_chat_scroll > max_wt_scroll then wt_chat_scroll = max_wt_scroll end
+        if wt_chat_scroll < 0 then wt_chat_scroll = 0 end
+
+        if #msgs == 0 then
+            draw_text(out, right_x + right_w / 2, chat_top + chat_avail / 2 - 10 * s, "Start chatting", 14 * s, C.muted, 5, true)
+            draw_text(out, right_x + right_w / 2, chat_top + chat_avail / 2 + 14 * s, "Click below or press T to send a message", 11 * s, C.dim, 5, false)
+        else
+            local end_i = #msgs - wt_chat_scroll
+            local start_i = math.max(1, end_i - max_msgs + 1)
+            local my_y = chat_top
+            for i = start_i, end_i do
+                local m = msgs[i]
+                if m then
+                    local mk = m.kind or "sys"
+                    if mk == "sys" then
+                        local is_fail = (m.status == "failed")
+                        draw_box(out, right_x + 16 * s, my_y, right_w - 32 * s, 28 * s, is_fail and C.err_bg or C.rail, is_fail and C.err or nil, 4 * s, hair)
+                        draw_text(out, right_x + right_w / 2, my_y + 14 * s, tostring(m.text or ""), 10.5 * s, is_fail and C.err or C.muted, 5, is_fail)
+                        my_y = my_y + 34 * s
+                    else
+                        local is_me = (mk == "me")
+                        local st = m.status or "delivered"
+                        local bg = is_me and (st == "failed" and C.err_bg or C.accent_dim) or C.rail
+                        local br = (is_me and st == "failed") and C.err or C.border
+                        draw_box(out, right_x + 16 * s, my_y, right_w - 32 * s, msg_h, bg, br, 6 * s, hair)
+
+                        local hdr_s = (is_me and "You" or tostring(m.sender or "Friend"))
+                            .. (m.time_str and m.time_str ~= "" and ("  •  " .. m.time_str) or "")
+                        draw_text(out, right_x + 28 * s, my_y + 14 * s, hdr_s, 10 * s, is_me and C.accent or C.muted, 4, true)
+
+                        local txt_s = tostring(m.text or "")
+                        if #txt_s > 72 then txt_s = txt_s:sub(1, 69) .. "..." end
+                        draw_text(out, right_x + 28 * s, my_y + 33 * s, txt_s, 12.5 * s, C.text, 4, false)
+
+                        if is_me then
+                            if st == "sending" then
+                                draw_text(out, right_x + right_w - 28 * s, my_y + 14 * s, "⏳ Sending...", 10 * s, C.warn, 6, true)
+                            elseif st == "delivered" then
+                                draw_text(out, right_x + right_w - 28 * s, my_y + 14 * s, "✓✓", 11 * s, C.success, 6, true)
+                            else
+                                local err_s = tostring(m.err or "Failed")
+                                if #err_s > 28 then err_s = err_s:sub(1, 25) .. "..." end
+                                draw_text(out, right_x + right_w - 92 * s, my_y + 14 * s, "✕ " .. err_s, 9.5 * s, C.err, 6, true)
+                                local retry_mid = tostring(m.mid or "")
+                                draw_button(out, s, "wt_retry_" .. i, right_x + right_w - 82 * s, my_y + 12 * s, 54 * s, 24 * s, "Retry", false, function()
+                                    mp.commandv("script-message", "wt-retry-chat", retry_mid)
+                                end, 9.5)
+                            end
+                        end
+                        my_y = my_y + msg_h + msg_gap
+                    end
+                end
+            end
+        end
+
+        -- Prominent Chat Input Bar
+        local iy_bar = cy + body_h - input_h - 6 * s
+        local ib_w = right_w - 118 * s
+        local is_in_h = (hover_id == "wt_chat_input")
+        draw_box(out, right_x + 16 * s, iy_bar, ib_w, 38 * s, is_in_h and C.btn_hover or C.bg, is_in_h and C.accent or C.border, 5 * s, hair)
+        draw_text(out, right_x + 28 * s, iy_bar + 19 * s, "Write a message...  (T)", 12 * s, C.muted, 4, false)
+        add_hitbox("wt_chat_input", right_x + 16 * s, iy_bar, ib_w, 38 * s, function()
+            mp.commandv("script-message", "wt-open-chat")
+        end)
+        draw_button(out, s, "wt_chat_send", right_x + 16 * s + ib_w + 10 * s, iy_bar, 78 * s, 38 * s, "Send", true, function()
+            mp.commandv("script-message", "wt-open-chat")
+        end, 12.0)
+
+        overlay.data = table.concat(out, "\n")
+        overlay:update()
+        return
     end
 
     if active_tab == "watchlist" then
@@ -2154,6 +2519,11 @@ local function on_wheel(delta)
         render()
         return
     end
+    if active_tab == "wt" then
+        wt_chat_scroll = math.max(0, wt_chat_scroll - delta)
+        render()
+        return
+    end
     if active_tab == "watchlist" then
         watchlist_scroll = math.max(0, watchlist_scroll + delta)
         render()
@@ -2322,6 +2692,16 @@ mp.register_script_message("rmn-update-status", function(...)
     if active then render() end
 end)
 
+mp.register_script_message("rmn-wt-ui-updated", function()
+    read_wt_ui_snapshot()
+    if not is_wt_active() and active_tab == "wt" then
+        active_tab = "home"
+    elseif active_tab == "wt" and (tonumber(wt_ui.unread) or 0) > 0 then
+        mp.commandv("script-message", "wt-clear-unread")
+    end
+    if active then render() end
+end)
+
 mp.register_script_message("rmn-wt-status-changed", function(st, msg_txt)
     if st == "error" then
         set_notice("warn", tostring(msg_txt ~= "" and msg_txt or "Copy a valid room code first"), 4.0)
@@ -2399,6 +2779,8 @@ end)
 
 mp.add_timeout(0.15, function()
     load_ui_theme()
+    read_wt_ui_snapshot()
+    mp.commandv("script-message", "wt-request-ui-sync")
 end)
 
 msg.info("rmn-home.lua loaded (zero-cost stream thumbnail & minimal icon dashboard)")

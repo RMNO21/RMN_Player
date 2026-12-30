@@ -730,6 +730,8 @@ local function load_stream_settings()
 			end
 		end
 	end
+	mp.set_property("user-data/rmn/stream-cache-mode", stream_settings.cache_mode)
+	mp.set_property("user-data/rmn/stream-autoload", autoload_episodes and "yes" or "no")
 end
 
 -- Resolves active playback path to its real HTTP URL (supports local progressive cache files)
@@ -2322,6 +2324,24 @@ mp.register_event("file-loaded", function()
 		end
 	end
 
+	-- Export canonical active series URL/season for Playlist Next Season button (works even from temp_stream_cache!)
+	do
+		local sn, en = nil, nil
+		if has_rmn_common and rmn_common.extract_ep_nums then
+			sn, en = rmn_common.extract_ep_nums(path)
+		else
+			local s_str, e_str = path:match("[sS](%d+)[eE][pP]?(%d+)")
+			sn, en = tonumber(s_str), tonumber(e_str)
+		end
+		if sn and en and sn >= 1 and is_web_url(path) then
+			mp.set_property("user-data/rmn/active-series-url", path)
+			mp.set_property("user-data/rmn/active-series-season", tostring(sn))
+		else
+			mp.set_property("user-data/rmn/active-series-url", "")
+			mp.set_property("user-data/rmn/active-series-season", "")
+		end
+	end
+
 	-- Apply pending season playlist AFTER file-loaded (fixes async Case D preroll wiping playlist!)
 	if pending_playlist and pending_playlist.target_url then
 		local p_key = get_canonical_key(pending_playlist.target_url):gsub("%?.*$", "")
@@ -3101,6 +3121,7 @@ end)
 
 mp.register_script_message("open-url-toggle-autoload", function()
 	autoload_episodes = not autoload_episodes
+	mp.set_property("user-data/rmn/stream-autoload", autoload_episodes and "yes" or "no")
 	mp.osd_message("Autoload Next Episodes: " .. (autoload_episodes and "Enabled" or "Disabled"), 2)
 	open_url_menu()
 end)
@@ -3108,6 +3129,7 @@ end)
 local function set_cache_mode(mode)
 	if mode ~= "network_saving" and mode ~= "space_saving" then return end
 	stream_settings.cache_mode = mode
+	mp.set_property("user-data/rmn/stream-cache-mode", mode)
 	save_stream_settings()
 	if mode == "space_saving" then
 		stop_active_cache_download()
