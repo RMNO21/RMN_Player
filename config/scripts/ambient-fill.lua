@@ -55,6 +55,19 @@ local current_mode = 1 -- default off
 local active_shader = nil
 local last_aspect_override = nil
 local last_ambient_active = nil
+local reapplying = false
+
+local function has_shader_loaded(shader_path)
+    if not shader_path then return false end
+    local base = shader_path:match("([^/\\]+)$") or shader_path
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    for _, sh in ipairs(cur) do
+        if tostring(sh):find(base, 1, true) then
+            return true
+        end
+    end
+    return false
+end
 
 local function set_ambient_active(active)
     local want = active and "yes" or "no"
@@ -124,6 +137,8 @@ local function get_screen_aspect()
 end
 
 local function clear_effect()
+    local was = reapplying
+    reapplying = true
     if active_shader then
         pcall(mp.commandv, "change-list", "glsl-shaders", "remove", active_shader)
         active_shader = nil
@@ -134,9 +149,11 @@ local function clear_effect()
         last_aspect_override = nil
     end
     set_ambient_active(false)
+    reapplying = was
 end
 
 local function apply_effect()
+    if reapplying then return end
     local is_fs = mp.get_property_bool("fullscreen", false)
     local mode = MODES[current_mode]
 
@@ -156,25 +173,30 @@ local function apply_effect()
         return
     end
 
+    reapplying = true
     set_ambient_active(true)
     strip_incompatible_prescalers()
 
     local aspect_str = string.format("%.6f", target_aspect)
-    if last_aspect_override ~= aspect_str then
+    local cur_aspect = mp.get_property("video-aspect-override")
+    if last_aspect_override ~= aspect_str or cur_aspect ~= aspect_str then
         mp.set_property("video-align-x", "0")
         mp.set_property("video-align-y", "0")
         pcall(mp.set_property, "video-aspect-override", aspect_str)
         last_aspect_override = aspect_str
     end
 
-    if active_shader ~= mode.shader then
-        if active_shader then
+    if active_shader ~= mode.shader or not has_shader_loaded(mode.shader) then
+        if active_shader and active_shader ~= mode.shader then
             pcall(mp.commandv, "change-list", "glsl-shaders", "remove", active_shader)
         end
-        pcall(mp.commandv, "change-list", "glsl-shaders", "append", mode.shader)
+        if not has_shader_loaded(mode.shader) then
+            pcall(mp.commandv, "change-list", "glsl-shaders", "append", mode.shader)
+        end
         active_shader = mode.shader
         msg.info(string.format("Applied GPU %s mode in fullscreen (%dx%d, target aspect %.3f)", mode.id, vw, vh, target_aspect))
     end
+    reapplying = false
 end
 
 local function sync_mode_prop()
@@ -256,8 +278,14 @@ mp.register_event("file-loaded", function()
     end
     apply_effect()
 end)
+mp.register_event("end-file", clear_effect)
 mp.observe_property("fullscreen", "bool", apply_effect)
 mp.observe_property("video-params", "native", apply_effect)
+mp.observe_property("glsl-shaders", "native", function()
+    if not reapplying then
+        apply_effect()
+    end
+end)
 load_ambient_settings()
 sync_mode_prop()
 set_ambient_active(false)

@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.33.1",
-  "version_code": 3341,
+  "version": "3.33.2",
+  "version_code": 3342,
   "release_date": "2026-12-31",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Tuned Skip Intro Consensus Ensemble from 12-show live benchmark: TheIntroDB v2 prioritized over truncated SkipDB entries, weighted median for 3+ source clusters with one noisy endpoint, and min segment length lowered to 5s (captures exact 6s title cards like Mr. Robot).",
+  "changelog": "Fixed fullscreen video-stretching race condition when opening a new file with Solid Color or Ambient Glow enabled: ambient-fill.lua now clears on end-file, observes glsl-shaders with a re-entrancy guard, and re-applies the shader if another profile resets it.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }
