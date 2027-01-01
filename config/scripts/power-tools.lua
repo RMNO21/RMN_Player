@@ -374,7 +374,11 @@ apply_sharpen_mode = function(mode, show_osd)
     -- Ambient fill overrides video-aspect-override and expects MAIN at the true video aspect.
     -- SnapdragonGSR/FSR/NVScaler hook LUMA with OUTPUT.w/h, which stretches MAIN before ambient-*-gpu.glsl runs.
     local ambient_raw = mp.get_property_native("user-data/rmn/ambient-fill-active")
+    local ambient_mode_raw = mp.get_property_native("user-data/rmn/ambient-fill-mode")
+    local ambient_mode = (type(ambient_mode_raw) == "string" and ambient_mode_raw:gsub('^"(.*)"$', '%1') or "")
+    local is_fs = mp.get_property_bool("fullscreen", false)
     local ambient_active = (type(ambient_raw) == "string" and ambient_raw:gsub('^"(.*)"$', '%1') == "yes")
+        or (is_fs and (ambient_mode == "solid" or ambient_mode == "ambient"))
     if ambient_active and (desired_shader == "~~/shaders/SnapdragonGSR.glsl"
         or desired_shader == "~~/shaders/FSR.glsl"
         or desired_shader == "~~/shaders/NVScaler.glsl") then

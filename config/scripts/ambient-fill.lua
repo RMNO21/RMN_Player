@@ -47,15 +47,33 @@ if ffi_loaded and ffi.os == "Windows" then
 end
 
 local MODES = {
-    { id = "off",     label = "Normal (Off)", shader = nil },
-    { id = "solid",   label = "Solid Color",  shader = "~~/shaders/ambient-solid-gpu.glsl" },
-    { id = "ambient", label = "Ambient Glow", shader = "~~/shaders/ambient-glow-gpu.glsl" },
+    { id = "off",     label = "Normal (Off)", shader = nil,                                  compat_shader = nil },
+    { id = "solid",   label = "Solid Color",  shader = "~~/shaders/ambient-solid-gpu.glsl",  compat_shader = "~~/shaders/ambient-solid-compat.glsl" },
+    { id = "ambient", label = "Ambient Glow", shader = "~~/shaders/ambient-glow-gpu.glsl",   compat_shader = "~~/shaders/ambient-glow-compat.glsl" },
+}
+local ALL_AMBIENT_SHADERS = {
+    "~~/shaders/ambient-solid-gpu.glsl",
+    "~~/shaders/ambient-solid-compat.glsl",
+    "~~/shaders/ambient-glow-gpu.glsl",
+    "~~/shaders/ambient-glow-compat.glsl",
 }
 local current_mode = 1 -- default off
 local active_shader = nil
 local last_aspect_override = nil
 local last_ambient_active = nil
 local reapplying = false
+
+local function get_shader_for_mode(mode)
+    if not mode or not mode.shader then return nil end
+    local vo = (mp.get_property("current-vo", "") or ""):lower()
+    if vo == "gpu-next" then
+        return mode.shader
+    elseif vo == "gpu" then
+        return mode.compat_shader
+    end
+    -- Non-shader or uninitialized VO: never override video aspect without a working shader
+    return nil
+end
 
 local function has_shader_loaded(shader_path)
     if not shader_path then return false end
@@ -67,6 +85,14 @@ local function has_shader_loaded(shader_path)
         end
     end
     return false
+end
+
+local function remove_all_ambient_shaders(except_shader)
+    for _, sh in ipairs(ALL_AMBIENT_SHADERS) do
+        if sh ~= except_shader and has_shader_loaded(sh) then
+            pcall(mp.commandv, "change-list", "glsl-shaders", "remove", sh)
+        end
+    end
 end
 
 local function set_ambient_active(active)
@@ -139,10 +165,8 @@ end
 local function clear_effect()
     local was = reapplying
     reapplying = true
-    if active_shader then
-        pcall(mp.commandv, "change-list", "glsl-shaders", "remove", active_shader)
-        active_shader = nil
-    end
+    remove_all_ambient_shaders(nil)
+    active_shader = nil
     if last_aspect_override ~= nil then
         pcall(mp.set_property, "video-aspect-override", "no")
         pcall(mp.set_property, "video-aspect-mode", "container")
@@ -162,6 +186,12 @@ local function apply_effect()
         return
     end
 
+    local target_shader = get_shader_for_mode(mode)
+    if not target_shader then
+        clear_effect()
+        return
+    end
+
     local vw = mp.get_property_number("video-params/w", 0)
     local vh = mp.get_property_number("video-params/h", 0)
     if vw <= 0 or vh <= 0 then return end
@@ -177,6 +207,31 @@ local function apply_effect()
     set_ambient_active(true)
     strip_incompatible_prescalers()
 
+    -- Load/verify shader FIRST before overriding aspect so video never stretches without the shader
+    if active_shader ~= target_shader or not has_shader_loaded(target_shader) then
+        remove_all_ambient_shaders(target_shader)
+        if not has_shader_loaded(target_shader) then
+            pcall(mp.commandv, "change-list", "glsl-shaders", "append", target_shader)
+        end
+    end
+
+    if not has_shader_loaded(target_shader) then
+        -- Shader failed to load: do NOT stretch the video
+        active_shader = nil
+        if last_aspect_override ~= nil then
+            pcall(mp.set_property, "video-aspect-override", "no")
+            pcall(mp.set_property, "video-aspect-mode", "container")
+            last_aspect_override = nil
+        end
+        set_ambient_active(false)
+        reapplying = false
+        msg.warn("Ambient shader failed to load; leaving video aspect untouched: " .. tostring(target_shader))
+        return
+    end
+
+    local changed_shader = (active_shader ~= target_shader)
+    active_shader = target_shader
+
     local aspect_str = string.format("%.6f", target_aspect)
     local cur_aspect = mp.get_property("video-aspect-override")
     if last_aspect_override ~= aspect_str or cur_aspect ~= aspect_str then
@@ -186,15 +241,10 @@ local function apply_effect()
         last_aspect_override = aspect_str
     end
 
-    if active_shader ~= mode.shader or not has_shader_loaded(mode.shader) then
-        if active_shader and active_shader ~= mode.shader then
-            pcall(mp.commandv, "change-list", "glsl-shaders", "remove", active_shader)
-        end
-        if not has_shader_loaded(mode.shader) then
-            pcall(mp.commandv, "change-list", "glsl-shaders", "append", mode.shader)
-        end
-        active_shader = mode.shader
-        msg.info(string.format("Applied GPU %s mode in fullscreen (%dx%d, target aspect %.3f)", mode.id, vw, vh, target_aspect))
+    if changed_shader then
+        local vo = mp.get_property("current-vo", "") or ""
+        msg.info(string.format("Applied %s (%s) in fullscreen (%dx%d, target aspect %.3f, vo=%s)",
+            mode.id, target_shader, vw, vh, target_aspect, vo))
     end
     reapplying = false
 end
@@ -271,16 +321,13 @@ mp.register_script_message("toggle-ambient-fill", cycle_ambient_fill)
 mp.register_script_message("set-ambient-fill-mode", set_ambient_fill_mode)
 mp.register_event("file-loaded", function()
     -- Reset persistent shader seam-latch state for each new file
-    if active_shader then
-        local sh = active_shader
-        pcall(mp.commandv, "change-list", "glsl-shaders", "remove", sh)
-        active_shader = nil
-    end
+    clear_effect()
     apply_effect()
 end)
 mp.register_event("end-file", clear_effect)
 mp.observe_property("fullscreen", "bool", apply_effect)
 mp.observe_property("video-params", "native", apply_effect)
+mp.observe_property("current-vo", "string", apply_effect)
 mp.observe_property("glsl-shaders", "native", function()
     if not reapplying then
         apply_effect()
