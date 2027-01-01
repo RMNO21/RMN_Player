@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.33.3",
-  "version_code": 3343,
+  "version": "3.33.4",
+  "version_code": 3344,
   "release_date": "2027-01-01",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Fixed fullscreen video stretching with Solid Color / Ambient Glow on vo=gpu (Windows & fallback GPUs) and prevented file-loaded prescaler races: added portable fragment-only fallback shaders (ambient-solid-compat.glsl & ambient-glow-compat.glsl), selected shader by current-vo, loaded/verified shader before setting video-aspect-override, and observed current-vo.",
+  "changelog": "Eliminated 1-2 frame stretch flicker when switching background modes (Normal / Solid Color / Ambient Glow): ambient-fill.lua now swaps ambient shaders atomically in a single glsl-shaders update and resets video-aspect-override before removing shaders on clear.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

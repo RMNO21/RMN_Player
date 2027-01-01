@@ -87,11 +87,46 @@ local function has_shader_loaded(shader_path)
     return false
 end
 
-local function remove_all_ambient_shaders(except_shader)
+local function is_ambient_shader_entry(entry)
+    local s = tostring(entry)
     for _, sh in ipairs(ALL_AMBIENT_SHADERS) do
-        if sh ~= except_shader and has_shader_loaded(sh) then
-            pcall(mp.commandv, "change-list", "glsl-shaders", "remove", sh)
+        local base = sh:match("([^/\\]+)$") or sh
+        if s:find(base, 1, true) then
+            return true
         end
+    end
+    return false
+end
+
+local function set_ambient_shader_atomic(target_shader)
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    local kept = {}
+    local target_base = target_shader and (target_shader:match("([^/\\]+)$") or target_shader) or nil
+    local has_target = false
+    for _, sh in ipairs(cur) do
+        if is_ambient_shader_entry(sh) then
+            if target_base and (not has_target) and tostring(sh):find(target_base, 1, true) then
+                kept[#kept + 1] = sh
+                has_target = true
+            end
+        else
+            kept[#kept + 1] = sh
+        end
+    end
+    if target_shader and not has_target then
+        kept[#kept + 1] = target_shader
+    end
+    local changed = (#cur ~= #kept)
+    if not changed then
+        for i = 1, #cur do
+            if cur[i] ~= kept[i] then
+                changed = true
+                break
+            end
+        end
+    end
+    if changed then
+        mp.set_property_native("glsl-shaders", kept)
     end
 end
 
@@ -165,13 +200,14 @@ end
 local function clear_effect()
     local was = reapplying
     reapplying = true
-    remove_all_ambient_shaders(nil)
-    active_shader = nil
+    -- Reset aspect override FIRST so no frame ever renders stretched without a shader
     if last_aspect_override ~= nil then
         pcall(mp.set_property, "video-aspect-override", "no")
         pcall(mp.set_property, "video-aspect-mode", "container")
         last_aspect_override = nil
     end
+    set_ambient_shader_atomic(nil)
+    active_shader = nil
     set_ambient_active(false)
     reapplying = was
 end
@@ -207,12 +243,9 @@ local function apply_effect()
     set_ambient_active(true)
     strip_incompatible_prescalers()
 
-    -- Load/verify shader FIRST before overriding aspect so video never stretches without the shader
+    -- Atomically swap ambient shader FIRST before overriding aspect so no intermediate frame lacks a shader
     if active_shader ~= target_shader or not has_shader_loaded(target_shader) then
-        remove_all_ambient_shaders(target_shader)
-        if not has_shader_loaded(target_shader) then
-            pcall(mp.commandv, "change-list", "glsl-shaders", "append", target_shader)
-        end
+        set_ambient_shader_atomic(target_shader)
     end
 
     if not has_shader_loaded(target_shader) then
