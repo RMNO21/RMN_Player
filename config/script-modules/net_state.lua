@@ -12,8 +12,10 @@ local FAIL_THRESHOLD = 2 -- Require 2 network-level failures before marking rest
 local function get_state()
     local st = mp.get_property_native("user-data/rmn/intl-net-state")
     if type(st) ~= "string" or st == "" then st = "unknown" end
-    local ts = tonumber(mp.get_property_native("user-data/rmn/intl-net-checked-at")) or 0
-    local fails = tonumber(mp.get_property_native("user-data/rmn/intl-net-fails")) or 0
+    local ts_raw = mp.get_property_native("user-data/rmn/intl-net-checked-at")
+    local fails_raw = mp.get_property_native("user-data/rmn/intl-net-fails")
+    local ts = tonumber(ts_raw) or 0
+    local fails = tonumber(fails_raw) or 0
     return st, ts, fails
 end
 
