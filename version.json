@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.33.8",
-  "version_code": 3348,
+  "version": "3.33.9",
+  "version_code": 3349,
   "release_date": "2027-01-02",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Added shared international-internet circuit breaker (script-modules/net_state.lua) for Iran National Intranet (NIN): automatically skips blocked international APIs (posters, Skip Intro, AniList, Cinemeta) after 2 network errors with 3-minute auto-recovery, raises poster failure cooldown to 10m, prevents negative AniList cache poisoning, and improves Watch Together backoff messaging.",
+  "changelog": "Immediately seed cw-posters.json from offline archive IMDb IDs on play (zero network needed) and connect rmn-resolve-cw-posters to the shared net_state international-internet circuit breaker.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

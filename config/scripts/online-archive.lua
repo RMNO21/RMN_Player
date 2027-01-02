@@ -358,9 +358,16 @@ local function record_play_ctx(provider, title, year, is_series, season, episode
 		mp.set_property("user-data/rmn/active-series-url", url)
 		mp.set_property("user-data/rmn/active-series-season", tostring(tonumber(season)))
 	end
+	if provider == "donyayeserial" and current_entry_idx and catalog and catalog[current_entry_idx] then
+		local entry = catalog[current_entry_idx]
+		if entry and entry.imdb and seed_cw_poster_from_imdb then
+			seed_cw_poster_from_imdb(clean_t, is_series == true, entry.imdb)
+		end
+	end
 end
 
 local attempt_cross_provider_failover
+local seed_cw_poster_from_imdb
 
 -- ============================================================================
 -- Text Normalization & Fuzzy Matching Engine
@@ -6008,9 +6015,28 @@ local function save_cw_poster_mem()
 	end
 end
 
+seed_cw_poster_from_imdb = function(title, is_series, imdb_id)
+	if type(imdb_id) ~= "string" or not imdb_id:match("^tt%d+$") then return end
+	local clean_t = wl_clean_title(title)
+	local norm_t = normalize_text(clean_t)
+	if norm_t == "" then return end
+	local sub = is_series and "series" or "movie"
+	local ckey = sub .. ":" .. norm_t
+	local cache = load_cw_poster_mem()
+	if not cache[ckey] or cache[ckey] == "__none__" then
+		local p_url = wl_metahub_poster(imdb_id)
+		if p_url then
+			cache[ckey] = p_url
+			save_cw_poster_mem()
+		end
+	end
+end
+
 mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
 	local ok, items = pcall(utils.parse_json, json_str or "")
 	if not ok or type(items) ~= "table" then return end
+	local ok_ns, net_state = pcall(dofile, config_dir .. "/script-modules/net_state.lua")
+	if ok_ns and net_state and net_state.is_restricted() then return end
 	local cache = load_cw_poster_mem()
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	for _, it in ipairs(items) do
@@ -6033,6 +6059,7 @@ mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
 			}, function(sok, res)
 				cw_poster_inflight[ckey] = nil
 				if sok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+					if ok_ns and net_state then net_state.report_ok() end
 					local pok, data = pcall(utils.parse_json, res.stdout)
 					if pok and type(data) == "table" and type(data.d) == "table" then
 						local want_series = (sub == "series")
@@ -6065,6 +6092,8 @@ mp.register_script_message("rmn-resolve-cw-posters", function(json_str)
 						cache[ckey] = "__none__"
 						save_cw_poster_mem()
 					end
+				elseif ok_ns and net_state and res then
+					net_state.report_fail(res.status)
 				end
 			end)
 		end
