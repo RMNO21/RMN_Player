@@ -697,81 +697,84 @@ local function build_index()
 	if is_indexing then return false end
 	is_indexing = true
 
-	local f = io.open(archive_file, "rb")
-	if not f then
-		is_indexing = false
-		return false
-	end
-	local raw = f:read("*a")
-	f:close()
+	local function _build_inner()
+		local f = io.open(archive_file, "rb")
+		if not f then return false end
+		local raw = f:read("*a")
+		f:close()
 
-	if not raw or #raw < 100 then
-		is_indexing = false
-		return false
-	end
+		if not raw or #raw < 100 then return false end
 
-	local t0 = mp.get_time()
-	local new_catalog = {}
-	local m_cnt, s_cnt = 0, 0
-	local pos = 1
+		local t0 = mp.get_time()
+		local new_catalog = {}
+		local m_cnt, s_cnt = 0, 0
+		local pos = 1
 
-	while true do
-		local s_idx = raw:find("%['tt%d+',", pos)
-		if not s_idx then break end
+		while true do
+			local s_idx = raw:find("%['tt%d+',", pos)
+			if not s_idx then break end
 
-		local p = s_idx + 1 -- after '['
-		local imdb, p1 = read_js_string(raw, p)
-		local mtype, p2 = read_js_string(raw, p1)
-		local title, p3 = read_js_string(raw, p2)
-		local fa_title, p4 = read_js_string(raw, p3)
-		local year, p5 = read_js_number(raw, p4)
-		local rating, p6 = read_js_number(raw, p5)
-		local votes, p7 = read_js_number(raw, p6)
-		if rating and (rating < 0 or rating > 10) then rating = 0 end
+			local p = s_idx + 1 -- after '['
+			local imdb, p1 = read_js_string(raw, p)
+			local mtype, p2 = read_js_string(raw, p1)
+			local title, p3 = read_js_string(raw, p2)
+			local fa_title, p4 = read_js_string(raw, p3)
+			local year, p5 = read_js_number(raw, p4)
+			local rating, p6 = read_js_number(raw, p5)
+			local votes, p7 = read_js_number(raw, p6)
+			if rating and (rating < 0 or rating > 10) then rating = 0 end
 
-		p7 = skip_ws_and_comma(raw, p7)
-		if imdb and mtype and title and raw:byte(p7) == 123 then -- '{'
-			local nt = normalize_text(title)
-			local nc = normalize_compact(nt)
-			local nf = normalize_fa(fa_title or "")
-			new_catalog[#new_catalog + 1] = {
-				imdb = imdb,
-				type = mtype,
-				title = title,
-				fa_title = fa_title or "",
-				year = math.floor(year or 0),
-				rating = rating or 0,
-				votes = math.floor(votes or 0),
-				detail_pos = p7 - 1, -- 0-based byte offset for file:seek("set", ...)
-				norm_title = nt,
-				norm_compact = nc,
-				norm_fa = nf,
-			}
-			if mtype == "series" then
-				s_cnt = s_cnt + 1
-			else
-				m_cnt = m_cnt + 1
+			p7 = skip_ws_and_comma(raw, p7)
+			if imdb and mtype and title and raw:byte(p7) == 123 then -- '{'
+				local nt = normalize_text(title)
+				local nc = normalize_compact(nt)
+				local nf = normalize_fa(fa_title or "")
+				new_catalog[#new_catalog + 1] = {
+					imdb = imdb,
+					type = mtype,
+					title = title,
+					fa_title = fa_title or "",
+					year = math.floor(year or 0),
+					rating = rating or 0,
+					votes = math.floor(votes or 0),
+					detail_pos = p7 - 1, -- 0-based byte offset for file:seek("set", ...)
+					norm_title = nt,
+					norm_compact = nc,
+					norm_fa = nf,
+				}
+				if mtype == "series" then
+					s_cnt = s_cnt + 1
+				else
+					m_cnt = m_cnt + 1
+				end
 			end
+
+			pos = (p7 and p7 >= s_idx) and (p7 + 1) or (s_idx + 1)
 		end
 
-		pos = p7 + 1
+		catalog = new_catalog
+		movie_count = m_cnt
+		series_count = s_cnt
+		local info = utils.file_info(archive_file)
+		catalog_mtime = info and info.mtime or os.time()
+		-- Release temporary parse buffer immediately so peak RAM drops back down
+		raw = nil
+		new_catalog = nil
+		collectgarbage("collect")
+
+		msg.info(string.format("Online archive indexed %d titles (%d movies, %d series) in %.2fs",
+			#catalog, movie_count, series_count, mp.get_time() - t0))
+		if write_top_rated_cache then pcall(write_top_rated_cache) end
+		return #catalog > 0
 	end
 
-	catalog = new_catalog
-	movie_count = m_cnt
-	series_count = s_cnt
-	local info = utils.file_info(archive_file)
-	catalog_mtime = info and info.mtime or os.time()
+	local ok, res = pcall(_build_inner)
 	is_indexing = false
-	-- Release temporary parse buffer immediately so peak RAM drops back down
-	raw = nil
-	new_catalog = nil
-	collectgarbage("collect")
-
-	msg.info(string.format("Online archive indexed %d titles (%d movies, %d series) in %.2fs",
-		#catalog, movie_count, series_count, mp.get_time() - t0))
-	if write_top_rated_cache then pcall(write_top_rated_cache) end
-	return #catalog > 0
+	if not ok then
+		msg.error("build_index failed: " .. tostring(res))
+		return false
+	end
+	return res == true
 end
 
 local last_catalog_touch = 0
@@ -915,7 +918,7 @@ local function parse_movie_links(detail_str)
 		if obj and obj.file then
 			items[#items + 1] = obj
 		end
-		pos = next_p
+		pos = (next_p and next_p > s_idx) and next_p or (s_idx + 1)
 	end
 	table.sort(items, function(a, b)
 		local va, vb = tonumber(a.v_order) or 99, tonumber(b.v_order) or 99
@@ -937,7 +940,7 @@ local function parse_series_links(detail_str)
 			if not seasons[s_num] then seasons[s_num] = {} end
 			seasons[s_num][#seasons[s_num] + 1] = obj
 		end
-		pos = next_p
+		pos = (next_p and next_p > s_idx) and next_p or (s_idx + 1)
 	end
 
 	for _, list in pairs(seasons) do
@@ -2849,21 +2852,27 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Outpu
 end)
 
 mp.register_script_message("archive-search", function()
-	ensure_index_loaded()
-	if #donyaye_mirrors == 0 and #f2m_mirrors == 0 and #catalog == 0 then
-		open_no_sources_menu()
-		return
+	local ok_s, err_s = pcall(function()
+		ensure_index_loaded()
+		if #donyaye_mirrors == 0 and #f2m_mirrors == 0 and #catalog == 0 then
+			open_no_sources_menu()
+			return
+		end
+		if last_remote_sources_fetch == 0 then
+			refresh_remote_archive_sources(function() end)
+		end
+		local info = utils.file_info(archive_file)
+		local stale = (not info) or (not info.is_file) or (not info.size) or (info.size <= 1000000)
+			or ((os.time() - (info.mtime or 0)) >= ARCHIVE_TTL_SEC)
+		if stale and #donyaye_mirrors > 0 and not is_downloading then
+			download_archive(nil, false)
+		end
+		open_search_menu(last_query)
+	end)
+	if not ok_s then
+		msg.error("archive-search failed: " .. tostring(err_s))
+		notify_warn("Failed to open search menu — please try again")
 	end
-	if last_remote_sources_fetch == 0 then
-		refresh_remote_archive_sources(function() end)
-	end
-	local info = utils.file_info(archive_file)
-	local stale = (not info) or (not info.is_file) or (not info.size) or (info.size <= 1000000)
-		or ((os.time() - (info.mtime or 0)) >= ARCHIVE_TTL_SEC)
-	if stale and #donyaye_mirrors > 0 and not is_downloading then
-		download_archive(nil, false)
-	end
-	open_search_menu(last_query)
 end)
 
 mp.register_script_message("archive-cycle-source", function()
@@ -3000,17 +3009,23 @@ mp.register_script_message("archive-search-query", function(...)
 end)
 
 mp.register_script_message("archive-select-item", function(idx_str)
-	ensure_index_loaded()
-	local idx = tonumber(idx_str)
-	if not idx or not catalog[idx] then
-		notify_warn("Archive entry not available")
-		return
-	end
-	notify_clear()
-	if catalog[idx].type == "series" then
-		open_series_seasons(idx)
-	else
-		open_movie_versions(idx)
+	local ok_sel, err_sel = pcall(function()
+		ensure_index_loaded()
+		local idx = tonumber(idx_str)
+		if not idx or not catalog[idx] then
+			notify_warn("Archive entry not available")
+			return
+		end
+		notify_clear()
+		if catalog[idx].type == "series" then
+			open_series_seasons(idx)
+		else
+			open_movie_versions(idx)
+		end
+	end)
+	if not ok_sel then
+		msg.error("archive-select-item failed: " .. tostring(err_sel))
+		notify_warn("Failed to open title menu")
 	end
 end)
 
@@ -4370,7 +4385,11 @@ end)
 
 mp.register_script_message("archive-open-f2m-url", function(subtype, url, ...)
 	local title = table.concat({...}, " ")
-	fetch_and_open_f2m_direct(subtype, url, title)
+	local ok_f, err_f = pcall(fetch_and_open_f2m_direct, subtype, url, title)
+	if not ok_f then
+		msg.error("archive-open-f2m-url failed: " .. tostring(err_f))
+		notify_warn("Failed to load online links")
+	end
 end)
 
 mp.register_script_message("archive-open-imdb-item", function(imdb_id, subtype, year_str, ...)

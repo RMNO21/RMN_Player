@@ -753,6 +753,15 @@ sync_user_data = function()
     export_ui_snapshot(false)
 end
 
+local function close_chat_input()
+    if not chat_input_open then return end
+    chat_input_open = false
+    if has_input and mp_input and mp_input.terminate then
+        pcall(mp_input.terminate)
+    end
+    render_chat_overlay()
+end
+
 clear_safe_typing_keys = function()
     if not safe_bindings_active then return end
     for i = 1, #SAFE_TYPING_KEYS do
@@ -873,6 +882,7 @@ stop_session = function(silent)
     end
     session_gen = session_gen + 1
     active = false
+    close_chat_input()
     clear_safe_typing_keys()
     if pending_probe and pending_probe.timer then
         pending_probe.timer:kill()
@@ -1860,6 +1870,9 @@ end
 -- ============================================================================
 mp.observe_property("idle-active", "bool", function()
     if not active then return end
+    if mp.get_property_bool("idle-active", true) then
+        close_chat_input()
+    end
     apply_safe_typing_keys()
     render_chat_overlay()
     if bridge_connected then

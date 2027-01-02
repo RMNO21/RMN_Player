@@ -36,6 +36,10 @@ function Menu:open(data, callback, opts)
 	if open_menu then
 		open_menu.is_being_replaced = true
 		open_menu:close(true)
+		-- Guarantee stale/mid-fadeout menu is removed before creating the replacement
+		if Elements.menu == open_menu then
+			Elements:remove('menu')
+		end
 	end
 	return Menu:new(data, callback, opts)
 end

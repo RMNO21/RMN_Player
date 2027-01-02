@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.33.4",
-  "version_code": 3344,
-  "release_date": "2027-01-01",
+  "version": "3.33.5",
+  "version_code": 3345,
+  "release_date": "2027-01-02",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Eliminated 1-2 frame stretch flicker when switching background modes (Normal / Solid Color / Ambient Glow): ambient-fill.lua now swaps ambient shaders atomically in a single glsl-shaders update and resets video-aspect-override before removing shaders on clear.",
+  "changelog": "Hardened Watch Together, Archive search, and uosc menus against lockups when switching videos: close inline Watch Together chat input on idle/stop so Ctrl+F is never swallowed, guard online-archive indexing/parsing/handlers against stuck is_indexing or malformed loops, and harden uosc open-menu/update-menu/Menu:open replacement against stale closing menus or bad payloads.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

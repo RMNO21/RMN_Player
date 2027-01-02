@@ -2371,20 +2371,24 @@ mp.register_script_message('show-submenu-blurred', function(id)
 	toggle_menu_with_items({submenu = id, mouse_nav = true})
 end)
 mp.register_script_message('open-menu', function(json, submenu_id)
-	local data = utils.parse_json(json)
-	if type(data) ~= 'table' or type(data.items) ~= 'table' then
+	local ok, data = pcall(utils.parse_json, json)
+	if not ok or type(data) ~= 'table' or type(data.items) ~= 'table' then
 		msg.error('open-menu: received json didn\'t produce a table with menu configuration')
 	else
-		open_command_menu(data, {submenu = submenu_id, on_close = data.on_close})
+		local ok_o, err_o = pcall(open_command_menu, data, {submenu = submenu_id, on_close = data.on_close})
+		if not ok_o then msg.error('open-menu failed: ' .. tostring(err_o)) end
 	end
 end)
 mp.register_script_message('update-menu', function(json)
-	local data = utils.parse_json(json)
-	if type(data) ~= 'table' or type(data.items) ~= 'table' then
+	local ok, data = pcall(utils.parse_json, json)
+	if not ok or type(data) ~= 'table' or type(data.items) ~= 'table' then
 		msg.error('update-menu: received json didn\'t produce a table with menu configuration')
 	else
 		local menu = data.type and Menu:is_open(data.type)
-		if menu then menu:update(data) end
+		if menu then
+			local ok_u, err_u = pcall(function() menu:update(data) end)
+			if not ok_u then msg.error('update-menu failed: ' .. tostring(err_u)) end
+		end
 	end
 end)
 mp.register_script_message('select-menu-item', function(type, item_index, menu_id)
