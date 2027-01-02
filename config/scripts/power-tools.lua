@@ -158,6 +158,8 @@ local function detect_anime_and_apply()
     end
 
     if anime_inflight[nt] then return end
+    local ok_ns, net_state = pcall(dofile, config_dir .. "/script-modules/net_state.lua")
+    if ok_ns and net_state and net_state.is_restricted() then return end
     anime_inflight[nt] = true
     local curl_bin = is_windows() and "curl.exe" or "curl"
     local payload = utils.format_json({
@@ -177,8 +179,13 @@ local function detect_anime_and_apply()
         },
     }, function(ok, res)
         anime_inflight[nt] = nil
+        if not ok or not res or res.status ~= 0 then
+            if ok_ns and net_state and res then net_state.report_fail(res.status) end
+            return
+        end
+        if ok_ns and net_state then net_state.report_ok() end
         local is_anime = false
-        if ok and res and res.status == 0 and res.stdout and res.stdout ~= "" then
+        if res.stdout and res.stdout ~= "" then
             local pok, d = pcall(utils.parse_json, res.stdout)
             local media = pok and type(d) == "table" and d.data and d.data.Media
             if type(media) == "table" and type(media.title) == "table" then

@@ -26,6 +26,8 @@ do
     end
 end
 local has_rmn_common, rmn_common = pcall(require, "rmn_common")
+local ok_ns, net_state = pcall(dofile, config_dir .. "/script-modules/net_state.lua")
+if not ok_ns then net_state = nil end
 
 local function is_windows()
     if has_rmn_common and rmn_common.is_windows then return rmn_common.is_windows(mp) end
@@ -972,6 +974,10 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
         end
     end
 
+    if net_state and net_state.is_restricted() then
+        msg.info("Skipping auto-subtitle lookup while international internet is restricted")
+        return
+    end
     local curl_bin = is_windows() and "curl.exe" or "curl"
     local api_url = build_search_url(title, season, episode, os_lang)
     mp.command_native_async({
@@ -979,15 +985,18 @@ local function fetch_auto_sub_pair_silent(gen, title, season, episode, os_lang, 
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
-        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "7", "--max-time", "12", "-A", OS_UA, api_url },
+        args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "10", "-A", OS_UA, api_url },
     }, function(ok, res)
         if gen ~= auto_gen then return end
         local os_data = {}
         if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "[" then
+            if net_state then net_state.report_ok() end
             local pok, data = pcall(utils.parse_json, res.stdout)
             if pok and type(data) == "table" and #data > 0 then
                 os_data = filter_strict_matches(data, title, season, episode)
             end
+        elseif net_state and res then
+            net_state.report_fail(res.status)
         end
 
         local function proceed_with_candidates(all_data)

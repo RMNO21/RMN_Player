@@ -427,14 +427,29 @@ local function query_theintrodb(imdb_id, season, ep, gen, on_miss)
         end
     end
 
+    local ok_ns, net_state = pcall(function()
+        local ok_d, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
+        local cfg = (ok_d and dir and dir ~= "") and (dir:gsub("[/\\]+$", "")) or ""
+        if cfg == "" then return nil end
+        return dofile(cfg .. "/script-modules/net_state.lua")
+    end)
+    if not ok_ns then net_state = nil end
+
     local function fetch_url(url, parser)
+        if net_state and net_state.is_restricted() then
+            finish_one()
+            return
+        end
         mp.command_native_async({
             name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
             args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "4", "--max-time", "6", "-A", "RMN-Player", url },
         }, function(ok, res)
             if gen ~= load_gen then return end
             if ok and res and res.status == 0 and res.stdout and #res.stdout > 2 then
+                if net_state then net_state.report_ok() end
                 pcall(parser, res.stdout)
+            elseif net_state and res then
+                net_state.report_fail(res.status)
             end
             finish_one()
         end)

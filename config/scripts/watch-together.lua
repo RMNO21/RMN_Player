@@ -1637,7 +1637,7 @@ start_mqtt_bridge = function(my_gen)
             msg.warn("Watch Together MQTT bridge exited (success=" .. tostring(success) .. ", status=" .. status .. (err ~= "" and ("): " .. err) or ")"))
             bridge_restarts = bridge_restarts + 1
             if bridge_restarts <= 6 then
-                local delay = math.min(10.0, 1.5 * bridge_restarts)
+                local delay = (bridge_restarts <= 3) and (2.0 * bridge_restarts) or math.min(20.0, 5.0 * bridge_restarts)
                 set_join_status("connecting", string.format("Sync bridge dropped — Restarting (%d/6)...", bridge_restarts))
                 sync_user_data()
                 bridge_restart_timer = mp.add_timeout(delay, function()
@@ -1647,7 +1647,7 @@ start_mqtt_bridge = function(my_gen)
                     end
                 end)
             else
-                set_join_status("error", "Sync bridge failed — check network/firewall on port " .. tostring(broker_port))
+                set_join_status("error", "External sync server unreachable (National Net / firewall?) — port " .. tostring(broker_port))
                 push_system_message("✕ Sync bridge failed (check python3/network/port " .. tostring(broker_port) .. ")", true)
                 mp.osd_message("✕ Watch Together: Sync bridge failed (exit " .. status .. ")", 4.0)
                 sync_user_data()

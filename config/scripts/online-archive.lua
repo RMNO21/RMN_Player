@@ -6198,14 +6198,22 @@ local function wrap_text_lines(txt, max_chars)
 end
 
 local function fetch_cinemeta_json(url, cb)
+	local ok_ns, net_state = pcall(dofile, config_dir .. "/script-modules/net_state.lua")
+	if ok_ns and net_state and net_state.is_restricted() then
+		cb(nil)
+		return
+	end
 	local curl_bin = is_windows() and "curl.exe" or "curl"
 	mp.command_native_async({
 		name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = false,
-		args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "6", "--max-time", "12", "-A", USER_AGENT, url },
+		args = { curl_bin, "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "10", "-A", USER_AGENT, url },
 	}, function(ok, res)
 		if ok and res and res.status == 0 and res.stdout and res.stdout:sub(1, 1) == "{" then
+			if ok_ns and net_state then net_state.report_ok() end
 			local pok, data = pcall(utils.parse_json, res.stdout)
 			if pok and type(data) == "table" then cb(data); return end
+		elseif ok_ns and net_state and res then
+			net_state.report_fail(res.status)
 		end
 		cb(nil)
 	end)

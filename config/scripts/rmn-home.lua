@@ -6,6 +6,15 @@ local mp = require("mp")
 local utils = require("mp.utils")
 local msg = require("mp.msg")
 
+local function load_net_state_mod()
+    local ok, dir = pcall(function() return mp.command_native({"expand-path", "~~home/"}) end)
+    local cfg = (ok and dir and dir ~= "") and (dir:gsub("[/\\]+$", "")) or ""
+    if cfg == "" then return nil end
+    local ok_ns, mod = pcall(dofile, cfg .. "/script-modules/net_state.lua")
+    return ok_ns and mod or nil
+end
+local net_state = load_net_state_mod()
+
 -- Palettes (ASS BGR hex format: &HBBGGRR&) — Default: Obsidian Dark
 local C_DARK = {
     bg           = "120F0E", -- #0E0F12 base surface
@@ -461,7 +470,7 @@ local poster_queue = {}
 local poster_active_jobs = 0
 local poster_last_used = {}
 local poster_prune_counter = 0
-local app_version = "3.33.5"
+local app_version = "3.33.6"
 local low_battery = false
 local last_capture_ts = 0
 local update_status_text = nil
@@ -777,11 +786,16 @@ $dst.UnlockBits($data); $dst.Dispose()
         name = "subprocess",
         playback_only = false,
         capture_stderr = false,
-        args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "6", "--max-time", "12", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
+        args = { curl_bin, "-g", "-s", "-f", "-L", "-k", "--connect-timeout", "5", "--max-time", "10", "-A", "Mozilla/5.0", "-o", tmp_img, poster_url },
     }, function(ok, res)
         local img_info = utils.file_info(tmp_img)
         if ok and res and res.status == 0 and img_info and (img_info.size or 0) >= 500 then
+            if net_state then net_state.report_ok() end
             convert_downloaded_image()
+            return
+        end
+        if net_state and res and net_state.report_fail(res.status) then
+            finalize_poster_job(key, false, tmp_img, tmp_bgra)
             return
         end
         -- Fallback for brand-new IMDb IDs not yet indexed on Metahub CDN
@@ -861,8 +875,9 @@ local function enqueue_poster_download(poster_url, priority)
     local key = hash_short_url(poster_url)
     local bgra_path = poster_dir .. "/" .. key .. ".bgra"
     if is_poster_cached(bgra_path) then return end
+    if net_state and net_state.is_restricted() then return end
     local failed_at = poster_failed[key]
-    if failed_at and (os.time() - failed_at) < 15 then return end
+    if failed_at and (os.time() - failed_at) < 600 then return end
     if poster_inflight[key] then
         -- Upgrade queued job priority if it just became visible
         for _, q in ipairs(poster_queue) do
