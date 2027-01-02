@@ -10,9 +10,10 @@ local COOLDOWN_SEC = 180 -- Re-probe naturally after 3 minutes when internationa
 local FAIL_THRESHOLD = 2 -- Require 2 network-level failures before marking restricted (avoids false positives)
 
 local function get_state()
-    local st = mp.get_property("user-data/rmn/intl-net-state", "unknown") or "unknown"
-    local ts = tonumber((mp.get_property("user-data/rmn/intl-net-checked-at", "0"))) or 0
-    local fails = tonumber((mp.get_property("user-data/rmn/intl-net-fails", "0"))) or 0
+    local st = mp.get_property_native("user-data/rmn/intl-net-state")
+    if type(st) ~= "string" or st == "" then st = "unknown" end
+    local ts = tonumber(mp.get_property_native("user-data/rmn/intl-net-checked-at")) or 0
+    local fails = tonumber(mp.get_property_native("user-data/rmn/intl-net-fails")) or 0
     return st, ts, fails
 end
 
@@ -29,8 +30,8 @@ function M.is_restricted()
     local now = os.time()
     if ts > 0 and (now - ts) >= COOLDOWN_SEC then
         -- Cooldown expired: allow one natural probe to auto-detect recovery
-        mp.set_property("user-data/rmn/intl-net-state", "unknown")
-        mp.set_property("user-data/rmn/intl-net-fails", "0")
+        mp.set_property_native("user-data/rmn/intl-net-state", "unknown")
+        mp.set_property_native("user-data/rmn/intl-net-fails", 0)
         return false
     end
     return true
@@ -39,9 +40,9 @@ end
 function M.report_ok()
     local st, _, fails = get_state()
     if st ~= "online" or fails ~= 0 then
-        mp.set_property("user-data/rmn/intl-net-state", "online")
-        mp.set_property("user-data/rmn/intl-net-fails", "0")
-        mp.set_property("user-data/rmn/intl-net-checked-at", tostring(os.time()))
+        mp.set_property_native("user-data/rmn/intl-net-state", "online")
+        mp.set_property_native("user-data/rmn/intl-net-fails", 0)
+        mp.set_property_native("user-data/rmn/intl-net-checked-at", os.time())
     end
 end
 
@@ -49,10 +50,10 @@ function M.report_fail(status)
     if not M.is_network_error(status) then return false end
     local _, _, fails = get_state()
     fails = fails + 1
-    mp.set_property("user-data/rmn/intl-net-fails", tostring(fails))
-    mp.set_property("user-data/rmn/intl-net-checked-at", tostring(os.time()))
+    mp.set_property_native("user-data/rmn/intl-net-fails", fails)
+    mp.set_property_native("user-data/rmn/intl-net-checked-at", os.time())
     if fails >= FAIL_THRESHOLD then
-        mp.set_property("user-data/rmn/intl-net-state", "restricted")
+        mp.set_property_native("user-data/rmn/intl-net-state", "restricted")
         return true
     end
     return false
