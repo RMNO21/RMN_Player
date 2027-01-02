@@ -1,11 +1,11 @@
 {
   "name": "RMN-Player",
-  "version": "3.33.9",
-  "version_code": 3349,
+  "version": "3.33.10",
+  "version_code": 3350,
   "release_date": "2027-01-02",
   "channel": "stable",
   "repository": "RMNO21/RMN_Player",
-  "changelog": "Immediately seed cw-posters.json from offline archive IMDb IDs on play (zero network needed) and connect rmn-resolve-cw-posters to the shared net_state international-internet circuit breaker.",
+  "changelog": "Fixed fatal Lua pattern crash in online-archive.lua (invalid '%fts%f' -> '%f[%w]ts%f[%W]') during background watchlist update checks that caused mpv to destroy the online-archive script handle and permanently break Ctrl+F, Archive Search, and poster clicks until restart.",
   "html_url": "https://github.com/RMNO21/RMN_Player",
   "download_url": "https://github.com/RMNO21/RMN_Player/releases/latest"
 }

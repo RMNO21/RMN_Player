@@ -5404,7 +5404,7 @@ local function rank_movie_quality(str)
 		src_score = 4; src_label = "WEB-DL"
 	elseif lo:find("webrip") or lo:find("hdrip") then
 		src_score = 3; src_label = "WEBRip"
-	elseif lo:find("hdts") or lo:find("telesync") or lo:find("%fts%f") or lo:find("telecine") or lo:find("hdrip%-tc") then
+	elseif lo:find("hdts") or lo:find("telesync") or lo:find("%f[%w]ts%f[%W]") or lo:find("telecine") or lo:find("hdrip%-tc") then
 		src_score = 2; src_label = "TS"
 	elseif lo:find("hdcam") or lo:find("camrip") or lo:find("cam") then
 		src_score = 1; src_label = "CAM"
@@ -7101,11 +7101,12 @@ mp.register_script_message("online-archive-open-season-for", function(cur_url, t
 	end
 end)
 
-mp.register_event("file-loaded", sync_current_in_watchlist)
-mp.register_event("end-file", sync_current_in_watchlist)
+mp.register_event("file-loaded", function() pcall(sync_current_in_watchlist) end)
+mp.register_event("end-file", function() pcall(sync_current_in_watchlist) end)
 
 mp.register_script_message("archive-check-watchlist", function(mode)
-	check_watchlist_updates(mode == "osd")
+	local ok_wl, err_wl = pcall(check_watchlist_updates, mode == "osd")
+	if not ok_wl then msg.error("archive-check-watchlist failed: " .. tostring(err_wl)) end
 end)
 
 msg.info("online-archive.lua loaded successfully")
